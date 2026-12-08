@@ -10,6 +10,19 @@ pub struct Config {
     pub allow_registration: bool,
     pub public_base_url: String,
     pub static_dir: PathBuf,
+    pub enable_banking_app_id: Option<String>,
+    pub enable_banking_private_key_path: Option<PathBuf>,
+    pub enable_banking_api_url: String,
+    pub enable_banking_sandbox: bool,
+    pub sync_interval_hours: u64,
+    pub consent_valid_days: i64,
+}
+
+fn optional_non_empty_env(name: &str) -> Option<String> {
+    env::var(name)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
 }
 
 impl Config {
@@ -46,6 +59,39 @@ impl Config {
             env::var("STATIC_DIR").unwrap_or_else(|_| "./static".to_string()),
         );
 
+        let enable_banking_app_id = optional_non_empty_env("ENABLE_BANKING_APP_ID");
+        let enable_banking_private_key_path =
+            optional_non_empty_env("ENABLE_BANKING_PRIVATE_KEY_PATH").map(PathBuf::from);
+        let enable_banking_api_url = optional_non_empty_env("ENABLE_BANKING_API_URL")
+            .unwrap_or_else(|| "https://api.enablebanking.com".to_string())
+            .trim_end_matches('/')
+            .to_string();
+        let enable_banking_sandbox = env::var("ENABLE_BANKING_SANDBOX")
+            .map(|v| v.eq_ignore_ascii_case("true") || v == "1")
+            .unwrap_or(false);
+
+        let sync_interval_hours = match optional_non_empty_env("SYNC_INTERVAL_HOURS") {
+            Some(raw) => raw
+                .parse::<u64>()
+                .map_err(|e| format!("Invalid SYNC_INTERVAL_HOURS: {e}"))?
+                .max(1),
+            None => 8,
+        };
+        if sync_interval_hours < 6 {
+            tracing::warn!(
+                sync_interval_hours,
+                "SYNC_INTERVAL_HOURS < 6 may exceed PSD2 4x/day PSU-absent rate limit"
+            );
+        }
+
+        let consent_valid_days = match optional_non_empty_env("ENABLE_BANKING_CONSENT_DAYS") {
+            Some(raw) => raw
+                .parse::<i64>()
+                .map_err(|e| format!("Invalid ENABLE_BANKING_CONSENT_DAYS: {e}"))?
+                .clamp(1, 180),
+            None => 90,
+        };
+
         Ok(Self {
             host,
             port,
@@ -55,6 +101,19 @@ impl Config {
             allow_registration,
             public_base_url,
             static_dir,
+            enable_banking_app_id,
+            enable_banking_private_key_path,
+            enable_banking_api_url,
+            enable_banking_sandbox,
+            sync_interval_hours,
+            consent_valid_days,
         })
+    }
+
+    pub fn enable_banking_callback_url(&self) -> String {
+        format!(
+            "{}/api/v1/bank-connections/callback",
+            self.public_base_url.trim_end_matches('/')
+        )
     }
 }

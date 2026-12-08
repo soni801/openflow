@@ -22,7 +22,7 @@ interface OverviewTabProps {
 interface RoadmapPhase {
   phase: number;
   title: string;
-  status: 'active' | 'upcoming';
+  status: 'completed' | 'active' | 'upcoming';
   summary: string;
   exitCriteria: string;
 }
@@ -31,7 +31,7 @@ const ROADMAP_PHASES: RoadmapPhase[] = [
   {
     phase: 1,
     title: 'Foundation',
-    status: 'active',
+    status: 'completed',
     summary:
       'Rust + React workspace, PostgreSQL migrations, Argon2id session auth, scoped PATs, and OpenAPI 3.1 skeleton.',
     exitCriteria: 'Healthy API & database with /api/v1/health and /api/docs.',
@@ -39,7 +39,7 @@ const ROADMAP_PHASES: RoadmapPhase[] = [
   {
     phase: 2,
     title: 'Enable Banking',
-    status: 'upcoming',
+    status: 'active',
     summary:
       'RS256 JWT client, BankID redirect + manual fallback, continuation_key pagination, PDNG → BOOK reconciliation, and 3x/day sync.',
     exitCriteria: 'Sandbox and Restricted Mode sync with zero duplicates.',
@@ -313,20 +313,23 @@ export function OverviewTab({ user, onNavigateToTokens }: OverviewTabProps) {
           </div>
           <span className="inline-flex w-fit items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-300">
             <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-            Phase 1 Active
+            Phase 2 Active
           </span>
         </div>
 
         <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
           {ROADMAP_PHASES.map((item) => {
             const isActive = item.status === 'active';
+            const isCompleted = item.status === 'completed';
             return (
               <div
                 key={item.phase}
                 className={`flex flex-col justify-between rounded-xl border p-4 transition ${
                   isActive
                     ? 'border-emerald-500/40 bg-emerald-950/20'
-                    : 'border-slate-800 bg-slate-950/50'
+                    : isCompleted
+                      ? 'border-sky-500/25 bg-slate-950/70'
+                      : 'border-slate-800 bg-slate-950/50'
                 }`}
               >
                 <div>
@@ -338,6 +341,11 @@ export function OverviewTab({ user, onNavigateToTokens }: OverviewTabProps) {
                       <span className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
                         <CheckCircle2 className="h-3 w-3" />
                         Current
+                      </span>
+                    ) : isCompleted ? (
+                      <span className="inline-flex items-center gap-1 rounded-md border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-[11px] font-medium text-sky-300">
+                        <CheckCircle2 className="h-3 w-3" />
+                        Completed
                       </span>
                     ) : (
                       <span className="inline-flex items-center gap-1 rounded-md border border-slate-800 bg-slate-900 px-2 py-0.5 text-[11px] font-medium text-slate-400">

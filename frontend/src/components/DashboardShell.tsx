@@ -1,18 +1,64 @@
 import { useMutation } from '@tanstack/react-query';
 import {
+  ArrowLeftRight,
   ExternalLink,
   KeyRound,
+  Landmark,
   LayoutDashboard,
   Loader2,
   LogOut,
   Wallet,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { type AuthUserResponse, api } from '../lib/api';
+import { type BankingBanner, BankingTab } from './BankingTab';
 import { OverviewTab } from './OverviewTab';
 import { TokensTab } from './TokensTab';
+import { TransactionsTab } from './TransactionsTab';
 
-type NavTab = 'overview' | 'tokens';
+type NavTab = 'overview' | 'banking' | 'transactions' | 'tokens';
+
+const NAV_ITEMS: {
+  id: NavTab;
+  label: string;
+  icon: typeof LayoutDashboard;
+}[] = [
+  { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+  { id: 'banking', label: 'Banking', icon: Landmark },
+  { id: 'transactions', label: 'Transactions', icon: ArrowLeftRight },
+  { id: 'tokens', label: 'API Tokens', icon: KeyRound },
+];
+
+function parseInitialBankingRoute(): {
+  tab: NavTab;
+  banner: BankingBanner | null;
+  shouldCleanUrl: boolean;
+} {
+  const params = new URLSearchParams(window.location.search);
+  const tabParam = params.get('tab');
+  const bankConnected = params.get('bank_connected');
+  const bankError = params.get('bank_error');
+
+  if (tabParam !== 'banking' && bankConnected === null && bankError === null) {
+    return { tab: 'overview', banner: null, shouldCleanUrl: false };
+  }
+
+  let banner: BankingBanner | null = null;
+  if (bankError) {
+    banner = { type: 'error', message: bankError };
+  } else if (bankConnected !== null) {
+    const normalized = bankConnected.trim().toLowerCase();
+    banner = {
+      type: 'success',
+      message:
+        normalized === '' || normalized === '1' || normalized === 'true'
+          ? 'Bank connection authorized and synced successfully.'
+          : `Bank connected: ${bankConnected}`,
+    };
+  }
+
+  return { tab: 'banking', banner, shouldCleanUrl: true };
+}
 
 interface DashboardShellProps {
   user: AuthUserResponse;
@@ -20,7 +66,17 @@ interface DashboardShellProps {
 }
 
 export function DashboardShell({ user, onSignedOut }: DashboardShellProps) {
-  const [activeTab, setActiveTab] = useState<NavTab>('overview');
+  const [initialRoute] = useState(parseInitialBankingRoute);
+  const [activeTab, setActiveTab] = useState<NavTab>(initialRoute.tab);
+  const [bankingBanner, setBankingBanner] = useState<BankingBanner | null>(
+    initialRoute.banner,
+  );
+
+  useEffect(() => {
+    if (initialRoute.shouldCleanUrl) {
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+  }, [initialRoute.shouldCleanUrl]);
 
   const logoutMutation = useMutation({
     mutationFn: api.logout,
@@ -47,30 +103,21 @@ export function DashboardShell({ user, onSignedOut }: DashboardShellProps) {
               aria-label="Primary navigation"
               className="hidden items-center gap-1 sm:flex"
             >
-              <button
-                type="button"
-                onClick={() => setActiveTab('overview')}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition ${
-                  activeTab === 'overview'
-                    ? 'bg-slate-800 text-slate-50'
-                    : 'text-slate-400 hover:bg-slate-900 hover:text-slate-200'
-                }`}
-              >
-                <LayoutDashboard className="h-4 w-4" />
-                <span>Overview</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveTab('tokens')}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition ${
-                  activeTab === 'tokens'
-                    ? 'bg-slate-800 text-slate-50'
-                    : 'text-slate-400 hover:bg-slate-900 hover:text-slate-200'
-                }`}
-              >
-                <KeyRound className="h-4 w-4" />
-                <span>API Tokens</span>
-              </button>
+              {NAV_ITEMS.map(({ id, label, icon: Icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setActiveTab(id)}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition ${
+                    activeTab === id
+                      ? 'bg-slate-800 text-slate-50'
+                      : 'text-slate-400 hover:bg-slate-900 hover:text-slate-200'
+                  }`}
+                >
+                  <Icon className="h-4 w-4" />
+                  <span>{label}</span>
+                </button>
+              ))}
             </nav>
           </div>
 
@@ -112,36 +159,27 @@ export function DashboardShell({ user, onSignedOut }: DashboardShellProps) {
         </div>
 
         {/* Mobile navigation & user pill */}
-        <div className="flex items-center justify-between border-t border-slate-800/70 px-4 py-2 sm:hidden">
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => setActiveTab('overview')}
-              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium ${
-                activeTab === 'overview'
-                  ? 'bg-slate-800 text-slate-50'
-                  : 'text-slate-400'
-              }`}
-            >
-              <LayoutDashboard className="h-3.5 w-3.5" />
-              <span>Overview</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('tokens')}
-              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium ${
-                activeTab === 'tokens'
-                  ? 'bg-slate-800 text-slate-50'
-                  : 'text-slate-400'
-              }`}
-            >
-              <KeyRound className="h-3.5 w-3.5" />
-              <span>API Tokens</span>
-            </button>
+        <div className="flex items-center justify-between gap-2 border-t border-slate-800/70 px-4 py-2 sm:hidden">
+          <div className="flex items-center gap-1 overflow-x-auto">
+            {NAV_ITEMS.map(({ id, label, icon: Icon }) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setActiveTab(id)}
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium ${
+                  activeTab === id
+                    ? 'bg-slate-800 text-slate-50'
+                    : 'text-slate-400'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                <span>{label}</span>
+              </button>
+            ))}
           </div>
 
-          <div className="flex items-center gap-1.5 text-xs">
-            <span className="max-w-28 truncate text-slate-300">
+          <div className="hidden items-center gap-1.5 text-xs min-[420px]:flex">
+            <span className="max-w-24 truncate text-slate-300">
               {user.display_name}
             </span>
             <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
@@ -152,14 +190,20 @@ export function DashboardShell({ user, onSignedOut }: DashboardShellProps) {
       </header>
 
       <main className="mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-8">
-        {activeTab === 'overview' ? (
+        {activeTab === 'overview' && (
           <OverviewTab
             user={user}
             onNavigateToTokens={() => setActiveTab('tokens')}
           />
-        ) : (
-          <TokensTab />
         )}
+        {activeTab === 'banking' && (
+          <BankingTab
+            initialBanner={bankingBanner}
+            onDismissInitialBanner={() => setBankingBanner(null)}
+          />
+        )}
+        {activeTab === 'transactions' && <TransactionsTab />}
+        {activeTab === 'tokens' && <TokensTab />}
       </main>
     </div>
   );

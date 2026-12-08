@@ -36,6 +36,12 @@ pub enum AppError {
     #[error("Service unavailable: {0}")]
     ServiceUnavailable(String),
 
+    #[error("Rate limited: {0}")]
+    TooManyRequests(String),
+
+    #[error("Upstream bank error: {0}")]
+    BadGateway(String),
+
     #[error("Database error: {0}")]
     Database(#[from] sqlx::Error),
 
@@ -80,6 +86,18 @@ impl IntoResponse for AppError {
                 StatusCode::SERVICE_UNAVAILABLE,
                 "https://openflow.local/errors/service-unavailable",
                 "Service Unavailable",
+                msg.clone(),
+            ),
+            Self::TooManyRequests(msg) => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "https://openflow.local/errors/too-many-requests",
+                "Too Many Requests",
+                msg.clone(),
+            ),
+            Self::BadGateway(msg) => (
+                StatusCode::BAD_GATEWAY,
+                "https://openflow.local/errors/bad-gateway",
+                "Bad Gateway",
                 msg.clone(),
             ),
             Self::Database(err) => {

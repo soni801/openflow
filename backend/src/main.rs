@@ -2,14 +2,20 @@ mod auth;
 mod config;
 mod crypto;
 mod db;
+mod enable_banking;
 mod error;
 mod routes;
+mod services;
 
-use std::net::SocketAddr;
-use tokio::signal;
+use std::{
+    collections::HashSet,
+    net::SocketAddr,
+    sync::{Arc, Mutex},
+};
+use tokio::{signal, sync::watch};
 use tracing_subscriber::{EnvFilter, fmt};
 
-use crate::{auth::AppState, config::Config};
+use crate::{auth::AppState, config::Config, enable_banking::EnableBankingClient};
 
 #[tokio::main]
 async fn main() {
@@ -27,6 +33,27 @@ async fn main() {
         std::process::exit(1);
     });
 
+    let enable_banking = match EnableBankingClient::from_config(&config) {
+        Ok(Some(client)) => {
+            tracing::info!(
+                api_url = %config.enable_banking_api_url,
+                sandbox = config.enable_banking_sandbox,
+                "Enable Banking client initialized"
+            );
+            Some(Arc::new(client))
+        }
+        Ok(None) => {
+            tracing::warn!(
+                "Enable Banking is not configured (set ENABLE_BANKING_APP_ID and ENABLE_BANKING_PRIVATE_KEY_PATH to enable bank connections)"
+            );
+            None
+        }
+        Err(err) => {
+            tracing::error!(error = %err, "Failed to initialize Enable Banking client");
+            std::process::exit(1);
+        }
+    };
+
     let pool = db::connect_and_migrate(&config.database_url)
         .await
         .unwrap_or_else(|err| {
@@ -41,7 +68,16 @@ async fn main() {
             std::process::exit(1);
         });
 
-    let state = AppState { db: pool, config };
+    let state = AppState {
+        db: pool,
+        config,
+        enable_banking,
+        syncing_connections: Arc::new(Mutex::new(HashSet::new())),
+    };
+
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    services::scheduler::spawn_scheduler(state.clone(), shutdown_rx);
+
     let app = routes::build_router(state);
 
     let listener = tokio::net::TcpListener::bind(addr)
@@ -54,7 +90,7 @@ async fn main() {
     tracing::info!(%addr, "OpenFlow server listening");
 
     axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(shutdown_signal(shutdown_tx))
         .await
         .unwrap_or_else(|err| {
             tracing::error!(error = %err, "Server error");
@@ -62,7 +98,7 @@ async fn main() {
         });
 }
 
-async fn shutdown_signal() {
+async fn shutdown_signal(shutdown_tx: watch::Sender<bool>) {
     let ctrl_c = async {
         signal::ctrl_c()
             .await
@@ -85,4 +121,5 @@ async fn shutdown_signal() {
         _ = terminate => {},
     }
     tracing::info!("Shutdown signal received");
+    let _ = shutdown_tx.send(true);
 }

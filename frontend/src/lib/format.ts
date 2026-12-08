@@ -1,0 +1,94 @@
+import { ApiError } from './api';
+
+const ZERO_DECIMAL_CURRENCIES = new Set([
+  'BIF',
+  'CLP',
+  'DJF',
+  'GNF',
+  'ISK',
+  'JPY',
+  'KMF',
+  'KRW',
+  'PYG',
+  'RWF',
+  'UGX',
+  'VND',
+  'VUV',
+  'XAF',
+  'XOF',
+  'XPF',
+]);
+
+/**
+ * Formats an integer minor-unit amount cleanly with its currency code.
+ * Handles 0-decimal currencies such as JPY, ISK, and KRW.
+ */
+export function formatMinorAmount(
+  minor: number,
+  currency: string,
+  options?: { signed?: boolean },
+): string {
+  const code = (currency || 'NOK').toUpperCase();
+  const isZeroDecimal = ZERO_DECIMAL_CURRENCIES.has(code);
+  const decimals = isZeroDecimal ? 0 : 2;
+  const divisor = isZeroDecimal ? 1 : 100;
+  const formatted = new Intl.NumberFormat('en-US', {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  }).format(Math.abs(minor) / divisor);
+
+  let sign = '';
+  if (minor < 0) {
+    sign = '-';
+  } else if (options?.signed && minor > 0) {
+    sign = '+';
+  }
+
+  return `${sign}${formatted} ${code}`;
+}
+
+export function formatDate(iso: string | null): string {
+  if (!iso) return '—';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return new Intl.DateTimeFormat('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  }).format(date);
+}
+
+export function formatDateTime(iso: string | null): string {
+  if (!iso) return '—';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return new Intl.DateTimeFormat('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  }).format(date);
+}
+
+export function maskAccountIdentifier(
+  iban: string | null,
+  bban: string | null,
+): string {
+  const raw = (iban || bban || '').replace(/\s+/g, '');
+  if (!raw) return 'No IBAN/BBAN';
+  if (raw.length <= 8) return raw;
+  const prefix = iban ? raw.slice(0, 4) : raw.slice(0, 2);
+  const suffix = raw.slice(-4);
+  return `${prefix} •••• ${suffix}`;
+}
+
+export function getErrorMessage(error: unknown): string {
+  if (error instanceof ApiError) {
+    return error.detail;
+  }
+  if (error instanceof Error) {
+    return error.message;
+  }
+  return 'Request failed. Please try again.';
+}

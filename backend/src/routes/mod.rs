@@ -1,6 +1,9 @@
+pub mod accounts;
 pub mod auth;
+pub mod bank_connections;
 pub mod health;
 pub mod tokens;
+pub mod transactions;
 
 use axum::Router;
 use tower_http::{
@@ -61,6 +64,19 @@ pub fn build_router(state: AppState) -> Router {
         .routes(routes!(auth::me))
         .routes(routes!(tokens::list_tokens, tokens::create_token))
         .routes(routes!(tokens::revoke_token))
+        .routes(routes!(bank_connections::get_status))
+        .routes(routes!(bank_connections::list_aspsps))
+        .routes(routes!(bank_connections::list_connections))
+        .routes(routes!(bank_connections::start_authorize))
+        .routes(routes!(bank_connections::oauth_callback))
+        .routes(routes!(bank_connections::complete_manual))
+        .routes(routes!(bank_connections::trigger_sync))
+        .routes(routes!(bank_connections::list_sync_runs))
+        .routes(routes!(bank_connections::delete_connection))
+        .routes(routes!(accounts::list_accounts))
+        .routes(routes!(accounts::update_account))
+        .routes(routes!(transactions::list_transactions))
+        .routes(routes!(transactions::get_transaction))
         .split_for_parts();
 
     let mut app = api_router

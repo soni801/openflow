@@ -1,0 +1,1116 @@
+use std::{
+    collections::HashSet,
+    sync::{Arc, Mutex},
+};
+
+use chrono::{DateTime, Duration, NaiveDate, Utc};
+use serde::Serialize;
+use utoipa::ToSchema;
+use uuid::Uuid;
+
+use crate::{
+    auth::AppState,
+    crypto::{decrypt_secret, encrypt_secret},
+    enable_banking::{
+        BankProvider, EbAccount, NormalizedTransaction, PsuHeaders, extract_balances,
+        fetch_all_transactions, normalize_account_type, normalize_transactions,
+    },
+    error::AppError,
+};
+
+#[derive(Debug, Clone, Serialize, ToSchema, sqlx::FromRow)]
+pub struct SyncRunSummary {
+    pub id: Uuid,
+    pub connection_id: Uuid,
+    pub trigger: String,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: Option<DateTime<Utc>>,
+    pub status: String,
+    pub fetched_count: i32,
+    pub inserted_count: i32,
+    pub updated_count: i32,
+    pub error_code: Option<String>,
+    pub error_message: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PendingCandidate {
+    pub id: Uuid,
+    pub booking_date: NaiveDate,
+    pub amount_minor: i64,
+    pub currency: String,
+    pub merchant_normalized: Option<String>,
+    pub remittance_info: Option<String>,
+}
+
+#[derive(sqlx::FromRow)]
+struct PendingCandidateRow {
+    id: Uuid,
+    booking_date: NaiveDate,
+    amount_minor: i64,
+    currency: String,
+    merchant_normalized: Option<String>,
+    remittance_info: Option<String>,
+}
+
+#[derive(sqlx::FromRow)]
+struct ConnectionRow {
+    id: Uuid,
+    session_id_encrypted: Option<String>,
+    status: String,
+    consent_valid_until: Option<DateTime<Utc>>,
+    last_synced_at: Option<DateTime<Utc>>,
+}
+
+#[derive(sqlx::FromRow)]
+struct AccountSyncRow {
+    id: Uuid,
+    external_uid: Option<String>,
+    currency: String,
+}
+
+struct SyncGuard {
+    set: Arc<Mutex<HashSet<Uuid>>>,
+    connection_id: Uuid,
+}
+
+impl SyncGuard {
+    fn acquire(set: Arc<Mutex<HashSet<Uuid>>>, connection_id: Uuid) -> Option<Self> {
+        let mut guard = set.lock().ok()?;
+        if !guard.insert(connection_id) {
+            return None;
+        }
+        drop(guard);
+        Some(Self { set, connection_id })
+    }
+}
+
+impl Drop for SyncGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.set.lock() {
+            guard.remove(&self.connection_id);
+        }
+    }
+}
+
+pub fn compute_connection_status(
+    current_status: &str,
+    consent_valid_until: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> &'static str {
+    if current_status == "expired" {
+        return "expired";
+    }
+    if let Some(valid_until) = consent_valid_until {
+        if valid_until <= now {
+            return "expired";
+        }
+        if valid_until <= now + Duration::days(14) {
+            return "expiring_soon";
+        }
+    }
+    "active"
+}
+
+fn significant_tokens(text: &str) -> HashSet<String> {
+    text.to_ascii_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|tok| tok.len() >= 4)
+        .map(ToString::to_string)
+        .collect()
+}
+
+fn merchant_similarity_score(
+    incoming: &NormalizedTransaction,
+    candidate: &PendingCandidate,
+) -> Option<u8> {
+    match (
+        incoming.merchant_normalized.as_deref(),
+        candidate.merchant_normalized.as_deref(),
+    ) {
+        (Some(a), Some(b)) => {
+            if a == b {
+                return Some(3);
+            }
+            if a.contains(b) || b.contains(a) {
+                return Some(2);
+            }
+            let tokens_a = significant_tokens(a);
+            let tokens_b = significant_tokens(b);
+            if tokens_a.intersection(&tokens_b).next().is_some() {
+                return Some(1);
+            }
+            None
+        }
+        (None, None) => {
+            if incoming.remittance_info == candidate.remittance_info {
+                Some(1)
+            } else {
+                None
+            }
+        }
+        _ => {
+            // Check if one's merchant appears in the other's remittance_info
+            let a_text = incoming
+                .merchant_normalized
+                .as_deref()
+                .or(incoming.remittance_info.as_deref())
+                .unwrap_or("");
+            let b_text = candidate
+                .merchant_normalized
+                .as_deref()
+                .or(candidate.remittance_info.as_deref())
+                .unwrap_or("");
+            let tokens_a = significant_tokens(a_text);
+            let tokens_b = significant_tokens(b_text);
+            if tokens_a.intersection(&tokens_b).next().is_some() {
+                Some(1)
+            } else {
+                None
+            }
+        }
+    }
+}
+
+/// Matches an incoming `booked` transaction against existing `pending` rows on the same account.
+pub fn find_matching_pending_candidate(
+    incoming: &NormalizedTransaction,
+    candidates: &[PendingCandidate],
+) -> Option<Uuid> {
+    if incoming.status != "booked" {
+        return None;
+    }
+
+    let mut best: Option<(i64, u8, Uuid)> = None;
+
+    for candidate in candidates {
+        if candidate.amount_minor != incoming.amount_minor
+            || !candidate.currency.eq_ignore_ascii_case(&incoming.currency)
+        {
+            continue;
+        }
+
+        let date_delta = (incoming.booking_date - candidate.booking_date)
+            .num_days()
+            .abs();
+        if date_delta > 5 {
+            continue;
+        }
+
+        let Some(score) = merchant_similarity_score(incoming, candidate) else {
+            continue;
+        };
+
+        let replace = match best {
+            None => true,
+            Some((best_delta, best_score, _)) => {
+                date_delta < best_delta || (date_delta == best_delta && score > best_score)
+            }
+        };
+
+        if replace {
+            best = Some((date_delta, score, candidate.id));
+        }
+    }
+
+    best.map(|(_, _, id)| id)
+}
+
+fn extract_account_identifiers(acc: &EbAccount) -> (Option<String>, Option<String>) {
+    let mut iban = acc
+        .account_id
+        .as_ref()
+        .and_then(|id| id.iban.as_deref())
+        .map(|s| s.replace(' ', "").to_ascii_uppercase())
+        .filter(|s| !s.is_empty());
+
+    let mut bban = acc
+        .account_id
+        .as_ref()
+        .and_then(|id| id.other.as_ref())
+        .and_then(|o| o.identification.as_deref())
+        .map(|s| s.replace(' ', "").to_ascii_uppercase())
+        .filter(|s| !s.is_empty());
+
+    for alt in &acc.all_account_ids {
+        let Some(ident) = alt
+            .identification
+            .as_deref()
+            .map(|s| s.replace(' ', "").to_ascii_uppercase())
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+
+        let scheme = alt
+            .scheme_name
+            .as_deref()
+            .unwrap_or_default()
+            .to_ascii_uppercase();
+        if scheme.contains("IBAN") && iban.is_none() {
+            iban = Some(ident);
+        } else if (scheme.contains("BBAN") || scheme.contains("OTHER")) && bban.is_none() {
+            bban = Some(ident);
+        }
+    }
+
+    (iban, bban)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn complete_bank_session(
+    state: &AppState,
+    user_id: Uuid,
+    code: &str,
+    aspsp_name: &str,
+    aspsp_country: &str,
+    reconnect_connection_id: Option<Uuid>,
+    consent_valid_until: DateTime<Utc>,
+    auth_state: Option<&str>,
+) -> Result<Uuid, AppError> {
+    let client = state.enable_banking.as_ref().ok_or_else(|| {
+        AppError::ServiceUnavailable("Enable Banking is not configured on this server.".to_string())
+    })?;
+
+    let session = client.create_session(code).await?;
+    let encrypted_session = encrypt_secret(&state.config.encryption_key, &session.session_id)?;
+    let now = Utc::now();
+    let status = compute_connection_status("active", Some(consent_valid_until), now);
+
+    let mut tx = state.db.begin().await?;
+
+    let connection_id = if let Some(existing_id) = reconnect_connection_id {
+        let updated: Option<(Uuid,)> = sqlx::query_as(
+            r#"
+            UPDATE bank_connections
+            SET session_id_encrypted = $1,
+                status = $2,
+                consent_valid_until = $3,
+                last_error_code = NULL,
+                last_error_message = NULL,
+                updated_at = now()
+            WHERE id = $4 AND user_id = $5
+            RETURNING id
+            "#,
+        )
+        .bind(&encrypted_session)
+        .bind(status)
+        .bind(consent_valid_until)
+        .bind(existing_id)
+        .bind(user_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        updated
+            .ok_or_else(|| AppError::NotFound("Bank connection to reconnect was not found.".to_string()))?
+            .0
+    } else {
+        let inserted: (Uuid,) = sqlx::query_as(
+            r#"
+            INSERT INTO bank_connections (
+                user_id, provider, aspsp_name, aspsp_country,
+                session_id_encrypted, status, consent_valid_until, updated_at
+            )
+            VALUES ($1, 'enable_banking', $2, $3, $4, $5, $6, now())
+            RETURNING id
+            "#,
+        )
+        .bind(user_id)
+        .bind(aspsp_name)
+        .bind(aspsp_country)
+        .bind(&encrypted_session)
+        .bind(status)
+        .bind(consent_valid_until)
+        .fetch_one(&mut *tx)
+        .await?;
+        inserted.0
+    };
+
+    for eb_acc in &session.accounts {
+        let (iban, bban) = extract_account_identifiers(eb_acc);
+        let currency = eb_acc
+            .currency
+            .as_deref()
+            .map(|c| c.trim().to_ascii_uppercase())
+            .filter(|c| c.len() == 3)
+            .unwrap_or_else(|| "NOK".to_string());
+        let name = eb_acc
+            .name
+            .as_deref()
+            .or(eb_acc.product.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Bank Account")
+            .to_string();
+        let account_type = normalize_account_type(
+            eb_acc.cash_account_type.as_deref(),
+            eb_acc.name.as_deref(),
+            eb_acc.product.as_deref(),
+        );
+
+        // Match existing user account by stable IBAN -> BBAN -> external_uid on same connection
+        let mut matched_account_id: Option<Uuid> = None;
+
+        if let Some(ref iban_val) = iban {
+            matched_account_id = sqlx::query_scalar::<_, Uuid>(
+                "SELECT id FROM accounts WHERE user_id = $1 AND iban = $2 LIMIT 1",
+            )
+            .bind(user_id)
+            .bind(iban_val)
+            .fetch_optional(&mut *tx)
+            .await?;
+        }
+        if matched_account_id.is_none()
+            && let Some(ref bban_val) = bban
+        {
+            matched_account_id = sqlx::query_scalar::<_, Uuid>(
+                "SELECT id FROM accounts WHERE user_id = $1 AND bban = $2 LIMIT 1",
+            )
+            .bind(user_id)
+            .bind(bban_val)
+            .fetch_optional(&mut *tx)
+            .await?;
+        }
+        if matched_account_id.is_none() {
+            matched_account_id = sqlx::query_scalar::<_, Uuid>(
+                "SELECT id FROM accounts WHERE user_id = $1 AND connection_id = $2 AND external_uid = $3 LIMIT 1",
+            )
+            .bind(user_id)
+            .bind(connection_id)
+            .bind(&eb_acc.uid)
+            .fetch_optional(&mut *tx)
+            .await?;
+        }
+
+        if let Some(acc_id) = matched_account_id {
+            // Preserve user-edited display_name, include_in_budget, include_in_safe_to_spend, is_archived
+            sqlx::query(
+                r#"
+                UPDATE accounts
+                SET connection_id = $1,
+                    external_uid = $2,
+                    iban = COALESCE($3, iban),
+                    bban = COALESCE($4, bban),
+                    name = $5,
+                    currency = $6,
+                    updated_at = now()
+                WHERE id = $7 AND user_id = $8
+                "#,
+            )
+            .bind(connection_id)
+            .bind(&eb_acc.uid)
+            .bind(&iban)
+            .bind(&bban)
+            .bind(&name)
+            .bind(&currency)
+            .bind(acc_id)
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await?;
+        } else {
+            sqlx::query(
+                r#"
+                INSERT INTO accounts (
+                    user_id, connection_id, external_uid, iban, bban,
+                    name, account_type, currency
+                )
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                "#,
+            )
+            .bind(user_id)
+            .bind(connection_id)
+            .bind(&eb_acc.uid)
+            .bind(&iban)
+            .bind(&bban)
+            .bind(&name)
+            .bind(account_type)
+            .bind(&currency)
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+
+    if let Some(state_key) = auth_state {
+        sqlx::query("DELETE FROM bank_auth_states WHERE state = $1")
+            .bind(state_key)
+            .execute(&mut *tx)
+            .await?;
+    }
+
+    sqlx::query(
+        r#"
+        INSERT INTO audit_logs (user_id, actor_type, actor_id, action, entity_type, entity_id, diff)
+        VALUES ($1, 'user', $1, 'bank_connection.connected', 'bank_connection', $2, $3)
+        "#,
+    )
+    .bind(user_id)
+    .bind(connection_id)
+    .bind(serde_json::json!({
+        "aspsp_name": aspsp_name,
+        "aspsp_country": aspsp_country,
+        "accounts_count": session.accounts.len()
+    }))
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    Ok(connection_id)
+}
+
+async fn lookup_fx_rate(
+    db: &sqlx::PgPool,
+    booking_date: NaiveDate,
+    base_currency: &str,
+    quote_currency: &str,
+) -> Result<f64, AppError> {
+    if quote_currency.eq_ignore_ascii_case(base_currency) {
+        return Ok(1.0);
+    }
+
+    let direct: Option<f64> = sqlx::query_scalar(
+        r#"
+        SELECT rate::DOUBLE PRECISION
+        FROM exchange_rates
+        WHERE base_currency = $1
+          AND quote_currency = $2
+          AND rate_date <= $3
+        ORDER BY rate_date DESC
+        LIMIT 1
+        "#,
+    )
+    .bind(base_currency)
+    .bind(quote_currency)
+    .bind(booking_date)
+    .fetch_optional(db)
+    .await?;
+
+    Ok(direct.unwrap_or(1.0))
+}
+
+pub async fn sync_connection(
+    state: &AppState,
+    user_id: Uuid,
+    connection_id: Uuid,
+    trigger: &str,
+    psu: Option<PsuHeaders>,
+) -> Result<SyncRunSummary, AppError> {
+    let client = state.enable_banking.as_ref().ok_or_else(|| {
+        AppError::ServiceUnavailable("Enable Banking is not configured on this server.".to_string())
+    })?;
+
+    let Some(_guard) = SyncGuard::acquire(state.syncing_connections.clone(), connection_id) else {
+        return Err(AppError::Conflict(
+            "A sync is already in progress for this bank connection.".to_string(),
+        ));
+    };
+
+    let conn = sqlx::query_as::<_, ConnectionRow>(
+        r#"
+        SELECT id, session_id_encrypted, status, consent_valid_until, last_synced_at
+        FROM bank_connections
+        WHERE id = $1 AND user_id = $2
+        "#,
+    )
+    .bind(connection_id)
+    .bind(user_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| AppError::NotFound("Bank connection not found.".to_string()))?;
+
+    let user_base_currency: String = sqlx::query_scalar(
+        "SELECT TRIM(base_currency) FROM users WHERE id = $1",
+    )
+    .bind(user_id)
+    .fetch_one(&state.db)
+    .await?;
+
+    let run_id: Uuid = sqlx::query_scalar(
+        r#"
+        INSERT INTO sync_runs (user_id, connection_id, trigger, status)
+        VALUES ($1, $2, $3, 'running')
+        RETURNING id
+        "#,
+    )
+    .bind(user_id)
+    .bind(connection_id)
+    .bind(trigger)
+    .fetch_one(&state.db)
+    .await?;
+
+    let result = execute_sync_inner(
+        state,
+        client,
+        &conn,
+        user_id,
+        &user_base_currency,
+        psu.as_ref(),
+    )
+    .await;
+
+    match result {
+        Ok((fetched_count, inserted_count, updated_count)) => {
+            let now = Utc::now();
+            let new_status = compute_connection_status("active", conn.consent_valid_until, now);
+
+            sqlx::query(
+                r#"
+                UPDATE bank_connections
+                SET last_synced_at = $1,
+                    status = $2,
+                    last_error_code = NULL,
+                    last_error_message = NULL,
+                    updated_at = now()
+                WHERE id = $3 AND user_id = $4
+                "#,
+            )
+            .bind(now)
+            .bind(new_status)
+            .bind(connection_id)
+            .bind(user_id)
+            .execute(&state.db)
+            .await?;
+
+            let summary = sqlx::query_as::<_, SyncRunSummary>(
+                r#"
+                UPDATE sync_runs
+                SET finished_at = now(),
+                    status = 'succeeded',
+                    fetched_count = $1,
+                    inserted_count = $2,
+                    updated_count = $3
+                WHERE id = $4
+                RETURNING id, connection_id, trigger, started_at, finished_at, status,
+                          fetched_count, inserted_count, updated_count, error_code, error_message
+                "#,
+            )
+            .bind(fetched_count)
+            .bind(inserted_count)
+            .bind(updated_count)
+            .bind(run_id)
+            .fetch_one(&state.db)
+            .await?;
+
+            Ok(summary)
+        }
+        Err((err_code, app_err)) => {
+            let err_msg = app_err.to_string();
+            if err_code.as_deref() == Some("EXPIRED_SESSION") {
+                let _ = sqlx::query(
+                    r#"
+                    UPDATE bank_connections
+                    SET status = 'expired',
+                        last_error_code = 'EXPIRED_SESSION',
+                        last_error_message = $1,
+                        updated_at = now()
+                    WHERE id = $2 AND user_id = $3
+                    "#,
+                )
+                .bind(&err_msg)
+                .bind(connection_id)
+                .bind(user_id)
+                .execute(&state.db)
+                .await;
+            } else {
+                let _ = sqlx::query(
+                    r#"
+                    UPDATE bank_connections
+                    SET last_error_code = $1,
+                        last_error_message = $2,
+                        updated_at = now()
+                    WHERE id = $3 AND user_id = $4
+                    "#,
+                )
+                .bind(err_code.as_deref().unwrap_or("SYNC_FAILED"))
+                .bind(&err_msg)
+                .bind(connection_id)
+                .bind(user_id)
+                .execute(&state.db)
+                .await;
+            }
+
+            let _ = sqlx::query(
+                r#"
+                UPDATE sync_runs
+                SET finished_at = now(),
+                    status = 'failed',
+                    error_code = $1,
+                    error_message = $2
+                WHERE id = $3
+                "#,
+            )
+            .bind(err_code.as_deref().unwrap_or("SYNC_FAILED"))
+            .bind(&err_msg)
+            .bind(run_id)
+            .execute(&state.db)
+            .await;
+
+            Err(app_err)
+        }
+    }
+}
+
+async fn execute_sync_inner(
+    state: &AppState,
+    client: &crate::enable_banking::EnableBankingClient,
+    conn: &ConnectionRow,
+    user_id: Uuid,
+    user_base_currency: &str,
+    psu: Option<&PsuHeaders>,
+) -> Result<(i32, i32, i32), (Option<String>, AppError)> {
+    let encrypted_session = conn.session_id_encrypted.as_deref().ok_or_else(|| {
+        (
+            Some("NO_SESSION".to_string()),
+            AppError::BadRequest("Bank connection has no active session. Please reconnect.".to_string()),
+        )
+    })?;
+
+    // Validate stored session can be decrypted
+    let _session_id = decrypt_secret(&state.config.encryption_key, encrypted_session)
+        .map_err(|e| (Some("DECRYPT_ERROR".to_string()), e))?;
+
+    if conn.status == "expired" {
+        return Err((
+            Some("EXPIRED_SESSION".to_string()),
+            AppError::BadGateway("Bank consent has expired. Please reconnect your bank.".to_string()),
+        ));
+    }
+
+    let accounts = sqlx::query_as::<_, AccountSyncRow>(
+        r#"
+        SELECT id, external_uid, TRIM(currency) AS currency
+        FROM accounts
+        WHERE connection_id = $1 AND user_id = $2 AND is_archived = false
+        "#,
+    )
+    .bind(conn.id)
+    .bind(user_id)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| (Some("DB_ERROR".to_string()), AppError::Database(e)))?;
+
+    let today = Utc::now().date_naive();
+    let date_from = match conn.last_synced_at {
+        Some(ts) => (ts - Duration::days(7)).date_naive(),
+        None => today - Duration::days(90),
+    };
+
+    let mut total_fetched = 0_i32;
+    let mut total_inserted = 0_i32;
+    let mut total_updated = 0_i32;
+
+    for account in &accounts {
+        let Some(ref external_uid) = account.external_uid else {
+            continue;
+        };
+
+        // 1. Fetch & update balances
+        let balances_resp = client.get_balances(external_uid, psu).await.map_err(|e| {
+            let code = match &e {
+                crate::enable_banking::EnableBankingError::ExpiredSession(_) => Some("EXPIRED_SESSION".to_string()),
+                crate::enable_banking::EnableBankingError::RateLimited { .. } => Some("RATE_LIMITED".to_string()),
+                _ => Some("BALANCES_ERROR".to_string()),
+            };
+            (code, AppError::from(e))
+        })?;
+
+        let (booked_minor, available_minor) = extract_balances(&balances_resp.balances);
+        sqlx::query(
+            r#"
+            UPDATE accounts
+            SET booked_balance_minor = $1,
+                available_balance_minor = $2,
+                updated_at = now()
+            WHERE id = $3 AND user_id = $4
+            "#,
+        )
+        .bind(booked_minor)
+        .bind(available_minor)
+        .bind(account.id)
+        .bind(user_id)
+        .execute(&state.db)
+        .await
+        .map_err(|e| (Some("DB_ERROR".to_string()), AppError::Database(e)))?;
+
+        // 2. Fetch & normalize transactions
+        let raw_txs = fetch_all_transactions(client, external_uid, Some(date_from), Some(today), psu)
+            .await
+            .map_err(|e| {
+                let code = match &e {
+                    crate::enable_banking::EnableBankingError::ExpiredSession(_) => Some("EXPIRED_SESSION".to_string()),
+                    crate::enable_banking::EnableBankingError::RateLimited { .. } => Some("RATE_LIMITED".to_string()),
+                    _ => Some("TRANSACTIONS_ERROR".to_string()),
+                };
+                (code, AppError::from(e))
+            })?;
+
+        let normalized = normalize_transactions(account.id, &account.currency, raw_txs);
+        total_fetched += normalized.len() as i32;
+
+        let mut reconciled_pending_ids: HashSet<Uuid> = HashSet::new();
+
+        for tx_item in normalized {
+            let fx_rate = lookup_fx_rate(
+                &state.db,
+                tx_item.booking_date,
+                user_base_currency,
+                &tx_item.currency,
+            )
+            .await
+            .map_err(|e| (Some("FX_ERROR".to_string()), e))?;
+
+            let base_amount_minor = if tx_item.currency.eq_ignore_ascii_case(user_base_currency) {
+                tx_item.amount_minor
+            } else {
+                ((tx_item.amount_minor as f64) * fx_rate).round() as i64
+            };
+
+            // Stage 1: Exact deduplication (entry_reference -> external_transaction_id -> fingerprint_hash)
+            let mut existing_id: Option<Uuid> = None;
+            if let Some(ref er) = tx_item.entry_reference {
+                existing_id = sqlx::query_scalar(
+                    "SELECT id FROM transactions WHERE account_id = $1 AND entry_reference = $2 LIMIT 1",
+                )
+                .bind(account.id)
+                .bind(er)
+                .fetch_optional(&state.db)
+                .await
+                .map_err(|e| (Some("DB_ERROR".to_string()), AppError::Database(e)))?;
+            }
+            if existing_id.is_none()
+                && let Some(ref ext) = tx_item.external_transaction_id
+            {
+                existing_id = sqlx::query_scalar(
+                    "SELECT id FROM transactions WHERE account_id = $1 AND external_transaction_id = $2 LIMIT 1",
+                )
+                .bind(account.id)
+                .bind(ext)
+                .fetch_optional(&state.db)
+                .await
+                .map_err(|e| (Some("DB_ERROR".to_string()), AppError::Database(e)))?;
+            }
+            if existing_id.is_none() {
+                existing_id = sqlx::query_scalar(
+                    "SELECT id FROM transactions WHERE account_id = $1 AND fingerprint_hash = $2 LIMIT 1",
+                )
+                .bind(account.id)
+                .bind(&tx_item.fingerprint_hash)
+                .fetch_optional(&state.db)
+                .await
+                .map_err(|e| (Some("DB_ERROR".to_string()), AppError::Database(e)))?;
+            }
+
+            if let Some(tx_id) = existing_id {
+                // Update bank metadata ONLY; preserve category_id, categorization_*, is_category_locked, notes, kind, transfer_pair_id
+                sqlx::query(
+                    r#"
+                    UPDATE transactions
+                    SET status = $1,
+                        booking_date = $2,
+                        value_date = $3,
+                        amount_minor = $4,
+                        currency = $5,
+                        original_amount_minor = $6,
+                        original_currency = $7,
+                        base_amount_minor = $8,
+                        fx_rate_used = $9::DOUBLE PRECISION::NUMERIC(18,8),
+                        merchant_raw = COALESCE($10, merchant_raw),
+                        merchant_normalized = COALESCE($11, merchant_normalized),
+                        counterparty_iban = COALESCE($12, counterparty_iban),
+                        remittance_info = COALESCE($13, remittance_info),
+                        mcc = COALESCE($14, mcc),
+                        raw_payload = $15,
+                        entry_reference = COALESCE($16, entry_reference),
+                        external_transaction_id = COALESCE($17, external_transaction_id),
+                        updated_at = now()
+                    WHERE id = $18 AND user_id = $19
+                    "#,
+                )
+                .bind(tx_item.status)
+                .bind(tx_item.booking_date)
+                .bind(tx_item.value_date)
+                .bind(tx_item.amount_minor)
+                .bind(&tx_item.currency)
+                .bind(tx_item.original_amount_minor)
+                .bind(&tx_item.original_currency)
+                .bind(base_amount_minor)
+                .bind(fx_rate)
+                .bind(&tx_item.merchant_raw)
+                .bind(&tx_item.merchant_normalized)
+                .bind(&tx_item.counterparty_iban)
+                .bind(&tx_item.remittance_info)
+                .bind(&tx_item.mcc)
+                .bind(&tx_item.raw_payload)
+                .bind(&tx_item.entry_reference)
+                .bind(&tx_item.external_transaction_id)
+                .bind(tx_id)
+                .bind(user_id)
+                .execute(&state.db)
+                .await
+                .map_err(|e| (Some("DB_ERROR".to_string()), AppError::Database(e)))?;
+
+                total_updated += 1;
+                continue;
+            }
+
+            // Stage 2: In-place PDNG -> BOOK reconciliation
+            if tx_item.status == "booked" {
+                let min_date = tx_item.booking_date - Duration::days(5);
+                let max_date = tx_item.booking_date + Duration::days(5);
+
+                let pending_rows = sqlx::query_as::<_, PendingCandidateRow>(
+                    r#"
+                    SELECT id, booking_date, amount_minor, TRIM(currency) AS currency,
+                           merchant_normalized, remittance_info
+                    FROM transactions
+                    WHERE account_id = $1
+                      AND user_id = $2
+                      AND status = 'pending'
+                      AND amount_minor = $3
+                      AND booking_date BETWEEN $4 AND $5
+                    "#,
+                )
+                .bind(account.id)
+                .bind(user_id)
+                .bind(tx_item.amount_minor)
+                .bind(min_date)
+                .bind(max_date)
+                .fetch_all(&state.db)
+                .await
+                .map_err(|e| (Some("DB_ERROR".to_string()), AppError::Database(e)))?;
+
+                let candidates: Vec<PendingCandidate> = pending_rows
+                    .into_iter()
+                    .filter(|r| !reconciled_pending_ids.contains(&r.id))
+                    .map(|r| PendingCandidate {
+                        id: r.id,
+                        booking_date: r.booking_date,
+                        amount_minor: r.amount_minor,
+                        currency: r.currency,
+                        merchant_normalized: r.merchant_normalized,
+                        remittance_info: r.remittance_info,
+                    })
+                    .collect();
+
+                if let Some(matched_pending_id) =
+                    find_matching_pending_candidate(&tx_item, &candidates)
+                {
+                    reconciled_pending_ids.insert(matched_pending_id);
+
+                    sqlx::query(
+                        r#"
+                        UPDATE transactions
+                        SET status = 'booked',
+                            entry_reference = COALESCE($1, entry_reference),
+                            external_transaction_id = COALESCE($2, external_transaction_id),
+                            fingerprint_hash = $3,
+                            booking_date = $4,
+                            value_date = $5,
+                            original_amount_minor = COALESCE($6, original_amount_minor),
+                            original_currency = COALESCE($7, original_currency),
+                            base_amount_minor = $8,
+                            fx_rate_used = $9::DOUBLE PRECISION::NUMERIC(18,8),
+                            merchant_raw = COALESCE($10, merchant_raw),
+                            merchant_normalized = COALESCE($11, merchant_normalized),
+                            counterparty_iban = COALESCE($12, counterparty_iban),
+                            remittance_info = COALESCE($13, remittance_info),
+                            mcc = COALESCE($14, mcc),
+                            raw_payload = $15,
+                            updated_at = now()
+                        WHERE id = $16 AND user_id = $17
+                        "#,
+                    )
+                    .bind(&tx_item.entry_reference)
+                    .bind(&tx_item.external_transaction_id)
+                    .bind(&tx_item.fingerprint_hash)
+                    .bind(tx_item.booking_date)
+                    .bind(tx_item.value_date)
+                    .bind(tx_item.original_amount_minor)
+                    .bind(&tx_item.original_currency)
+                    .bind(base_amount_minor)
+                    .bind(fx_rate)
+                    .bind(&tx_item.merchant_raw)
+                    .bind(&tx_item.merchant_normalized)
+                    .bind(&tx_item.counterparty_iban)
+                    .bind(&tx_item.remittance_info)
+                    .bind(&tx_item.mcc)
+                    .bind(&tx_item.raw_payload)
+                    .bind(matched_pending_id)
+                    .bind(user_id)
+                    .execute(&state.db)
+                    .await
+                    .map_err(|e| (Some("DB_ERROR".to_string()), AppError::Database(e)))?;
+
+                    total_updated += 1;
+                    continue;
+                }
+            }
+
+            // Stage 3: Insert new transaction
+            sqlx::query(
+                r#"
+                INSERT INTO transactions (
+                    user_id, account_id, external_transaction_id, entry_reference, fingerprint_hash,
+                    status, booking_date, value_date, amount_minor, currency,
+                    original_amount_minor, original_currency, base_amount_minor, fx_rate_used,
+                    merchant_raw, merchant_normalized, counterparty_iban, remittance_info, mcc,
+                    raw_payload, kind
+                )
+                VALUES (
+                    $1, $2, $3, $4, $5,
+                    $6, $7, $8, $9, $10,
+                    $11, $12, $13, $14::DOUBLE PRECISION::NUMERIC(18,8),
+                    $15, $16, $17, $18, $19,
+                    $20, $21
+                )
+                "#,
+            )
+            .bind(user_id)
+            .bind(account.id)
+            .bind(&tx_item.external_transaction_id)
+            .bind(&tx_item.entry_reference)
+            .bind(&tx_item.fingerprint_hash)
+            .bind(tx_item.status)
+            .bind(tx_item.booking_date)
+            .bind(tx_item.value_date)
+            .bind(tx_item.amount_minor)
+            .bind(&tx_item.currency)
+            .bind(tx_item.original_amount_minor)
+            .bind(&tx_item.original_currency)
+            .bind(base_amount_minor)
+            .bind(fx_rate)
+            .bind(&tx_item.merchant_raw)
+            .bind(&tx_item.merchant_normalized)
+            .bind(&tx_item.counterparty_iban)
+            .bind(&tx_item.remittance_info)
+            .bind(&tx_item.mcc)
+            .bind(&tx_item.raw_payload)
+            .bind(tx_item.kind)
+            .execute(&state.db)
+            .await
+            .map_err(|e| (Some("DB_ERROR".to_string()), AppError::Database(e)))?;
+
+            total_inserted += 1;
+        }
+    }
+
+    Ok((total_fetched, total_inserted, total_updated))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn make_booked(date: NaiveDate, amount: i64, merchant: &str) -> NormalizedTransaction {
+        NormalizedTransaction {
+            external_transaction_id: Some("ext-1".to_string()),
+            entry_reference: Some("ref-1".to_string()),
+            fingerprint_hash: "fp".to_string(),
+            status: "booked",
+            booking_date: date,
+            value_date: Some(date),
+            amount_minor: amount,
+            currency: "NOK".to_string(),
+            original_amount_minor: None,
+            original_currency: None,
+            merchant_raw: Some(merchant.to_string()),
+            merchant_normalized: Some(merchant.to_ascii_lowercase()),
+            counterparty_iban: None,
+            remittance_info: None,
+            mcc: None,
+            kind: "expense",
+            raw_payload: json!({}),
+        }
+    }
+
+    #[test]
+    fn pending_to_booked_reconciliation_matches_closest_within_5_days() {
+        let d_booked = NaiveDate::from_ymd_opt(2026, 12, 5).unwrap();
+        let id_far = Uuid::new_v4();
+        let id_near = Uuid::new_v4();
+        let id_wrong_merchant = Uuid::new_v4();
+
+        let incoming = make_booked(d_booked, -34990, "REMA 1000 OSLO");
+        let candidates = vec![
+            PendingCandidate {
+                id: id_far,
+                booking_date: NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(),
+                amount_minor: -34990,
+                currency: "NOK".to_string(),
+                merchant_normalized: Some("rema 1000".to_string()),
+                remittance_info: None,
+            },
+            PendingCandidate {
+                id: id_near,
+                booking_date: NaiveDate::from_ymd_opt(2026, 12, 4).unwrap(),
+                amount_minor: -34990,
+                currency: "NOK".to_string(),
+                merchant_normalized: Some("rema 1000".to_string()),
+                remittance_info: None,
+            },
+            PendingCandidate {
+                id: id_wrong_merchant,
+                booking_date: d_booked,
+                amount_minor: -34990,
+                currency: "NOK".to_string(),
+                merchant_normalized: Some("kiwi minipris".to_string()),
+                remittance_info: None,
+            },
+        ];
+
+        assert_eq!(
+            find_matching_pending_candidate(&incoming, &candidates),
+            Some(id_near)
+        );
+    }
+
+    #[test]
+    fn pending_to_booked_rejects_outside_5_days_or_amount_mismatch() {
+        let d_booked = NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
+        let incoming = make_booked(d_booked, -50000, "Meny");
+
+        let candidates = vec![
+            PendingCandidate {
+                id: Uuid::new_v4(),
+                booking_date: NaiveDate::from_ymd_opt(2026, 12, 4).unwrap(), // 6 days delta
+                amount_minor: -50000,
+                currency: "NOK".to_string(),
+                merchant_normalized: Some("meny".to_string()),
+                remittance_info: None,
+            },
+            PendingCandidate {
+                id: Uuid::new_v4(),
+                booking_date: d_booked,
+                amount_minor: -50001, // 1 øre off
+                currency: "NOK".to_string(),
+                merchant_normalized: Some("meny".to_string()),
+                remittance_info: None,
+            },
+        ];
+
+        assert_eq!(find_matching_pending_candidate(&incoming, &candidates), None);
+    }
+
+    #[test]
+    fn connection_status_transitions_respect_14_day_warning_and_expiry() {
+        let now = Utc::now();
+        assert_eq!(
+            compute_connection_status("active", Some(now + Duration::days(30)), now),
+            "active"
+        );
+        assert_eq!(
+            compute_connection_status("active", Some(now + Duration::days(10)), now),
+            "expiring_soon"
+        );
+        assert_eq!(
+            compute_connection_status("active", Some(now - Duration::minutes(1)), now),
+            "expired"
+        );
+        assert_eq!(
+            compute_connection_status("expired", Some(now + Duration::days(60)), now),
+            "expired"
+        );
+    }
+}
