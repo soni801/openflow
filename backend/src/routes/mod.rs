@@ -1,0 +1,78 @@
+pub mod auth;
+pub mod health;
+pub mod tokens;
+
+use axum::Router;
+use tower_http::{
+    compression::CompressionLayer,
+    services::{ServeDir, ServeFile},
+    trace::TraceLayer,
+};
+use utoipa::{
+    Modify, OpenApi,
+    openapi::security::{ApiKey, ApiKeyValue, HttpAuthScheme, HttpBuilder, SecurityScheme},
+};
+use utoipa_axum::{router::OpenApiRouter, routes};
+use utoipa_swagger_ui::SwaggerUi;
+
+use crate::auth::{AppState, SESSION_COOKIE_NAME};
+
+struct SecurityAddon;
+
+impl Modify for SecurityAddon {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        if let Some(components) = openapi.components.as_mut() {
+            components.add_security_scheme(
+                "bearer_auth",
+                SecurityScheme::Http(
+                    HttpBuilder::new()
+                        .scheme(HttpAuthScheme::Bearer)
+                        .bearer_format("PAT")
+                        .build(),
+                ),
+            );
+            components.add_security_scheme(
+                "cookie_auth",
+                SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::new(SESSION_COOKIE_NAME))),
+            );
+        }
+    }
+}
+
+#[derive(OpenApi)]
+#[openapi(
+    info(
+        title = "OpenFlow API",
+        version = "0.1.0",
+        description = "Self-hosted, multi-user personal budgeting API."
+    ),
+    modifiers(&SecurityAddon)
+)]
+struct ApiDoc;
+
+pub fn build_router(state: AppState) -> Router {
+    let static_dir = state.config.static_dir.clone();
+
+    let (api_router, openapi) = OpenApiRouter::with_openapi(ApiDoc::openapi())
+        .routes(routes!(health::health_check))
+        .routes(routes!(auth::register))
+        .routes(routes!(auth::login))
+        .routes(routes!(auth::logout))
+        .routes(routes!(auth::me))
+        .routes(routes!(tokens::list_tokens, tokens::create_token))
+        .routes(routes!(tokens::revoke_token))
+        .split_for_parts();
+
+    let mut app = api_router
+        .merge(SwaggerUi::new("/api/docs").url("/api/openapi.json", openapi))
+        .with_state(state);
+
+    if static_dir.exists() {
+        let index_html = static_dir.join("index.html");
+        let spa_service = ServeDir::new(&static_dir).not_found_service(ServeFile::new(index_html));
+        app = app.fallback_service(spa_service);
+    }
+
+    app.layer(CompressionLayer::new())
+        .layer(TraceLayer::new_for_http())
+}
