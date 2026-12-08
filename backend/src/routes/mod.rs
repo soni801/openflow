@@ -1,8 +1,10 @@
 pub mod accounts;
 pub mod auth;
 pub mod bank_connections;
+pub mod budget;
 pub mod categories;
 pub mod health;
+pub mod recurring;
 pub mod rules;
 pub mod tokens;
 pub mod transactions;
@@ -82,6 +84,20 @@ pub fn build_router(state: AppState) -> Router {
         .routes(routes!(rules::list_rules, rules::create_rule))
         .routes(routes!(rules::update_rule, rules::delete_rule))
         .routes(routes!(rules::apply_categorization))
+        .routes(routes!(budget::get_overview))
+        .routes(routes!(budget::get_plan, budget::update_plan))
+        .routes(routes!(budget::update_buckets))
+        .routes(routes!(budget::update_current_period))
+        .routes(routes!(budget::list_fx_rates))
+        .routes(routes!(budget::trigger_fx_refresh))
+        .routes(routes!(
+            recurring::list_recurring_items,
+            recurring::create_recurring_item
+        ))
+        .routes(routes!(
+            recurring::update_recurring_item,
+            recurring::delete_recurring_item
+        ))
         .routes(routes!(transactions::list_transactions))
         .routes(routes!(transactions::get_transaction, transactions::update_transaction))
         .split_for_parts();

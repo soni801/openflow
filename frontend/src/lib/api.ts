@@ -339,6 +339,220 @@ export interface UpdateRuleRequest {
   clear_target_kind?: boolean;
 }
 
+export interface BudgetPlanSummary {
+  id: string;
+  name: string;
+  is_active: boolean;
+  cycle_start_day: number;
+  income_basis: 'fixed' | 'actual' | 'rolling_avg' | string;
+  expected_monthly_income_minor: number;
+  rolling_avg_months: number;
+  created_at: string;
+}
+
+export interface BudgetPeriodSummary {
+  period_start: string;
+  period_end: string;
+  total_days: number;
+  days_elapsed: number;
+  remaining_days: number;
+  is_current_period: boolean;
+  previous_period_date: string;
+  next_period_date: string;
+  income_override_minor: number | null;
+}
+
+export interface IncomeOverview {
+  effective_income_minor: number;
+  income_source: 'period_override' | 'fixed' | 'actual' | 'rolling_avg' | string;
+  expected_monthly_income_minor: number;
+  actual_income_minor: number;
+  actual_income_booked_minor: number;
+  actual_income_pending_minor: number;
+  rolling_avg_income_minor: number;
+  rolling_avg_months: number;
+  income_override_minor: number | null;
+}
+
+export interface CategorySpendingItem {
+  id: string;
+  name: string;
+  color: string | null;
+  spent_booked_minor: number;
+  spent_pending_minor: number;
+  spent_total_minor: number;
+  transaction_count: number;
+}
+
+export interface BucketOverview {
+  id: string;
+  name: string;
+  slug: string;
+  target_percentage_bps: number;
+  color: string;
+  sort_order: number;
+  target_amount_minor: number;
+  spent_booked_minor: number;
+  spent_pending_minor: number;
+  spent_total_minor: number;
+  remaining_minor: number;
+  utilization_bps: number;
+  categories: CategorySpendingItem[];
+}
+
+export interface SafeToSpendBreakdown {
+  safe_to_spend_minor: number;
+  daily_safe_to_spend_minor: number;
+  binding_constraint: 'budget' | 'liquidity' | string;
+  budget_safe_to_spend_minor: number;
+  discretionary_allocation_minor: number;
+  discretionary_spent_minor: number;
+  uncovered_needs_overrun_minor: number;
+  uncategorized_expenses_minor: number;
+  liquidity_cap_minor: number;
+  liquid_checking_balance_minor: number;
+  unpaid_credit_card_balances_minor: number;
+  reserved_unpaid_recurring_bills_minor: number;
+  pending_outflows_minor: number;
+  remaining_days: number;
+}
+
+export interface FxStatusSummary {
+  latest_rate_date: string | null;
+  cached_rates_count: number;
+  has_fallback_conversions: boolean;
+}
+
+export interface RecurringSummary {
+  due_in_period_count: number;
+  paid_in_period_count: number;
+  unpaid_bills_count: number;
+  reserved_unpaid_bills_minor: number;
+}
+
+export interface BudgetOverviewResponse {
+  base_currency: string;
+  plan: BudgetPlanSummary;
+  period: BudgetPeriodSummary;
+  income: IncomeOverview;
+  buckets: BucketOverview[];
+  total_spent_booked_minor: number;
+  total_spent_pending_minor: number;
+  total_spent_minor: number;
+  uncategorized_spent_booked_minor: number;
+  uncategorized_spent_pending_minor: number;
+  uncategorized_spent_minor: number;
+  net_cashflow_minor: number;
+  safe_to_spend: SafeToSpendBreakdown;
+  recurring_summary: RecurringSummary;
+  fx_status: FxStatusSummary;
+}
+
+export interface BudgetPlanAndBucketsResponse {
+  plan: BudgetPlanSummary;
+  buckets: BudgetBucketSummary[];
+}
+
+export interface UpdateBudgetPlanRequest {
+  name?: string;
+  cycle_start_day?: number;
+  income_basis?: string;
+  expected_monthly_income_minor?: number;
+  rolling_avg_months?: number;
+}
+
+export interface UpdateBudgetBucketItem {
+  id?: string | null;
+  name: string;
+  slug: string;
+  target_percentage_bps: number;
+  color?: string | null;
+  sort_order?: number;
+}
+
+export interface UpdateCurrentPeriodRequest {
+  period_date?: string | null;
+  income_override_minor?: number | null;
+  clear_income_override?: boolean;
+}
+
+export interface ExchangeRateItem {
+  rate_date: string;
+  base_currency: string;
+  quote_currency: string;
+  rate: number;
+  source: string;
+}
+
+export interface FxRatesListResponse {
+  rates: ExchangeRateItem[];
+}
+
+export interface FxRefreshResponse {
+  source: string;
+  upserted_count: number;
+  latest_rate_date: string | null;
+  revalued_transactions_count: number;
+}
+
+export interface RecurringItemResponse {
+  id: string;
+  name: string;
+  kind: 'bill' | 'subscription' | 'income' | 'savings_transfer' | string;
+  expected_amount_minor: number;
+  currency: string;
+  expected_base_amount_minor: number;
+  frequency: 'monthly' | 'quarterly' | 'yearly' | string;
+  due_day: number | null;
+  next_due_date: string | null;
+  category_id: string | null;
+  category_name: string | null;
+  match_rule_id: string | null;
+  match_rule_name: string | null;
+  is_active: boolean;
+  due_in_period: boolean;
+  occurrence_date: string | null;
+  is_paid_in_period: boolean;
+  matched_transaction_id: string | null;
+  created_at: string;
+}
+
+export interface ListRecurringItemsResponse {
+  period_start: string;
+  period_end: string;
+  items: RecurringItemResponse[];
+}
+
+export interface CreateRecurringItemRequest {
+  name: string;
+  kind: string;
+  expected_amount_minor: number;
+  currency?: string;
+  frequency: string;
+  due_day?: number | null;
+  next_due_date?: string | null;
+  category_id?: string | null;
+  match_rule_id?: string | null;
+  is_active?: boolean;
+}
+
+export interface UpdateRecurringItemRequest {
+  name?: string;
+  kind?: string;
+  expected_amount_minor?: number;
+  currency?: string;
+  frequency?: string;
+  due_day?: number | null;
+  clear_due_day?: boolean;
+  next_due_date?: string | null;
+  clear_next_due_date?: boolean;
+  category_id?: string | null;
+  clear_category?: boolean;
+  match_rule_id?: string | null;
+  clear_match_rule?: boolean;
+  is_active?: boolean;
+}
+
 export interface ProblemDetails {
   type?: string;
   title?: string;
@@ -628,5 +842,107 @@ export const api = {
   applyCategorization: (): Promise<CategorizationRunSummary> =>
     request<CategorizationRunSummary>('/api/v1/categorization-rules/apply', {
       method: 'POST',
+    }),
+
+  getBudgetOverview: (periodDate?: string): Promise<BudgetOverviewResponse> => {
+    const query = periodDate
+      ? `?period_date=${encodeURIComponent(periodDate)}`
+      : '';
+    return request<BudgetOverviewResponse>(`/api/v1/budget/overview${query}`);
+  },
+
+  getBudgetPlan: (): Promise<BudgetPlanAndBucketsResponse> =>
+    request<BudgetPlanAndBucketsResponse>('/api/v1/budget/plan'),
+
+  updateBudgetPlan: (
+    body: UpdateBudgetPlanRequest,
+  ): Promise<BudgetPlanSummary> =>
+    request<BudgetPlanSummary>('/api/v1/budget/plan', {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+
+  updateBudgetBuckets: (
+    buckets: UpdateBudgetBucketItem[],
+  ): Promise<BudgetBucketSummary[]> =>
+    request<BudgetBucketSummary[]>('/api/v1/budget/buckets', {
+      method: 'PUT',
+      body: JSON.stringify({ buckets }),
+    }),
+
+  updateCurrentPeriod: (
+    body: UpdateCurrentPeriodRequest,
+  ): Promise<BudgetPeriodSummary> =>
+    request<BudgetPeriodSummary>('/api/v1/budget/periods/current', {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+
+  listFxRates: (params?: {
+    base_currency?: string;
+    quote_currency?: string;
+    limit?: number;
+  }): Promise<FxRatesListResponse> => {
+    const searchParams = new URLSearchParams();
+    if (params?.base_currency) {
+      searchParams.set('base_currency', params.base_currency);
+    }
+    if (params?.quote_currency) {
+      searchParams.set('quote_currency', params.quote_currency);
+    }
+    if (params?.limit !== undefined) {
+      searchParams.set('limit', String(params.limit));
+    }
+    const qs = searchParams.toString();
+    return request<FxRatesListResponse>(
+      `/api/v1/fx/rates${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  refreshFxRates: (): Promise<FxRefreshResponse> =>
+    request<FxRefreshResponse>('/api/v1/fx/refresh', {
+      method: 'POST',
+    }),
+
+  listRecurringItems: (params?: {
+    include_inactive?: boolean;
+    period_date?: string;
+  }): Promise<ListRecurringItemsResponse> => {
+    const searchParams = new URLSearchParams();
+    if (params?.include_inactive !== undefined) {
+      searchParams.set('include_inactive', String(params.include_inactive));
+    }
+    if (params?.period_date) {
+      searchParams.set('period_date', params.period_date);
+    }
+    const qs = searchParams.toString();
+    return request<ListRecurringItemsResponse>(
+      `/api/v1/recurring-items${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  createRecurringItem: (
+    body: CreateRecurringItemRequest,
+  ): Promise<RecurringItemResponse> =>
+    request<RecurringItemResponse>('/api/v1/recurring-items', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  updateRecurringItem: (
+    id: string,
+    body: UpdateRecurringItemRequest,
+  ): Promise<RecurringItemResponse> =>
+    request<RecurringItemResponse>(
+      `/api/v1/recurring-items/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+      },
+    ),
+
+  deleteRecurringItem: (id: string): Promise<void> =>
+    request<void>(`/api/v1/recurring-items/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
     }),
 };

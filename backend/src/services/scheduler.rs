@@ -35,7 +35,33 @@ pub fn spawn_scheduler(state: AppState, mut shutdown_rx: watch::Receiver<bool>) 
 }
 
 async fn run_scheduler_tick(state: &AppState) {
-    // 1. Refresh consent status transitions across all connections
+    // 1. Refresh daily FX rates if stale or missing
+    let today = Utc::now().date_naive();
+    let latest_fx_date = sqlx::query_scalar::<_, Option<chrono::NaiveDate>>(
+        "SELECT MAX(rate_date) FROM exchange_rates",
+    )
+    .fetch_one(&state.db)
+    .await
+    .ok()
+    .flatten();
+
+    if latest_fx_date.is_none_or(|d| d < today) {
+        match crate::services::fx::refresh_fx_rates(&state.db).await {
+            Ok(res) => {
+                tracing::info!(
+                    source = %res.source,
+                    upserted_count = res.upserted_count,
+                    latest_rate_date = ?res.latest_rate_date,
+                    "Refreshed daily FX rates"
+                );
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "Scheduled FX rate refresh failed");
+            }
+        }
+    }
+
+    // 2. Refresh consent status transitions across all connections
     let _ = sqlx::query(
         r#"
         UPDATE bank_connections

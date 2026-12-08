@@ -19,6 +19,41 @@ const ZERO_DECIMAL_CURRENCIES = new Set([
   'XPF',
 ]);
 
+export function getCurrencyDivisor(currency: string): number {
+  const code = (currency || 'NOK').toUpperCase();
+  return ZERO_DECIMAL_CURRENCIES.has(code) ? 1 : 100;
+}
+
+export function minorToMajorString(minor: number, currency: string): string {
+  const divisor = getCurrencyDivisor(currency);
+  if (divisor === 1) {
+    return String(minor);
+  }
+  return (minor / divisor).toFixed(2);
+}
+
+export function parseMajorAmountToMinor(
+  raw: string,
+  currency: string,
+): number {
+  const normalized = raw.trim().replace(',', '.');
+  if (!normalized) {
+    throw new Error('Amount is required.');
+  }
+  const value = Number(normalized);
+  if (!Number.isFinite(value) || value < 0) {
+    throw new Error('Enter a valid non-negative amount.');
+  }
+  return Math.round(value * getCurrencyDivisor(currency));
+}
+
+/**
+ * Formats basis points (100 bps = 1%) cleanly as a percentage string.
+ */
+export function formatBpsPercent(bps: number): string {
+  return `${(bps / 100).toFixed(bps % 100 === 0 ? 0 : 2)}%`;
+}
+
 /**
  * Formats an integer minor-unit amount cleanly with its currency code.
  * Handles 0-decimal currencies such as JPY, ISK, and KRW.
@@ -29,9 +64,8 @@ export function formatMinorAmount(
   options?: { signed?: boolean },
 ): string {
   const code = (currency || 'NOK').toUpperCase();
-  const isZeroDecimal = ZERO_DECIMAL_CURRENCIES.has(code);
-  const decimals = isZeroDecimal ? 0 : 2;
-  const divisor = isZeroDecimal ? 1 : 100;
+  const divisor = getCurrencyDivisor(code);
+  const decimals = divisor === 1 ? 0 : 2;
   const formatted = new Intl.NumberFormat('en-US', {
     minimumFractionDigits: decimals,
     maximumFractionDigits: decimals,

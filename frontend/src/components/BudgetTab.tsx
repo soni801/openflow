@@ -1,0 +1,2328 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  AlertTriangle,
+  Calendar,
+  CheckCircle2,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  Coins,
+  Pencil,
+  PieChart,
+  Plus,
+  Power,
+  RefreshCw,
+  Repeat,
+  Save,
+  Settings2,
+  ShieldAlert,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { type FormEvent, useEffect, useMemo, useState } from 'react';
+import {
+  type BucketOverview,
+  type BudgetOverviewResponse,
+  type CreateRecurringItemRequest,
+  type RecurringItemResponse,
+  type UpdateBudgetBucketItem,
+  type UpdateRecurringItemRequest,
+  api,
+} from '../lib/api';
+import {
+  formatBpsPercent,
+  formatDate,
+  formatMinorAmount,
+  getErrorMessage,
+  minorToMajorString,
+  parseMajorAmountToMinor,
+} from '../lib/format';
+
+const BUCKET_COLOR_PRESETS = [
+  '#10b981',
+  '#38bdf8',
+  '#f59e0b',
+  '#a78bfa',
+  '#f43f5e',
+  '#2dd4bf',
+  '#fb923c',
+  '#94a3b8',
+];
+
+const INCOME_BASIS_OPTIONS = [
+  { value: 'fixed', label: 'Fixed Monthly Target' },
+  { value: 'actual', label: 'Actual Period Income' },
+  { value: 'rolling_avg', label: 'Rolling Average Income' },
+] as const;
+
+const RECURRING_KIND_OPTIONS = [
+  { value: 'bill', label: 'Bill' },
+  { value: 'subscription', label: 'Subscription' },
+  { value: 'income', label: 'Income' },
+  { value: 'savings_transfer', label: 'Savings Transfer' },
+] as const;
+
+const RECURRING_FREQUENCY_OPTIONS = [
+  { value: 'monthly', label: 'Monthly' },
+  { value: 'quarterly', label: 'Quarterly' },
+  { value: 'yearly', label: 'Yearly' },
+] as const;
+
+interface EditableBucketRow {
+  localKey: string;
+  id: string | null;
+  name: string;
+  slug: string;
+  percentageText: string;
+  color: string;
+}
+
+interface RecurringFormState {
+  name: string;
+  kind: string;
+  amountMajor: string;
+  currency: string;
+  frequency: string;
+  dueDay: string;
+  nextDueDate: string;
+  categoryId: string;
+  matchRuleId: string;
+  isActive: boolean;
+}
+
+function slugifyBucketName(name: string, index: number): string {
+  const base = name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return base || `bucket-${index + 1}`;
+}
+
+function parsePercentToBps(raw: string): number | null {
+  const normalized = raw.trim().replace(',', '.');
+  if (!normalized) return null;
+  const pct = Number(normalized);
+  if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
+    return null;
+  }
+  return Math.round(pct * 100);
+}
+
+function formatIncomeSourceLabel(source: string): string {
+  switch (source) {
+    case 'period_override':
+      return 'Period Override';
+    case 'fixed':
+      return 'Fixed Plan';
+    case 'actual':
+      return 'Actual Income';
+    case 'rolling_avg':
+      return 'Rolling Avg';
+    default:
+      return source;
+  }
+}
+
+function formatRecurringKindLabel(kind: string): string {
+  switch (kind) {
+    case 'bill':
+      return 'Bill';
+    case 'subscription':
+      return 'Subscription';
+    case 'income':
+      return 'Income';
+    case 'savings_transfer':
+      return 'Savings Transfer';
+    default:
+      return kind;
+  }
+}
+
+function formatRecurringFrequencyLabel(frequency: string): string {
+  switch (frequency) {
+    case 'monthly':
+      return 'Monthly';
+    case 'quarterly':
+      return 'Quarterly';
+    case 'yearly':
+      return 'Yearly';
+    default:
+      return frequency;
+  }
+}
+
+function getBucketBarColor(utilizationBps: number): string {
+  if (utilizationBps > 10_000) return '#f43f5e';
+  if (utilizationBps >= 8_500) return '#f59e0b';
+  return '#10b981';
+}
+
+function getBucketBadgeClass(utilizationBps: number): string {
+  if (utilizationBps > 10_000) {
+    return 'border-rose-500/30 bg-rose-500/15 text-rose-300';
+  }
+  if (utilizationBps >= 8_500) {
+    return 'border-amber-500/30 bg-amber-500/15 text-amber-300';
+  }
+  return 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300';
+}
+
+function emptyRecurringForm(baseCurrency: string): RecurringFormState {
+  return {
+    name: '',
+    kind: 'bill',
+    amountMajor: '',
+    currency: baseCurrency || 'NOK',
+    frequency: 'monthly',
+    dueDay: '',
+    nextDueDate: '',
+    categoryId: '',
+    matchRuleId: '',
+    isActive: true,
+  };
+}
+
+function recurringItemToForm(item: RecurringItemResponse): RecurringFormState {
+  return {
+    name: item.name,
+    kind: item.kind,
+    amountMajor: minorToMajorString(item.expected_amount_minor, item.currency),
+    currency: item.currency,
+    frequency: item.frequency,
+    dueDay: item.due_day !== null ? String(item.due_day) : '',
+    nextDueDate: item.next_due_date ?? '',
+    categoryId: item.category_id ?? '',
+    matchRuleId: item.match_rule_id ?? '',
+    isActive: item.is_active,
+  };
+}
+
+interface BucketStackedBarProps {
+  buckets: BucketOverview[];
+}
+
+function BucketStackedBar({ buckets }: BucketStackedBarProps) {
+  const totalBps = buckets.reduce(
+    (sum, b) => sum + Math.max(0, b.target_percentage_bps),
+    0,
+  );
+  const scaleTotal = totalBps > 0 ? totalBps : 10_000;
+
+  let offset = 0;
+  const segments = buckets.map((bucket) => {
+    const widthPct = (Math.max(0, bucket.target_percentage_bps) / scaleTotal) * 100;
+    const xPct = offset;
+    offset += widthPct;
+    return {
+      id: bucket.id,
+      name: bucket.name,
+      color: bucket.color || '#64748b',
+      bps: bucket.target_percentage_bps,
+      xPct,
+      widthPct,
+    };
+  });
+
+  return (
+    <div className="space-y-2.5">
+      <div className="overflow-hidden rounded-full border border-slate-800 bg-slate-950 p-0.5">
+        <svg
+          viewBox="0 0 1000 18"
+          preserveAspectRatio="none"
+          className="block h-3.5 w-full rounded-full"
+          role="img"
+          aria-label="Target budget bucket allocation"
+        >
+          <rect x="0" y="0" width="1000" height="18" fill="#0f172a" />
+          {segments.map((seg) => (
+            <rect
+              key={seg.id}
+              x={seg.xPct * 10}
+              y="0"
+              width={Math.max(0, seg.widthPct * 10)}
+              height="18"
+              fill={seg.color}
+            >
+              <title>
+                {seg.name}: {formatBpsPercent(seg.bps)}
+              </title>
+            </rect>
+          ))}
+        </svg>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-300">
+        {segments.map((seg) => (
+          <div key={seg.id} className="inline-flex items-center gap-1.5">
+            <span
+              className="h-2.5 w-2.5 rounded-full"
+              style={{ backgroundColor: seg.color }}
+            />
+            <span className="font-medium text-slate-200">{seg.name}</span>
+            <span className="font-mono text-slate-400">
+              {formatBpsPercent(seg.bps)}
+            </span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+interface BucketCardProps {
+  bucket: BucketOverview;
+  baseCurrency: string;
+  expanded: boolean;
+  onToggleExpand: () => void;
+}
+
+function BucketCard({
+  bucket,
+  baseCurrency,
+  expanded,
+  onToggleExpand,
+}: BucketCardProps) {
+  const clampedWidth = Math.min(
+    100,
+    Math.max(0, bucket.utilization_bps / 100),
+  );
+  const barColor = getBucketBarColor(bucket.utilization_bps);
+  const isOverBudget = bucket.remaining_minor < 0;
+
+  return (
+    <div className="flex flex-col justify-between rounded-xl border border-slate-800 bg-slate-900/75 p-4">
+      <div>
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <span
+              className="h-3 w-3 shrink-0 rounded-full"
+              style={{ backgroundColor: bucket.color || '#64748b' }}
+            />
+            <div>
+              <h3 className="text-sm font-semibold text-slate-100">
+                {bucket.name}
+              </h3>
+              <p className="text-xs text-slate-400">
+                Target {formatBpsPercent(bucket.target_percentage_bps)} ·{' '}
+                {formatMinorAmount(bucket.target_amount_minor, baseCurrency)}
+              </p>
+            </div>
+          </div>
+
+          <span
+            className={`rounded-md border px-2 py-0.5 font-mono text-xs font-medium ${getBucketBadgeClass(
+              bucket.utilization_bps,
+            )}`}
+          >
+            {formatBpsPercent(bucket.utilization_bps)}
+          </span>
+        </div>
+
+        <div className="mt-3.5">
+          <svg
+            viewBox="0 0 100 8"
+            preserveAspectRatio="none"
+            className="block h-2 w-full overflow-hidden rounded-full bg-slate-950"
+            role="img"
+            aria-label={`${bucket.name} utilization ${formatBpsPercent(bucket.utilization_bps)}`}
+          >
+            <rect x="0" y="0" width="100" height="8" rx="4" fill="#0f172a" />
+            <rect
+              x="0"
+              y="0"
+              width={clampedWidth}
+              height="8"
+              rx="4"
+              fill={barColor}
+            />
+          </svg>
+        </div>
+
+        <div className="mt-3 grid grid-cols-2 gap-2 text-xs">
+          <div className="rounded-lg border border-slate-800/80 bg-slate-950/60 p-2.5">
+            <div className="text-slate-400">Spent</div>
+            <div className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-slate-100">
+              {formatMinorAmount(bucket.spent_total_minor, baseCurrency)}
+            </div>
+            <div className="mt-0.5 text-[11px] text-slate-500">
+              Booked {formatMinorAmount(bucket.spent_booked_minor, baseCurrency)}
+              {bucket.spent_pending_minor > 0 &&
+                ` · Pending ${formatMinorAmount(bucket.spent_pending_minor, baseCurrency)}`}
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-slate-800/80 bg-slate-950/60 p-2.5">
+            <div className="text-slate-400">
+              {isOverBudget ? 'Over Target' : 'Remaining'}
+            </div>
+            <div
+              className={`mt-0.5 font-mono text-sm font-semibold tabular-nums ${
+                isOverBudget ? 'text-rose-300' : 'text-emerald-300'
+              }`}
+            >
+              {formatMinorAmount(Math.abs(bucket.remaining_minor), baseCurrency)}
+            </div>
+            <div className="mt-0.5 text-[11px] text-slate-500">
+              {bucket.categories.length}{' '}
+              {bucket.categories.length === 1 ? 'category' : 'categories'}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="mt-3 border-t border-slate-800/80 pt-2.5">
+        <button
+          type="button"
+          onClick={onToggleExpand}
+          className="flex w-full items-center justify-between text-xs font-medium text-slate-400 transition hover:text-slate-200"
+        >
+          <span>Category breakdown</span>
+          {expanded ? (
+            <ChevronUp className="h-3.5 w-3.5" />
+          ) : (
+            <ChevronDown className="h-3.5 w-3.5" />
+          )}
+        </button>
+
+        {expanded && (
+          <div className="mt-2.5 space-y-1.5">
+            {bucket.categories.length === 0 ? (
+              <p className="text-xs text-slate-500">
+                No spending recorded in this bucket yet.
+              </p>
+            ) : (
+              bucket.categories.map((cat) => (
+                <div
+                  key={cat.id}
+                  className="flex items-center justify-between gap-2 rounded-md border border-slate-800/70 bg-slate-950/50 px-2.5 py-1.5 text-xs"
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span
+                      className="h-2 w-2 shrink-0 rounded-full"
+                      style={{ backgroundColor: cat.color || '#64748b' }}
+                    />
+                    <span className="truncate font-medium text-slate-200">
+                      {cat.name}
+                    </span>
+                    <span className="shrink-0 text-[11px] text-slate-500">
+                      ({cat.transaction_count})
+                    </span>
+                  </div>
+                  <div className="shrink-0 text-right">
+                    <div className="font-mono font-medium tabular-nums text-slate-200">
+                      {formatMinorAmount(cat.spent_total_minor, baseCurrency)}
+                    </div>
+                    {cat.spent_pending_minor > 0 && (
+                      <div className="font-mono text-[10px] text-amber-400/90">
+                        +{formatMinorAmount(cat.spent_pending_minor, baseCurrency)}{' '}
+                        pending
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+interface FormulaRowProps {
+  operator?: '+' | '−' | '=';
+  label: string;
+  amountMinor: number;
+  currency: string;
+  emphasize?: boolean;
+  tone?: 'default' | 'positive' | 'negative';
+}
+
+function FormulaRow({
+  operator,
+  label,
+  amountMinor,
+  currency,
+  emphasize = false,
+  tone = 'default',
+}: FormulaRowProps) {
+  const toneClass =
+    tone === 'positive'
+      ? 'text-emerald-300'
+      : tone === 'negative'
+        ? 'text-rose-300'
+        : emphasize
+          ? 'text-slate-50'
+          : 'text-slate-200';
+
+  return (
+    <div
+      className={`flex items-center justify-between gap-3 text-xs ${
+        emphasize ? 'border-t border-slate-800 pt-2 font-semibold' : ''
+      }`}
+    >
+      <span className="flex items-center gap-1.5 text-slate-400">
+        <span className="inline-block w-3 text-center font-mono text-slate-500">
+          {operator ?? ''}
+        </span>
+        <span className={emphasize ? 'text-slate-200' : ''}>{label}</span>
+      </span>
+      <span className={`font-mono tabular-nums ${toneClass}`}>
+        {formatMinorAmount(amountMinor, currency)}
+      </span>
+    </div>
+  );
+}
+
+export function BudgetTab() {
+  const queryClient = useQueryClient();
+
+  const [selectedPeriodDate, setSelectedPeriodDate] = useState<
+    string | undefined
+  >(undefined);
+  const [banner, setBanner] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
+
+  // Expanded bucket category breakdown state
+  const [expandedBucketIds, setExpandedBucketIds] = useState<
+    Record<string, boolean>
+  >({});
+
+  // Inline period income override editor
+  const [editingIncomeOverride, setEditingIncomeOverride] = useState(false);
+  const [incomeOverrideInput, setIncomeOverrideInput] = useState('');
+
+  // Collapsible Plan & Buckets settings panel
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [planName, setPlanName] = useState('');
+  const [cycleStartDay, setCycleStartDay] = useState('1');
+  const [incomeBasis, setIncomeBasis] = useState('fixed');
+  const [expectedIncomeInput, setExpectedIncomeInput] = useState('');
+  const [rollingAvgMonths, setRollingAvgMonths] = useState('3');
+  const [editableBuckets, setEditableBuckets] = useState<EditableBucketRow[]>(
+    [],
+  );
+  const [settingsError, setSettingsError] = useState<string | null>(null);
+
+  // Recurring items state
+  const [includeInactiveRecurring, setIncludeInactiveRecurring] =
+    useState(false);
+  const [recurringFormOpen, setRecurringFormOpen] = useState(false);
+  const [editingRecurringId, setEditingRecurringId] = useState<string | null>(
+    null,
+  );
+  const [recurringForm, setRecurringForm] = useState<RecurringFormState>(() =>
+    emptyRecurringForm('NOK'),
+  );
+  const [recurringFormError, setRecurringFormError] = useState<string | null>(
+    null,
+  );
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  const overviewQuery = useQuery({
+    queryKey: ['budget', 'overview', selectedPeriodDate ?? 'current'],
+    queryFn: () => api.getBudgetOverview(selectedPeriodDate),
+  });
+
+  const planQuery = useQuery({
+    queryKey: ['budget', 'plan'],
+    queryFn: api.getBudgetPlan,
+    enabled: settingsOpen,
+  });
+
+  const recurringQuery = useQuery({
+    queryKey: [
+      'budget',
+      'recurring',
+      includeInactiveRecurring,
+      selectedPeriodDate ?? 'current',
+    ],
+    queryFn: () =>
+      api.listRecurringItems({
+        include_inactive: includeInactiveRecurring,
+        period_date: selectedPeriodDate,
+      }),
+  });
+
+  const categoriesQuery = useQuery({
+    queryKey: ['categories', false],
+    queryFn: () => api.listCategories(false),
+    enabled: recurringFormOpen,
+  });
+
+  const rulesQuery = useQuery({
+    queryKey: ['categorization-rules'],
+    queryFn: api.listRules,
+    enabled: recurringFormOpen,
+  });
+
+  const baseCurrency = overviewQuery.data?.base_currency ?? 'NOK';
+
+  // Hydrate settings form when planQuery loads
+  useEffect(() => {
+    if (!planQuery.data) return;
+    const { plan, buckets } = planQuery.data;
+    setPlanName(plan.name);
+    setCycleStartDay(String(plan.cycle_start_day));
+    setIncomeBasis(plan.income_basis);
+    setExpectedIncomeInput(
+      minorToMajorString(plan.expected_monthly_income_minor, baseCurrency),
+    );
+    setRollingAvgMonths(String(plan.rolling_avg_months));
+    setEditableBuckets(
+      buckets.map((b) => ({
+        localKey: b.id,
+        id: b.id,
+        name: b.name,
+        slug: b.slug,
+        percentageText: (b.target_percentage_bps / 100).toFixed(
+          b.target_percentage_bps % 100 === 0 ? 0 : 2,
+        ),
+        color: b.color || '#64748b',
+      })),
+    );
+    setSettingsError(null);
+  }, [planQuery.data, baseCurrency]);
+
+  function invalidateBudgetQueries() {
+    void queryClient.invalidateQueries({ queryKey: ['budget'] });
+  }
+
+  const refreshFxMutation = useMutation({
+    mutationFn: api.refreshFxRates,
+    onSuccess: (res) => {
+      invalidateBudgetQueries();
+      setBanner({
+        type: 'success',
+        message: `FX rates updated (${res.source}): ${res.upserted_count} rates cached, ${res.revalued_transactions_count} foreign transactions revalued.`,
+      });
+    },
+    onError: (err) => {
+      setBanner({ type: 'error', message: getErrorMessage(err) });
+    },
+  });
+
+  const periodOverrideMutation = useMutation({
+    mutationFn: api.updateCurrentPeriod,
+    onSuccess: () => {
+      setEditingIncomeOverride(false);
+      invalidateBudgetQueries();
+      setBanner({
+        type: 'success',
+        message: 'Cycle income override updated.',
+      });
+    },
+    onError: (err) => {
+      setBanner({ type: 'error', message: getErrorMessage(err) });
+    },
+  });
+
+  const updatePlanMutation = useMutation({
+    mutationFn: api.updateBudgetPlan,
+    onSuccess: () => {
+      setSettingsError(null);
+      invalidateBudgetQueries();
+      setBanner({
+        type: 'success',
+        message: 'Budget plan settings saved.',
+      });
+    },
+    onError: (err) => {
+      setSettingsError(getErrorMessage(err));
+    },
+  });
+
+  const updateBucketsMutation = useMutation({
+    mutationFn: api.updateBudgetBuckets,
+    onSuccess: () => {
+      setSettingsError(null);
+      invalidateBudgetQueries();
+      setBanner({
+        type: 'success',
+        message: 'Budget bucket allocations saved.',
+      });
+    },
+    onError: (err) => {
+      setSettingsError(getErrorMessage(err));
+    },
+  });
+
+  const createRecurringMutation = useMutation({
+    mutationFn: api.createRecurringItem,
+    onSuccess: () => {
+      setRecurringFormOpen(false);
+      setEditingRecurringId(null);
+      setRecurringFormError(null);
+      invalidateBudgetQueries();
+      setBanner({
+        type: 'success',
+        message: 'Recurring item created.',
+      });
+    },
+    onError: (err) => {
+      setRecurringFormError(getErrorMessage(err));
+    },
+  });
+
+  const updateRecurringMutation = useMutation({
+    mutationFn: (payload: { id: string; body: UpdateRecurringItemRequest }) =>
+      api.updateRecurringItem(payload.id, payload.body),
+    onSuccess: () => {
+      setRecurringFormOpen(false);
+      setEditingRecurringId(null);
+      setRecurringFormError(null);
+      invalidateBudgetQueries();
+      setBanner({
+        type: 'success',
+        message: 'Recurring item updated.',
+      });
+    },
+    onError: (err) => {
+      setRecurringFormError(getErrorMessage(err));
+    },
+  });
+
+  const deleteRecurringMutation = useMutation({
+    mutationFn: api.deleteRecurringItem,
+    onSuccess: () => {
+      setConfirmDeleteId(null);
+      invalidateBudgetQueries();
+      setBanner({
+        type: 'success',
+        message: 'Recurring item deleted.',
+      });
+    },
+    onError: (err) => {
+      setBanner({ type: 'error', message: getErrorMessage(err) });
+    },
+  });
+
+  const totalEditableBps = useMemo(() => {
+    let total = 0;
+    for (const row of editableBuckets) {
+      const bps = parsePercentToBps(row.percentageText);
+      if (bps === null) return null;
+      total += bps;
+    }
+    return total;
+  }, [editableBuckets]);
+
+  const bucketsValid =
+    editableBuckets.length > 0 &&
+    totalEditableBps === 10_000 &&
+    editableBuckets.every((b) => b.name.trim().length > 0);
+
+  function handleSaveIncomeOverride(e: FormEvent) {
+    e.preventDefault();
+    const data = overviewQuery.data;
+    if (!data) return;
+
+    try {
+      const minor = parseMajorAmountToMinor(
+        incomeOverrideInput,
+        data.base_currency,
+      );
+      periodOverrideMutation.mutate({
+        period_date: data.period.period_start,
+        income_override_minor: minor,
+      });
+    } catch (err) {
+      setBanner({ type: 'error', message: getErrorMessage(err) });
+    }
+  }
+
+  function handleClearIncomeOverride() {
+    const data = overviewQuery.data;
+    if (!data) return;
+    periodOverrideMutation.mutate({
+      period_date: data.period.period_start,
+      clear_income_override: true,
+    });
+  }
+
+  function handleSavePlan(e: FormEvent) {
+    e.preventDefault();
+    setSettingsError(null);
+
+    const parsedCycleDay = Number(cycleStartDay);
+    if (
+      !Number.isInteger(parsedCycleDay) ||
+      parsedCycleDay < 1 ||
+      parsedCycleDay > 28
+    ) {
+      setSettingsError('Cycle start day must be an integer between 1 and 28.');
+      return;
+    }
+
+    const parsedRolling = Number(rollingAvgMonths);
+    if (
+      !Number.isInteger(parsedRolling) ||
+      parsedRolling < 1 ||
+      parsedRolling > 24
+    ) {
+      setSettingsError('Rolling average months must be between 1 and 24.');
+      return;
+    }
+
+    let expectedMinor: number;
+    try {
+      expectedMinor = parseMajorAmountToMinor(expectedIncomeInput, baseCurrency);
+    } catch (err) {
+      setSettingsError(getErrorMessage(err));
+      return;
+    }
+
+    const trimmedName = planName.trim();
+    if (!trimmedName) {
+      setSettingsError('Plan name cannot be empty.');
+      return;
+    }
+
+    updatePlanMutation.mutate({
+      name: trimmedName,
+      cycle_start_day: parsedCycleDay,
+      income_basis: incomeBasis,
+      expected_monthly_income_minor: expectedMinor,
+      rolling_avg_months: parsedRolling,
+    });
+  }
+
+  function handleAddBucketRow() {
+    const nextIdx = editableBuckets.length;
+    setEditableBuckets((prev) => [
+      ...prev,
+      {
+        localKey: `new-${Date.now()}-${nextIdx}`,
+        id: null,
+        name: '',
+        slug: '',
+        percentageText: '0',
+        color: BUCKET_COLOR_PRESETS[nextIdx % BUCKET_COLOR_PRESETS.length],
+      },
+    ]);
+  }
+
+  function handleSaveBuckets() {
+    setSettingsError(null);
+    if (!bucketsValid) {
+      setSettingsError(
+        'Bucket allocations must have valid names and sum to exactly 100.00%.',
+      );
+      return;
+    }
+
+    const usedSlugs = new Set<string>();
+    const payload: UpdateBudgetBucketItem[] = editableBuckets.map((row, idx) => {
+      const bps = parsePercentToBps(row.percentageText) ?? 0;
+      let candidateSlug =
+        row.id && row.slug.trim()
+          ? row.slug.trim().toLowerCase()
+          : slugifyBucketName(row.name, idx);
+      while (usedSlugs.has(candidateSlug)) {
+        candidateSlug = `${candidateSlug}-${idx + 1}`;
+      }
+      usedSlugs.add(candidateSlug);
+
+      return {
+        id: row.id,
+        name: row.name.trim(),
+        slug: candidateSlug,
+        target_percentage_bps: bps,
+        color: row.color,
+        sort_order: idx + 1,
+      };
+    });
+
+    updateBucketsMutation.mutate(payload);
+  }
+
+  function openCreateRecurring() {
+    setEditingRecurringId(null);
+    setRecurringForm(emptyRecurringForm(baseCurrency));
+    setRecurringFormError(null);
+    setRecurringFormOpen(true);
+  }
+
+  function openEditRecurring(item: RecurringItemResponse) {
+    setEditingRecurringId(item.id);
+    setRecurringForm(recurringItemToForm(item));
+    setRecurringFormError(null);
+    setRecurringFormOpen(true);
+  }
+
+  function handleSubmitRecurring(e: FormEvent) {
+    e.preventDefault();
+    setRecurringFormError(null);
+
+    const trimmedName = recurringForm.name.trim();
+    if (!trimmedName) {
+      setRecurringFormError('Name is required.');
+      return;
+    }
+
+    const currency = recurringForm.currency.trim().toUpperCase();
+    if (!/^[A-Z]{3}$/.test(currency)) {
+      setRecurringFormError('Currency must be a 3-letter ISO code (e.g., NOK, EUR, USD).');
+      return;
+    }
+
+    let expectedMinor: number;
+    try {
+      expectedMinor = parseMajorAmountToMinor(recurringForm.amountMajor, currency);
+    } catch (err) {
+      setRecurringFormError(getErrorMessage(err));
+      return;
+    }
+
+    let dueDay: number | null = null;
+    if (recurringForm.dueDay.trim() !== '') {
+      const parsedDay = Number(recurringForm.dueDay);
+      if (!Number.isInteger(parsedDay) || parsedDay < 1 || parsedDay > 31) {
+        setRecurringFormError('Due day must be between 1 and 31.');
+        return;
+      }
+      dueDay = parsedDay;
+    }
+
+    const nextDueDate = recurringForm.nextDueDate.trim() || null;
+    const categoryId = recurringForm.categoryId || null;
+    const matchRuleId = recurringForm.matchRuleId || null;
+
+    if (editingRecurringId) {
+      const body: UpdateRecurringItemRequest = {
+        name: trimmedName,
+        kind: recurringForm.kind,
+        expected_amount_minor: expectedMinor,
+        currency,
+        frequency: recurringForm.frequency,
+        due_day: dueDay,
+        clear_due_day: dueDay === null,
+        next_due_date: nextDueDate,
+        clear_next_due_date: nextDueDate === null,
+        category_id: categoryId,
+        clear_category: categoryId === null,
+        match_rule_id: matchRuleId,
+        clear_match_rule: matchRuleId === null,
+        is_active: recurringForm.isActive,
+      };
+      updateRecurringMutation.mutate({ id: editingRecurringId, body });
+    } else {
+      const body: CreateRecurringItemRequest = {
+        name: trimmedName,
+        kind: recurringForm.kind,
+        expected_amount_minor: expectedMinor,
+        currency,
+        frequency: recurringForm.frequency,
+        due_day: dueDay,
+        next_due_date: nextDueDate,
+        category_id: categoryId,
+        match_rule_id: matchRuleId,
+        is_active: recurringForm.isActive,
+      };
+      createRecurringMutation.mutate(body);
+    }
+  }
+
+  function handleToggleRecurringActive(item: RecurringItemResponse) {
+    updateRecurringMutation.mutate({
+      id: item.id,
+      body: { is_active: !item.is_active },
+    });
+  }
+
+  const overview: BudgetOverviewResponse | undefined = overviewQuery.data;
+
+  if (overviewQuery.isLoading) {
+    return (
+      <div className="space-y-4">
+        <div className="h-20 animate-pulse rounded-xl border border-slate-800 bg-slate-900/60" />
+        <div className="h-56 animate-pulse rounded-xl border border-slate-800 bg-slate-900/60" />
+        <div className="grid gap-4 md:grid-cols-3">
+          <div className="h-44 animate-pulse rounded-xl border border-slate-800 bg-slate-900/60" />
+          <div className="h-44 animate-pulse rounded-xl border border-slate-800 bg-slate-900/60" />
+          <div className="h-44 animate-pulse rounded-xl border border-slate-800 bg-slate-900/60" />
+        </div>
+      </div>
+    );
+  }
+
+  if (overviewQuery.isError || !overview) {
+    return (
+      <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-5 text-sm text-rose-200">
+        <div className="flex items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-rose-400" />
+            <div>
+              <h2 className="font-semibold">Failed to load budget overview</h2>
+              <p className="mt-1 text-xs text-rose-300/90">
+                {getErrorMessage(overviewQuery.error)}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => void overviewQuery.refetch()}
+            className="rounded-lg border border-rose-400/30 bg-rose-500/20 px-3 py-1.5 text-xs font-medium text-rose-100 hover:bg-rose-500/30"
+          >
+            Retry
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const {
+    period,
+    income,
+    buckets,
+    safe_to_spend: sts,
+    recurring_summary: recurringSummary,
+    fx_status: fxStatus,
+  } = overview;
+
+  const isBudgetCapped = sts.binding_constraint === 'budget';
+  const safeToneClass =
+    sts.safe_to_spend_minor > 0
+      ? 'text-emerald-300'
+      : sts.safe_to_spend_minor === 0
+        ? 'text-amber-300'
+        : 'text-rose-300';
+
+  return (
+    <div className="space-y-6">
+      {/* Feedback banner */}
+      {banner && (
+        <div
+          className={`flex items-start justify-between gap-3 rounded-xl border px-4 py-3 text-sm ${
+            banner.type === 'success'
+              ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
+              : 'border-rose-500/30 bg-rose-500/10 text-rose-200'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            {banner.type === 'success' ? (
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+            ) : (
+              <AlertTriangle className="h-4 w-4 shrink-0 text-rose-400" />
+            )}
+            <span>{banner.message}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setBanner(null)}
+            className="text-slate-400 hover:text-slate-200"
+            aria-label="Dismiss notification"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Period Header */}
+      <section className="flex flex-col gap-4 rounded-xl border border-slate-800 bg-slate-900/70 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="text-lg font-semibold tracking-tight text-slate-50 sm:text-xl">
+              {overview.plan.name}
+            </h1>
+            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-xs font-medium text-emerald-300">
+              <Calendar className="h-3 w-3" />
+              {period.remaining_days > 0
+                ? `${period.remaining_days} ${period.remaining_days === 1 ? 'day' : 'days'} left`
+                : 'Cycle ended'}
+            </span>
+            {!period.is_current_period && (
+              <span className="rounded-full border border-slate-700 bg-slate-800 px-2 py-0.5 text-[11px] font-medium text-slate-300">
+                Historical / Future Cycle
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+            <span className="font-medium text-slate-200">
+              {formatDate(period.period_start)} – {formatDate(period.period_end)}
+            </span>
+            <span>·</span>
+            <span>
+              Day {period.days_elapsed} of {period.total_days}
+            </span>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Cycle navigator */}
+          <div className="inline-flex items-center rounded-lg border border-slate-800 bg-slate-950/70 p-0.5">
+            <button
+              type="button"
+              onClick={() => setSelectedPeriodDate(period.previous_period_date)}
+              className="inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-medium text-slate-300 transition hover:bg-slate-800 hover:text-slate-100"
+              title="Previous cycle"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Prev</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedPeriodDate(undefined)}
+              disabled={period.is_current_period}
+              className={`rounded-md px-2.5 py-1.5 text-xs font-medium transition ${
+                period.is_current_period
+                  ? 'bg-slate-800 text-emerald-300'
+                  : 'text-slate-300 hover:bg-slate-800 hover:text-slate-100'
+              }`}
+            >
+              Current Cycle
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedPeriodDate(period.next_period_date)}
+              className="inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-medium text-slate-300 transition hover:bg-slate-800 hover:text-slate-100"
+              title="Next cycle"
+            >
+              <span className="hidden sm:inline">Next</span>
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          {/* FX status pill + Refresh FX */}
+          <div className="inline-flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-950/70 px-2.5 py-1.5 text-xs">
+            <Coins className="h-3.5 w-3.5 text-sky-400" />
+            <span className="text-slate-300">
+              FX:{' '}
+              <span className="font-mono text-slate-200">
+                {fxStatus.latest_rate_date
+                  ? formatDate(fxStatus.latest_rate_date)
+                  : 'No rates'}
+              </span>{' '}
+              <span className="text-slate-500">
+                ({fxStatus.cached_rates_count})
+              </span>
+            </span>
+            {fxStatus.has_fallback_conversions && (
+              <span
+                className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-medium text-amber-300"
+                title="Some foreign-currency transactions are using fallback 1:1 or estimated rates. Refresh FX to revalue."
+              >
+                <AlertTriangle className="h-3 w-3" />
+                Fallback
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => refreshFxMutation.mutate()}
+              disabled={refreshFxMutation.isPending}
+              className="ml-1 inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-700 disabled:opacity-60"
+            >
+              <RefreshCw
+                className={`h-3 w-3 ${refreshFxMutation.isPending ? 'animate-spin' : ''}`}
+              />
+              <span>Refresh FX</span>
+            </button>
+          </div>
+
+          {/* Plan & Buckets Settings toggle */}
+          <button
+            type="button"
+            onClick={() => setSettingsOpen((prev) => !prev)}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+              settingsOpen
+                ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200'
+                : 'border-slate-700/80 bg-slate-800/70 text-slate-200 hover:border-slate-600 hover:bg-slate-800'
+            }`}
+          >
+            <Settings2 className="h-3.5 w-3.5" />
+            <span>Plan &amp; Buckets Settings</span>
+          </button>
+        </div>
+      </section>
+
+      {/* Collapsible Plan & Buckets Settings Panel */}
+      {settingsOpen && (
+        <section className="rounded-xl border border-emerald-500/30 bg-slate-900/90 p-5">
+          <div className="mb-4 flex items-center justify-between">
+            <div>
+              <h2 className="text-base font-semibold text-slate-100">
+                Plan &amp; Buckets Settings
+              </h2>
+              <p className="text-xs text-slate-400">
+                Configure your pay cycle, income basis, and 50/30/20 bucket
+                allocation targets.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(false)}
+              className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+              aria-label="Close settings"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          {settingsError && (
+            <div className="mb-4 flex items-center gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-rose-400" />
+              <span>{settingsError}</span>
+            </div>
+          )}
+
+          {planQuery.isLoading ? (
+            <div className="py-6 text-center text-xs text-slate-400">
+              Loading plan settings…
+            </div>
+          ) : (
+            <div className="grid gap-6 lg:grid-cols-2">
+              {/* Plan Settings Form */}
+              <form
+                onSubmit={handleSavePlan}
+                className="space-y-4 rounded-xl border border-slate-800 bg-slate-950/60 p-4"
+              >
+                <h3 className="text-sm font-semibold text-slate-100">
+                  Budget Plan &amp; Cycle
+                </h3>
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="sm:col-span-2">
+                    <label
+                      htmlFor="plan-name"
+                      className="block text-xs font-medium text-slate-300"
+                    >
+                      Plan Name
+                    </label>
+                    <input
+                      id="plan-name"
+                      type="text"
+                      value={planName}
+                      onChange={(e) => setPlanName(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="cycle-start-day"
+                      className="block text-xs font-medium text-slate-300"
+                    >
+                      Cycle Start Day (1–28)
+                    </label>
+                    <input
+                      id="cycle-start-day"
+                      type="number"
+                      min={1}
+                      max={28}
+                      value={cycleStartDay}
+                      onChange={(e) => setCycleStartDay(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="income-basis"
+                      className="block text-xs font-medium text-slate-300"
+                    >
+                      Income Basis
+                    </label>
+                    <select
+                      id="income-basis"
+                      value={incomeBasis}
+                      onChange={(e) => setIncomeBasis(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
+                    >
+                      {INCOME_BASIS_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="expected-income"
+                      className="block text-xs font-medium text-slate-300"
+                    >
+                      Expected Monthly Income ({baseCurrency})
+                    </label>
+                    <input
+                      id="expected-income"
+                      type="text"
+                      inputMode="decimal"
+                      value={expectedIncomeInput}
+                      onChange={(e) => setExpectedIncomeInput(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="rolling-avg-months"
+                      className="block text-xs font-medium text-slate-300"
+                    >
+                      Rolling Average Window (Months)
+                    </label>
+                    <input
+                      id="rolling-avg-months"
+                      type="number"
+                      min={1}
+                      max={24}
+                      value={rollingAvgMonths}
+                      onChange={(e) => setRollingAvgMonths(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="submit"
+                    disabled={updatePlanMutation.isPending}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-60"
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    <span>
+                      {updatePlanMutation.isPending ? 'Saving…' : 'Save Plan'}
+                    </span>
+                  </button>
+                </div>
+              </form>
+
+              {/* Buckets Editor */}
+              <div className="space-y-4 rounded-xl border border-slate-800 bg-slate-950/60 p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-slate-100">
+                      Bucket Allocations
+                    </h3>
+                    <p className="text-[11px] text-slate-400">
+                      Percentages must total exactly 100.00%.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`rounded-md border px-2 py-0.5 font-mono text-xs font-semibold ${
+                        totalEditableBps === 10_000
+                          ? 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300'
+                          : 'border-amber-500/30 bg-amber-500/15 text-amber-300'
+                      }`}
+                    >
+                      Total:{' '}
+                      {totalEditableBps !== null
+                        ? `${(totalEditableBps / 100).toFixed(2)}%`
+                        : 'Invalid'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleAddBucketRow}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-slate-700"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>Add</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-2.5">
+                  {editableBuckets.map((row, index) => (
+                    <div
+                      key={row.localKey}
+                      className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-800 bg-slate-900/70 p-2.5"
+                    >
+                      <input
+                        type="color"
+                        value={row.color}
+                        onChange={(e) =>
+                          setEditableBuckets((prev) =>
+                            prev.map((item, idx) =>
+                              idx === index
+                                ? { ...item, color: e.target.value }
+                                : item,
+                            ),
+                          )
+                        }
+                        aria-label={`Bucket ${index + 1} color`}
+                        className="h-8 w-8 cursor-pointer rounded border border-slate-700 bg-slate-900 p-0.5"
+                      />
+
+                      <input
+                        type="text"
+                        value={row.name}
+                        placeholder="Bucket name"
+                        onChange={(e) =>
+                          setEditableBuckets((prev) =>
+                            prev.map((item, idx) =>
+                              idx === index
+                                ? { ...item, name: e.target.value }
+                                : item,
+                            ),
+                          )
+                        }
+                        className="min-w-32 flex-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
+                      />
+
+                      <div className="flex items-center gap-1">
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          value={row.percentageText}
+                          onChange={(e) =>
+                            setEditableBuckets((prev) =>
+                              prev.map((item, idx) =>
+                                idx === index
+                                  ? { ...item, percentageText: e.target.value }
+                                  : item,
+                              ),
+                            )
+                          }
+                          aria-label={`Bucket ${index + 1} percentage`}
+                          className="w-20 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-right font-mono text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
+                        />
+                        <span className="font-mono text-xs text-slate-400">
+                          %
+                        </span>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={editableBuckets.length <= 1}
+                        onClick={() =>
+                          setEditableBuckets((prev) =>
+                            prev.filter((_, idx) => idx !== index),
+                          )
+                        }
+                        aria-label={`Remove ${row.name || 'bucket'}`}
+                        className="rounded-lg p-1.5 text-slate-400 transition hover:bg-rose-500/15 hover:text-rose-300 disabled:opacity-30"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="button"
+                    disabled={!bucketsValid || updateBucketsMutation.isPending}
+                    onClick={handleSaveBuckets}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    <span>
+                      {updateBucketsMutation.isPending
+                        ? 'Saving…'
+                        : 'Save Buckets'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Inspectable Safe-to-Spend Hero Card */}
+      <section className="rounded-xl border border-slate-800 bg-gradient-to-br from-slate-900 via-slate-900 to-emerald-950/20 p-5 sm:p-6">
+        <div className="flex flex-col gap-4 border-b border-slate-800/80 pb-5 sm:flex-row sm:items-end sm:justify-between">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                Safe-to-Spend
+              </span>
+              <span
+                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
+                  isBudgetCapped
+                    ? 'border-sky-500/30 bg-sky-500/10 text-sky-300'
+                    : 'border-amber-500/30 bg-amber-500/10 text-amber-300'
+                }`}
+              >
+                <ShieldAlert className="h-3 w-3" />
+                {isBudgetCapped ? 'Budget-capped' : 'Liquidity-capped'}
+              </span>
+            </div>
+            <div
+              className={`mt-2 font-mono text-3xl font-bold tracking-tight tabular-nums sm:text-4xl ${safeToneClass}`}
+            >
+              {formatMinorAmount(sts.safe_to_spend_minor, overview.base_currency)}
+            </div>
+            <p className="mt-1 text-xs text-slate-400">
+              Minimum of your remaining discretionary budget and available liquid
+              cash buffer ({sts.remaining_days} remaining{' '}
+              {sts.remaining_days === 1 ? 'day' : 'days'}).
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-slate-800 bg-slate-950/70 px-4 py-3 text-left sm:text-right">
+            <div className="text-xs text-slate-400">Daily Safe-to-Spend</div>
+            <div className="mt-0.5 font-mono text-xl font-semibold tabular-nums text-slate-100">
+              {formatMinorAmount(
+                sts.daily_safe_to_spend_minor,
+                overview.base_currency,
+              )}{' '}
+              <span className="text-xs font-normal text-slate-400">/ day</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Two-column inspectable formula breakdown */}
+        <div className="mt-5 grid gap-4 lg:grid-cols-2">
+          <div
+            className={`space-y-2 rounded-xl border p-4 ${
+              isBudgetCapped
+                ? 'border-sky-500/35 bg-sky-950/15'
+                : 'border-slate-800 bg-slate-950/60'
+            }`}
+          >
+            <div className="mb-2 flex items-center justify-between">
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+                Budget Cap
+              </h2>
+              {isBudgetCapped && (
+                <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-sky-300">
+                  Binding
+                </span>
+              )}
+            </div>
+            <FormulaRow
+              operator="+"
+              label="Discretionary allocation (Wants)"
+              amountMinor={sts.discretionary_allocation_minor}
+              currency={overview.base_currency}
+            />
+            <FormulaRow
+              operator="−"
+              label="Discretionary spent"
+              amountMinor={sts.discretionary_spent_minor}
+              currency={overview.base_currency}
+            />
+            <FormulaRow
+              operator="−"
+              label="Uncovered needs overrun"
+              amountMinor={sts.uncovered_needs_overrun_minor}
+              currency={overview.base_currency}
+            />
+            <FormulaRow
+              operator="−"
+              label="Uncategorized expenses"
+              amountMinor={sts.uncategorized_expenses_minor}
+              currency={overview.base_currency}
+            />
+            <FormulaRow
+              operator="="
+              label="Budget Safe-to-Spend"
+              amountMinor={sts.budget_safe_to_spend_minor}
+              currency={overview.base_currency}
+              emphasize
+              tone={
+                sts.budget_safe_to_spend_minor >= 0 ? 'positive' : 'negative'
+              }
+            />
+          </div>
+
+          <div
+            className={`space-y-2 rounded-xl border p-4 ${
+              !isBudgetCapped
+                ? 'border-amber-500/35 bg-amber-950/15'
+                : 'border-slate-800 bg-slate-950/60'
+            }`}
+          >
+            <div className="mb-2 flex items-center justify-between">
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+                Liquidity Cap
+              </h2>
+              {!isBudgetCapped && (
+                <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-amber-300">
+                  Binding
+                </span>
+              )}
+            </div>
+            <FormulaRow
+              operator="+"
+              label="Liquid checking balance"
+              amountMinor={sts.liquid_checking_balance_minor}
+              currency={overview.base_currency}
+            />
+            <FormulaRow
+              operator="−"
+              label="Unpaid credit card balances"
+              amountMinor={sts.unpaid_credit_card_balances_minor}
+              currency={overview.base_currency}
+            />
+            <FormulaRow
+              operator="−"
+              label="Reserved unpaid recurring bills"
+              amountMinor={sts.reserved_unpaid_recurring_bills_minor}
+              currency={overview.base_currency}
+            />
+            <FormulaRow
+              operator="−"
+              label="Pending outflows"
+              amountMinor={sts.pending_outflows_minor}
+              currency={overview.base_currency}
+            />
+            <FormulaRow
+              operator="="
+              label="Liquidity Safe-to-Spend"
+              amountMinor={sts.liquidity_cap_minor}
+              currency={overview.base_currency}
+              emphasize
+              tone={sts.liquidity_cap_minor >= 0 ? 'positive' : 'negative'}
+            />
+          </div>
+        </div>
+      </section>
+
+      {/* Income & Cashflow Strip */}
+      <section className="space-y-3">
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          {/* Effective Income with inline override */}
+          <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs text-slate-400">Effective Income</span>
+              <span className="rounded border border-slate-700 bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium text-slate-300">
+                {formatIncomeSourceLabel(income.income_source)}
+              </span>
+            </div>
+            <div className="mt-1.5 font-mono text-lg font-semibold tabular-nums text-slate-100">
+              {formatMinorAmount(
+                income.effective_income_minor,
+                overview.base_currency,
+              )}
+            </div>
+
+            {editingIncomeOverride ? (
+              <form
+                onSubmit={handleSaveIncomeOverride}
+                className="mt-2.5 flex items-center gap-1.5"
+              >
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={incomeOverrideInput}
+                  onChange={(e) => setIncomeOverrideInput(e.target.value)}
+                  placeholder={`Amount (${overview.base_currency})`}
+                  className="min-w-0 flex-1 rounded-md border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={periodOverrideMutation.isPending}
+                  className="rounded-md bg-emerald-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-emerald-500 disabled:opacity-60"
+                >
+                  Save
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditingIncomeOverride(false)}
+                  className="rounded-md border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
+                >
+                  Cancel
+                </button>
+              </form>
+            ) : (
+              <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIncomeOverrideInput(
+                      minorToMajorString(
+                        income.income_override_minor ??
+                          income.effective_income_minor,
+                        overview.base_currency,
+                      ),
+                    );
+                    setEditingIncomeOverride(true);
+                  }}
+                  className="inline-flex items-center gap-1 text-emerald-400 hover:text-emerald-300"
+                >
+                  <Pencil className="h-3 w-3" />
+                  <span>
+                    {income.income_override_minor !== null
+                      ? 'Edit override'
+                      : 'Override cycle income'}
+                  </span>
+                </button>
+                {income.income_override_minor !== null && (
+                  <button
+                    type="button"
+                    disabled={periodOverrideMutation.isPending}
+                    onClick={handleClearIncomeOverride}
+                    className="text-slate-400 hover:text-rose-300"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Actual Income */}
+          <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
+            <div className="text-xs text-slate-400">Actual Cycle Income</div>
+            <div className="mt-1.5 font-mono text-lg font-semibold tabular-nums text-emerald-300">
+              {formatMinorAmount(
+                income.actual_income_minor,
+                overview.base_currency,
+              )}
+            </div>
+            <div className="mt-2 text-[11px] text-slate-500">
+              Booked{' '}
+              {formatMinorAmount(
+                income.actual_income_booked_minor,
+                overview.base_currency,
+              )}{' '}
+              · Pending{' '}
+              {formatMinorAmount(
+                income.actual_income_pending_minor,
+                overview.base_currency,
+              )}
+            </div>
+          </div>
+
+          {/* Total Spent */}
+          <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
+            <div className="text-xs text-slate-400">Total Cycle Spending</div>
+            <div className="mt-1.5 font-mono text-lg font-semibold tabular-nums text-slate-100">
+              {formatMinorAmount(
+                overview.total_spent_minor,
+                overview.base_currency,
+              )}
+            </div>
+            <div className="mt-2 text-[11px] text-slate-500">
+              Booked{' '}
+              {formatMinorAmount(
+                overview.total_spent_booked_minor,
+                overview.base_currency,
+              )}{' '}
+              · Pending{' '}
+              {formatMinorAmount(
+                overview.total_spent_pending_minor,
+                overview.base_currency,
+              )}
+            </div>
+          </div>
+
+          {/* Net Cashflow */}
+          <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
+            <div className="text-xs text-slate-400">Net Cashflow</div>
+            <div
+              className={`mt-1.5 font-mono text-lg font-semibold tabular-nums ${
+                overview.net_cashflow_minor >= 0
+                  ? 'text-emerald-300'
+                  : 'text-rose-300'
+              }`}
+            >
+              {formatMinorAmount(
+                overview.net_cashflow_minor,
+                overview.base_currency,
+                { signed: true },
+              )}
+            </div>
+            <div className="mt-2 text-[11px] text-slate-500">
+              {income.rolling_avg_months}-mo rolling avg:{' '}
+              {formatMinorAmount(
+                income.rolling_avg_income_minor,
+                overview.base_currency,
+              )}
+            </div>
+          </div>
+        </div>
+
+        {overview.uncategorized_spent_minor > 0 && (
+          <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+            <div>
+              <span className="font-semibold">
+                {formatMinorAmount(
+                  overview.uncategorized_spent_minor,
+                  overview.base_currency,
+                )}{' '}
+                in uncategorized expenses
+              </span>{' '}
+              (Booked{' '}
+              {formatMinorAmount(
+                overview.uncategorized_spent_booked_minor,
+                overview.base_currency,
+              )}
+              {overview.uncategorized_spent_pending_minor > 0 &&
+                `, Pending ${formatMinorAmount(
+                  overview.uncategorized_spent_pending_minor,
+                  overview.base_currency,
+                )}`}
+              ). Uncategorized spending reduces your Safe-to-Spend directly until
+              assigned to a bucket category.
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* 50/30/20 Bucket Allocation Section */}
+      <section className="space-y-4 rounded-xl border border-slate-800 bg-slate-900/70 p-5">
+        <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-2">
+            <PieChart className="h-4 w-4 text-emerald-400" />
+            <h2 className="text-base font-semibold text-slate-100">
+              Bucket Allocations
+            </h2>
+          </div>
+          <span className="text-xs text-slate-400">
+            Targets computed from effective cycle income of{' '}
+            <span className="font-mono font-medium text-slate-200">
+              {formatMinorAmount(
+                income.effective_income_minor,
+                overview.base_currency,
+              )}
+            </span>
+          </span>
+        </div>
+
+        <BucketStackedBar buckets={buckets} />
+
+        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+          {buckets.map((bucket) => (
+            <BucketCard
+              key={bucket.id}
+              bucket={bucket}
+              baseCurrency={overview.base_currency}
+              expanded={Boolean(expandedBucketIds[bucket.id])}
+              onToggleExpand={() =>
+                setExpandedBucketIds((prev) => ({
+                  ...prev,
+                  [bucket.id]: !prev[bucket.id],
+                }))
+              }
+            />
+          ))}
+        </div>
+      </section>
+
+      {/* Recurring Items Manager */}
+      <section className="space-y-4 rounded-xl border border-slate-800 bg-slate-900/70 p-5">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <div className="flex items-center gap-2">
+              <Repeat className="h-4 w-4 text-emerald-400" />
+              <h2 className="text-base font-semibold text-slate-100">
+                Recurring Bills &amp; Subscriptions
+              </h2>
+            </div>
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+              <span className="rounded-md border border-slate-800 bg-slate-950/70 px-2 py-0.5 text-slate-300">
+                Due in cycle:{' '}
+                <strong className="font-mono text-slate-100">
+                  {recurringSummary.due_in_period_count}
+                </strong>
+              </span>
+              <span className="rounded-md border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 text-emerald-300">
+                Paid:{' '}
+                <strong className="font-mono">
+                  {recurringSummary.paid_in_period_count}
+                </strong>
+              </span>
+              <span className="rounded-md border border-amber-500/25 bg-amber-500/10 px-2 py-0.5 text-amber-300">
+                Unpaid bills:{' '}
+                <strong className="font-mono">
+                  {recurringSummary.unpaid_bills_count}
+                </strong>
+              </span>
+              <span className="rounded-md border border-slate-800 bg-slate-950/70 px-2 py-0.5 text-slate-300">
+                Reserved:{' '}
+                <strong className="font-mono text-slate-100">
+                  {formatMinorAmount(
+                    recurringSummary.reserved_unpaid_bills_minor,
+                    overview.base_currency,
+                  )}
+                </strong>
+              </span>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-950/60 px-2.5 py-1.5 text-xs text-slate-300">
+              <input
+                type="checkbox"
+                checked={includeInactiveRecurring}
+                onChange={(e) => setIncludeInactiveRecurring(e.target.checked)}
+                className="rounded border-slate-700 bg-slate-900 text-emerald-500 focus:ring-emerald-500"
+              />
+              <span>Show inactive</span>
+            </label>
+
+            <button
+              type="button"
+              onClick={openCreateRecurring}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-500"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Add Recurring Item</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Create / Edit Recurring Item Form */}
+        {recurringFormOpen && (
+          <form
+            onSubmit={handleSubmitRecurring}
+            className="space-y-4 rounded-xl border border-emerald-500/30 bg-slate-950/80 p-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-slate-100">
+                {editingRecurringId
+                  ? 'Edit Recurring Item'
+                  : 'New Recurring Item'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setRecurringFormOpen(false);
+                  setEditingRecurringId(null);
+                  setRecurringFormError(null);
+                }}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {recurringFormError && (
+              <div className="flex items-center gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-rose-400" />
+                <span>{recurringFormError}</span>
+              </div>
+            )}
+
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="sm:col-span-2">
+                <label
+                  htmlFor="rec-name"
+                  className="block text-xs font-medium text-slate-300"
+                >
+                  Name
+                </label>
+                <input
+                  id="rec-name"
+                  type="text"
+                  required
+                  value={recurringForm.name}
+                  onChange={(e) =>
+                    setRecurringForm((f) => ({ ...f, name: e.target.value }))
+                  }
+                  placeholder="e.g., Apartment Rent, Spotify"
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="rec-kind"
+                  className="block text-xs font-medium text-slate-300"
+                >
+                  Kind
+                </label>
+                <select
+                  id="rec-kind"
+                  value={recurringForm.kind}
+                  onChange={(e) =>
+                    setRecurringForm((f) => ({ ...f, kind: e.target.value }))
+                  }
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
+                >
+                  {RECURRING_KIND_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="rec-frequency"
+                  className="block text-xs font-medium text-slate-300"
+                >
+                  Frequency
+                </label>
+                <select
+                  id="rec-frequency"
+                  value={recurringForm.frequency}
+                  onChange={(e) =>
+                    setRecurringForm((f) => ({
+                      ...f,
+                      frequency: e.target.value,
+                    }))
+                  }
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
+                >
+                  {RECURRING_FREQUENCY_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="rec-amount"
+                  className="block text-xs font-medium text-slate-300"
+                >
+                  Expected Amount
+                </label>
+                <input
+                  id="rec-amount"
+                  type="text"
+                  inputMode="decimal"
+                  required
+                  value={recurringForm.amountMajor}
+                  onChange={(e) =>
+                    setRecurringForm((f) => ({
+                      ...f,
+                      amountMajor: e.target.value,
+                    }))
+                  }
+                  placeholder="0.00"
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="rec-currency"
+                  className="block text-xs font-medium text-slate-300"
+                >
+                  Currency (3-letter)
+                </label>
+                <input
+                  id="rec-currency"
+                  type="text"
+                  maxLength={3}
+                  value={recurringForm.currency}
+                  onChange={(e) =>
+                    setRecurringForm((f) => ({
+                      ...f,
+                      currency: e.target.value.toUpperCase(),
+                    }))
+                  }
+                  placeholder="NOK"
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-sm uppercase text-slate-100 focus:border-emerald-500 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="rec-due-day"
+                  className="block text-xs font-medium text-slate-300"
+                >
+                  Due Day (1–31, optional)
+                </label>
+                <input
+                  id="rec-due-day"
+                  type="number"
+                  min={1}
+                  max={31}
+                  value={recurringForm.dueDay}
+                  onChange={(e) =>
+                    setRecurringForm((f) => ({ ...f, dueDay: e.target.value }))
+                  }
+                  placeholder="15"
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="rec-next-date"
+                  className="block text-xs font-medium text-slate-300"
+                >
+                  Next Due Date (optional)
+                </label>
+                <input
+                  id="rec-next-date"
+                  type="date"
+                  value={recurringForm.nextDueDate}
+                  onChange={(e) =>
+                    setRecurringForm((f) => ({
+                      ...f,
+                      nextDueDate: e.target.value,
+                    }))
+                  }
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="rec-category"
+                  className="block text-xs font-medium text-slate-300"
+                >
+                  Category (optional)
+                </label>
+                <select
+                  id="rec-category"
+                  value={recurringForm.categoryId}
+                  onChange={(e) =>
+                    setRecurringForm((f) => ({
+                      ...f,
+                      categoryId: e.target.value,
+                    }))
+                  }
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
+                >
+                  <option value="">None</option>
+                  {(categoriesQuery.data?.categories ?? []).map((cat) => (
+                    <option key={cat.id} value={cat.id}>
+                      {cat.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="rec-rule"
+                  className="block text-xs font-medium text-slate-300"
+                >
+                  Match Rule (optional)
+                </label>
+                <select
+                  id="rec-rule"
+                  value={recurringForm.matchRuleId}
+                  onChange={(e) =>
+                    setRecurringForm((f) => ({
+                      ...f,
+                      matchRuleId: e.target.value,
+                    }))
+                  }
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
+                >
+                  <option value="">None</option>
+                  {(rulesQuery.data ?? []).map((rule) => (
+                    <option key={rule.id} value={rule.id}>
+                      {rule.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex items-end pb-1.5">
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={recurringForm.isActive}
+                    onChange={(e) =>
+                      setRecurringForm((f) => ({
+                        ...f,
+                        isActive: e.target.checked,
+                      }))
+                    }
+                    className="rounded border-slate-700 bg-slate-900 text-emerald-500 focus:ring-emerald-500"
+                  />
+                  <span>Active item</span>
+                </label>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setRecurringFormOpen(false);
+                  setEditingRecurringId(null);
+                }}
+                className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={
+                  createRecurringMutation.isPending ||
+                  updateRecurringMutation.isPending
+                }
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-60"
+              >
+                <Save className="h-3.5 w-3.5" />
+                <span>
+                  {createRecurringMutation.isPending ||
+                  updateRecurringMutation.isPending
+                    ? 'Saving…'
+                    : editingRecurringId
+                      ? 'Save Changes'
+                      : 'Create Item'}
+                </span>
+              </button>
+            </div>
+          </form>
+        )}
+
+        {/* Recurring Items List */}
+        {recurringQuery.isLoading ? (
+          <div className="py-6 text-center text-xs text-slate-400">
+            Loading recurring items…
+          </div>
+        ) : recurringQuery.isError ? (
+          <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-200">
+            {getErrorMessage(recurringQuery.error)}
+          </div>
+        ) : (recurringQuery.data?.items ?? []).length === 0 ? (
+          <div className="rounded-xl border border-dashed border-slate-800 bg-slate-950/40 p-6 text-center text-xs text-slate-400">
+            No recurring bills or subscriptions configured yet. Add recurring
+            bills so Safe-to-Spend can reserve upcoming obligations automatically.
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-800/80 overflow-hidden rounded-xl border border-slate-800 bg-slate-950/50">
+            {(recurringQuery.data?.items ?? []).map((item) => {
+              const isForeign =
+                item.currency.toUpperCase() !==
+                overview.base_currency.toUpperCase();
+
+              const statusBadge = item.due_in_period
+                ? item.is_paid_in_period
+                  ? {
+                      label: 'Paid',
+                      cls: 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300',
+                    }
+                  : {
+                      label: 'Unpaid',
+                      cls: 'border-amber-500/30 bg-amber-500/15 text-amber-300',
+                    }
+                : {
+                    label: 'Not due',
+                    cls: 'border-slate-700 bg-slate-800 text-slate-400',
+                  };
+
+              const dueLabel = item.occurrence_date
+                ? `Due ${formatDate(item.occurrence_date)}`
+                : item.next_due_date
+                  ? `Next ${formatDate(item.next_due_date)}`
+                  : item.due_day !== null
+                    ? `Day ${item.due_day}`
+                    : 'No due date';
+
+              return (
+                <div
+                  key={item.id}
+                  className={`flex flex-col gap-3 p-3.5 sm:flex-row sm:items-center sm:justify-between ${
+                    !item.is_active ? 'opacity-65' : ''
+                  }`}
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-medium text-slate-100">
+                        {item.name}
+                      </span>
+                      <span
+                        className={`rounded border px-1.5 py-0.5 text-[11px] font-medium ${statusBadge.cls}`}
+                      >
+                        {statusBadge.label}
+                      </span>
+                      {!item.is_active && (
+                        <span className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[11px] text-slate-400">
+                          Inactive
+                        </span>
+                      )}
+                      <span className="rounded border border-slate-800 bg-slate-900 px-1.5 py-0.5 text-[11px] text-slate-300">
+                        {formatRecurringKindLabel(item.kind)}
+                      </span>
+                      <span className="text-[11px] text-slate-400">
+                        {formatRecurringFrequencyLabel(item.frequency)}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-400">
+                      <span>{dueLabel}</span>
+                      {item.category_name && (
+                        <span>Category: {item.category_name}</span>
+                      )}
+                      {item.match_rule_name && (
+                        <span>Rule: {item.match_rule_name}</span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-4 sm:justify-end">
+                    <div className="text-left sm:text-right">
+                      <div className="font-mono text-sm font-semibold tabular-nums text-slate-100">
+                        {formatMinorAmount(
+                          item.expected_amount_minor,
+                          item.currency,
+                        )}
+                      </div>
+                      {isForeign && (
+                        <div className="font-mono text-[11px] text-slate-400">
+                          ≈{' '}
+                          {formatMinorAmount(
+                            item.expected_base_amount_minor,
+                            overview.base_currency,
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => openEditRecurring(item)}
+                        className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
+                        title="Edit item"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleToggleRecurringActive(item)}
+                        disabled={updateRecurringMutation.isPending}
+                        className={`rounded-lg p-1.5 transition ${
+                          item.is_active
+                            ? 'text-emerald-400 hover:bg-slate-800'
+                            : 'text-slate-500 hover:bg-slate-800 hover:text-slate-200'
+                        }`}
+                        title={item.is_active ? 'Deactivate' : 'Activate'}
+                      >
+                        <Power className="h-3.5 w-3.5" />
+                      </button>
+
+                      {confirmDeleteId === item.id ? (
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              deleteRecurringMutation.mutate(item.id)
+                            }
+                            disabled={deleteRecurringMutation.isPending}
+                            className="rounded-md bg-rose-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-rose-500"
+                          >
+                            Delete
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="rounded-md border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(item.id)}
+                          className="rounded-lg p-1.5 text-slate-400 transition hover:bg-rose-500/15 hover:text-rose-300"
+                          title="Delete item"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

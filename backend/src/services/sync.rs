@@ -458,36 +458,6 @@ pub async fn complete_bank_session(
     Ok(connection_id)
 }
 
-async fn lookup_fx_rate(
-    db: &sqlx::PgPool,
-    booking_date: NaiveDate,
-    base_currency: &str,
-    quote_currency: &str,
-) -> Result<f64, AppError> {
-    if quote_currency.eq_ignore_ascii_case(base_currency) {
-        return Ok(1.0);
-    }
-
-    let direct: Option<f64> = sqlx::query_scalar(
-        r#"
-        SELECT rate::DOUBLE PRECISION
-        FROM exchange_rates
-        WHERE base_currency = $1
-          AND quote_currency = $2
-          AND rate_date <= $3
-        ORDER BY rate_date DESC
-        LIMIT 1
-        "#,
-    )
-    .bind(base_currency)
-    .bind(quote_currency)
-    .bind(booking_date)
-    .fetch_optional(db)
-    .await?;
-
-    Ok(direct.unwrap_or(1.0))
-}
-
 pub async fn sync_connection(
     state: &AppState,
     user_id: Uuid,
@@ -764,20 +734,22 @@ async fn execute_sync_inner(
         let mut reconciled_pending_ids: HashSet<Uuid> = HashSet::new();
 
         for tx_item in normalized {
-            let fx_rate = lookup_fx_rate(
+            let fx = crate::services::fx::get_fx_rate(
                 &state.db,
                 tx_item.booking_date,
-                user_base_currency,
                 &tx_item.currency,
+                user_base_currency,
             )
             .await
             .map_err(|e| (Some("FX_ERROR".to_string()), e))?;
+            let fx_rate = fx.rate;
 
-            let base_amount_minor = if tx_item.currency.eq_ignore_ascii_case(user_base_currency) {
-                tx_item.amount_minor
-            } else {
-                ((tx_item.amount_minor as f64) * fx_rate).round() as i64
-            };
+            let base_amount_minor = crate::services::fx::convert_minor_amount(
+                tx_item.amount_minor,
+                &tx_item.currency,
+                user_base_currency,
+                fx_rate,
+            );
 
             // Stage 1: Exact deduplication (entry_reference -> external_transaction_id -> fingerprint_hash)
             let mut existing_id: Option<Uuid> = None;

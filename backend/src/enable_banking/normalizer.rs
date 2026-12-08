@@ -30,11 +30,7 @@ pub struct NormalizedTransaction {
 }
 
 pub fn currency_minor_digits(currency: &str) -> usize {
-    match currency.trim().to_ascii_uppercase().as_str() {
-        "ISK" | "JPY" | "KRW" | "VND" => 0,
-        "KWD" | "BHD" | "OMR" | "JOD" | "TND" => 3,
-        _ => 2,
-    }
+    crate::services::fx::currency_minor_digits(currency)
 }
 
 /// Parses an exact decimal string (e.g. "-847.50", "1234,5", "100") into integer minor units

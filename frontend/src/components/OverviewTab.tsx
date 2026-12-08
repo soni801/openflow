@@ -6,16 +6,20 @@ import {
   Clock,
   Database,
   KeyRound,
+  PieChart,
   RefreshCw,
   Server,
   Shield,
+  ShieldAlert,
   UserCheck,
   XCircle,
 } from 'lucide-react';
 import { ApiError, type AuthUserResponse, api } from '../lib/api';
+import { formatDate, formatMinorAmount } from '../lib/format';
 
 interface OverviewTabProps {
   user: AuthUserResponse;
+  onNavigateToBudget: () => void;
   onNavigateToTokens: () => void;
 }
 
@@ -47,7 +51,7 @@ const ROADMAP_PHASES: RoadmapPhase[] = [
   {
     phase: 3,
     title: 'Categorization',
-    status: 'active',
+    status: 'completed',
     summary:
       'Merchant text normalizer, rule engine, internal & credit-card transfer pairing, local statistical matcher, and manual locks.',
     exitCriteria: 'Auto-categorization with one-click rule creation & backfill.',
@@ -55,7 +59,7 @@ const ROADMAP_PHASES: RoadmapPhase[] = [
   {
     phase: 4,
     title: 'Budget & Safe-to-Spend',
-    status: 'upcoming',
+    status: 'active',
     summary:
       '50/30/20 budget buckets, configurable pay cycles & income basis, recurring items, multi-currency FX conversion, and Safe-to-Spend.',
     exitCriteria: 'Inspectable Safe-to-Spend and live bucket progress.',
@@ -89,11 +93,21 @@ function isStatusOk(value: string | undefined): boolean {
   );
 }
 
-export function OverviewTab({ user, onNavigateToTokens }: OverviewTabProps) {
+export function OverviewTab({
+  user,
+  onNavigateToBudget,
+  onNavigateToTokens,
+}: OverviewTabProps) {
   const healthQuery = useQuery({
     queryKey: ['health'],
     queryFn: api.getHealth,
     refetchInterval: 15_000,
+    retry: 1,
+  });
+
+  const budgetQuery = useQuery({
+    queryKey: ['budget', 'overview', 'current'],
+    queryFn: () => api.getBudgetOverview(),
     retry: 1,
   });
 
@@ -299,6 +313,104 @@ export function OverviewTab({ user, onNavigateToTokens }: OverviewTabProps) {
         </section>
       </div>
 
+      {/* Budget & Safe-to-Spend Preview */}
+      <section className="rounded-xl border border-slate-800 bg-gradient-to-r from-slate-900/90 via-slate-900/80 to-emerald-950/20 p-5">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-emerald-400">
+              <PieChart className="h-5 w-5" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-base font-semibold text-slate-100">
+                  Budget &amp; Safe-to-Spend
+                </h2>
+                {budgetQuery.data && (
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${
+                      budgetQuery.data.safe_to_spend.binding_constraint ===
+                      'budget'
+                        ? 'border-sky-500/30 bg-sky-500/10 text-sky-300'
+                        : 'border-amber-500/30 bg-amber-500/10 text-amber-300'
+                    }`}
+                  >
+                    <ShieldAlert className="h-3 w-3" />
+                    {budgetQuery.data.safe_to_spend.binding_constraint ===
+                    'budget'
+                      ? 'Budget-capped'
+                      : 'Liquidity-capped'}
+                  </span>
+                )}
+              </div>
+              <p className="mt-0.5 text-xs text-slate-400">
+                {budgetQuery.data
+                  ? `${budgetQuery.data.plan.name} · ${formatDate(budgetQuery.data.period.period_start)} – ${formatDate(budgetQuery.data.period.period_end)}`
+                  : 'Live cycle spending, 50/30/20 buckets, and liquidity buffer'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-4 sm:gap-6">
+            {budgetQuery.isLoading ? (
+              <span className="text-xs text-slate-400">
+                Loading budget summary…
+              </span>
+            ) : budgetQuery.isError || !budgetQuery.data ? (
+              <span className="text-xs text-slate-400">
+                Budget preview unavailable
+              </span>
+            ) : (
+              <>
+                <div>
+                  <div className="text-[11px] uppercase tracking-wider text-slate-400">
+                    Safe-to-Spend
+                  </div>
+                  <div
+                    className={`font-mono text-lg font-bold tabular-nums ${
+                      budgetQuery.data.safe_to_spend.safe_to_spend_minor > 0
+                        ? 'text-emerald-300'
+                        : budgetQuery.data.safe_to_spend.safe_to_spend_minor ===
+                            0
+                          ? 'text-amber-300'
+                          : 'text-rose-300'
+                    }`}
+                  >
+                    {formatMinorAmount(
+                      budgetQuery.data.safe_to_spend.safe_to_spend_minor,
+                      budgetQuery.data.base_currency,
+                    )}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="text-[11px] uppercase tracking-wider text-slate-400">
+                    Daily Pace
+                  </div>
+                  <div className="font-mono text-sm font-semibold tabular-nums text-slate-100">
+                    {formatMinorAmount(
+                      budgetQuery.data.safe_to_spend.daily_safe_to_spend_minor,
+                      budgetQuery.data.base_currency,
+                    )}{' '}
+                    <span className="text-xs font-normal text-slate-400">
+                      / day
+                    </span>
+                  </div>
+                </div>
+              </>
+            )}
+
+            <button
+              type="button"
+              onClick={onNavigateToBudget}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/15 px-3 py-1.5 text-xs font-medium text-emerald-200 transition hover:bg-emerald-500/25"
+            >
+              <span>Open Budget</span>
+              <ArrowRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      </section>
+
       {/* Phase Roadmap Preview */}
       <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 sm:p-6">
         <div className="mb-5 flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
@@ -313,7 +425,7 @@ export function OverviewTab({ user, onNavigateToTokens }: OverviewTabProps) {
           </div>
           <span className="inline-flex w-fit items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-300">
             <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-            Phase 3 Active
+            Phase 4 Active
           </span>
         </div>
 
