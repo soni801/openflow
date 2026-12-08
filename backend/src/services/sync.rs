@@ -550,6 +550,20 @@ pub async fn sync_connection(
 
     match result {
         Ok((fetched_count, inserted_count, updated_count)) => {
+            if (inserted_count > 0 || updated_count > 0)
+                && let Err(err) = crate::services::categorization::run_categorization_for_user(
+                    &state.db, user_id,
+                )
+                .await
+            {
+                tracing::warn!(
+                    %user_id,
+                    %connection_id,
+                    error = %err,
+                    "Auto-categorization after bank sync failed"
+                );
+            }
+
             let now = Utc::now();
             let new_status = compute_connection_status("active", conn.consent_valid_until, now);
 

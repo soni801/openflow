@@ -7,16 +7,18 @@ import {
   LayoutDashboard,
   Loader2,
   LogOut,
+  Tags,
   Wallet,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { type AuthUserResponse, api } from '../lib/api';
 import { type BankingBanner, BankingTab } from './BankingTab';
 import { OverviewTab } from './OverviewTab';
+import { RulesTab } from './RulesTab';
 import { TokensTab } from './TokensTab';
 import { TransactionsTab } from './TransactionsTab';
 
-type NavTab = 'overview' | 'banking' | 'transactions' | 'tokens';
+type NavTab = 'overview' | 'banking' | 'transactions' | 'rules' | 'tokens';
 
 const NAV_ITEMS: {
   id: NavTab;
@@ -26,6 +28,7 @@ const NAV_ITEMS: {
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'banking', label: 'Banking', icon: Landmark },
   { id: 'transactions', label: 'Transactions', icon: ArrowLeftRight },
+  { id: 'rules', label: 'Categories & Rules', icon: Tags },
   { id: 'tokens', label: 'API Tokens', icon: KeyRound },
 ];
 
@@ -203,6 +206,7 @@ export function DashboardShell({ user, onSignedOut }: DashboardShellProps) {
           />
         )}
         {activeTab === 'transactions' && <TransactionsTab />}
+        {activeTab === 'rules' && <RulesTab />}
         {activeTab === 'tokens' && <TokensTab />}
       </main>
     </div>

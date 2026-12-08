@@ -1,7 +1,9 @@
 pub mod accounts;
 pub mod auth;
 pub mod bank_connections;
+pub mod categories;
 pub mod health;
+pub mod rules;
 pub mod tokens;
 pub mod transactions;
 
@@ -75,8 +77,13 @@ pub fn build_router(state: AppState) -> Router {
         .routes(routes!(bank_connections::delete_connection))
         .routes(routes!(accounts::list_accounts))
         .routes(routes!(accounts::update_account))
+        .routes(routes!(categories::list_categories, categories::create_category))
+        .routes(routes!(categories::update_category, categories::delete_category))
+        .routes(routes!(rules::list_rules, rules::create_rule))
+        .routes(routes!(rules::update_rule, rules::delete_rule))
+        .routes(routes!(rules::apply_categorization))
         .routes(routes!(transactions::list_transactions))
-        .routes(routes!(transactions::get_transaction))
+        .routes(routes!(transactions::get_transaction, transactions::update_transaction))
         .split_for_parts();
 
     let mut app = api_router

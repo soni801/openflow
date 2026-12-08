@@ -39,7 +39,7 @@ const ROADMAP_PHASES: RoadmapPhase[] = [
   {
     phase: 2,
     title: 'Enable Banking',
-    status: 'active',
+    status: 'completed',
     summary:
       'RS256 JWT client, BankID redirect + manual fallback, continuation_key pagination, PDNG → BOOK reconciliation, and 3x/day sync.',
     exitCriteria: 'Sandbox and Restricted Mode sync with zero duplicates.',
@@ -47,9 +47,9 @@ const ROADMAP_PHASES: RoadmapPhase[] = [
   {
     phase: 3,
     title: 'Categorization',
-    status: 'upcoming',
+    status: 'active',
     summary:
-      'Norwegian merchant normalizer, rule engine, internal & credit-card transfer pairing, local statistical matcher, and manual locks.',
+      'Merchant text normalizer, rule engine, internal & credit-card transfer pairing, local statistical matcher, and manual locks.',
     exitCriteria: 'Auto-categorization with one-click rule creation & backfill.',
   },
   {
@@ -313,7 +313,7 @@ export function OverviewTab({ user, onNavigateToTokens }: OverviewTabProps) {
           </div>
           <span className="inline-flex w-fit items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-300">
             <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-            Phase 2 Active
+            Phase 3 Active
           </span>
         </div>
 

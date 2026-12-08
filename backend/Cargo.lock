@@ -1349,6 +1349,7 @@ dependencies = [
  "dotenvy",
  "hex",
  "jsonwebtoken",
+ "regex",
  "reqwest",
  "serde",
  "serde_json",

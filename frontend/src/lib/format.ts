@@ -1,4 +1,4 @@
-import { ApiError } from './api';
+import { ApiError, type RuleConditions } from './api';
 
 const ZERO_DECIMAL_CURRENCIES = new Set([
   'BIF',
@@ -91,4 +91,55 @@ export function getErrorMessage(error: unknown): string {
     return error.message;
   }
   return 'Request failed. Please try again.';
+}
+
+/**
+ * Converts a RuleConditions object into concise human-readable chips for UI display.
+ */
+export function formatRuleConditionChips(
+  conditions: RuleConditions,
+  accountNames?: ReadonlyMap<string, string>,
+): string[] {
+  const chips: string[] = [];
+
+  if (conditions.merchant_exact) {
+    chips.push(`Merchant = "${conditions.merchant_exact}"`);
+  }
+  if (conditions.merchant_contains) {
+    chips.push(`Merchant contains "${conditions.merchant_contains}"`);
+  }
+  if (conditions.counterparty_iban) {
+    chips.push(`IBAN = ${conditions.counterparty_iban}`);
+  }
+  if (conditions.remittance_contains) {
+    chips.push(`Remittance contains "${conditions.remittance_contains}"`);
+  }
+  if (conditions.remittance_regex) {
+    chips.push(`Regex /${conditions.remittance_regex}/`);
+  }
+  if (conditions.mcc) {
+    chips.push(`MCC = ${conditions.mcc}`);
+  }
+  if (conditions.direction) {
+    chips.push(`Direction: ${conditions.direction}`);
+  }
+  if (
+    conditions.min_amount_minor !== undefined &&
+    conditions.min_amount_minor !== null
+  ) {
+    chips.push(`Min ${(conditions.min_amount_minor / 100).toFixed(2)}`);
+  }
+  if (
+    conditions.max_amount_minor !== undefined &&
+    conditions.max_amount_minor !== null
+  ) {
+    chips.push(`Max ${(conditions.max_amount_minor / 100).toFixed(2)}`);
+  }
+  if (conditions.account_id) {
+    const label =
+      accountNames?.get(conditions.account_id) ?? conditions.account_id;
+    chips.push(`Account: ${label}`);
+  }
+
+  return chips;
 }

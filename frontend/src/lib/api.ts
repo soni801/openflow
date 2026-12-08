@@ -165,7 +165,13 @@ export interface TransactionItem {
   remittance_info: string | null;
   mcc: string | null;
   kind: string;
+  transfer_pair_id: string | null;
   category_id: string | null;
+  category_name: string | null;
+  category_color: string | null;
+  suggested_category_id: string | null;
+  suggested_category_name: string | null;
+  matched_rule_id: string | null;
   categorization_source: string;
   categorization_confidence: number | null;
   is_category_locked: boolean;
@@ -189,11 +195,148 @@ export interface ListTransactionsParams {
   account_id?: string;
   status?: string;
   kind?: string;
+  category_id?: string;
+  uncategorized?: boolean;
+  needs_review?: boolean;
   date_from?: string;
   date_to?: string;
   search?: string;
   cursor?: string;
   limit?: number;
+}
+
+export interface BudgetBucketSummary {
+  id: string;
+  name: string;
+  slug: string;
+  target_percentage_bps: number;
+  color: string;
+  sort_order: number;
+}
+
+export interface CategoryItem {
+  id: string;
+  bucket_id: string | null;
+  bucket_name: string | null;
+  name: string;
+  kind: 'expense' | 'income' | 'transfer' | string;
+  icon: string | null;
+  color: string | null;
+  is_system: boolean;
+  is_archived: boolean;
+  created_at: string;
+}
+
+export interface ListCategoriesResponse {
+  categories: CategoryItem[];
+  buckets: BudgetBucketSummary[];
+}
+
+export interface CreateCategoryRequest {
+  name: string;
+  bucket_id?: string | null;
+  kind: string;
+  icon?: string | null;
+  color?: string | null;
+}
+
+export interface UpdateCategoryRequest {
+  name?: string;
+  bucket_id?: string | null;
+  clear_bucket?: boolean;
+  kind?: string;
+  icon?: string | null;
+  color?: string | null;
+  is_archived?: boolean;
+}
+
+export interface UpdateTransactionRequest {
+  category_id?: string | null;
+  clear_category?: boolean;
+  kind?: string;
+  is_category_locked?: boolean;
+  notes?: string | null;
+}
+
+export interface RuleConditions {
+  counterparty_iban?: string | null;
+  merchant_exact?: string | null;
+  merchant_contains?: string | null;
+  remittance_contains?: string | null;
+  remittance_regex?: string | null;
+  mcc?: string | null;
+  min_amount_minor?: number | null;
+  max_amount_minor?: number | null;
+  direction?: 'debit' | 'credit' | string | null;
+  account_id?: string | null;
+}
+
+export interface RuleProposal {
+  suggested_name: string;
+  conditions: RuleConditions;
+  target_category_id: string;
+  target_kind: string | null;
+  matching_unlocked_count: number;
+}
+
+export interface UpdateTransactionResponse {
+  transaction: TransactionDetail;
+  rule_proposal: RuleProposal | null;
+}
+
+export interface CategorizationRule {
+  id: string;
+  name: string;
+  source: string;
+  priority: number;
+  is_active: boolean;
+  conditions: RuleConditions;
+  target_category_id: string | null;
+  target_category_name: string | null;
+  target_category_color: string | null;
+  target_kind: string | null;
+  confidence_score: number;
+  hit_count: number;
+  override_count: number;
+  is_degraded: boolean;
+  last_matched_at: string | null;
+  created_at: string;
+}
+
+export interface CategorizationRunSummary {
+  scanned_count: number;
+  transfers_paired_count: number;
+  rule_matched_count: number;
+  learned_auto_count: number;
+  review_flagged_count: number;
+  uncategorized_count: number;
+}
+
+export interface CreateRuleRequest {
+  name: string;
+  priority?: number;
+  is_active?: boolean;
+  conditions: RuleConditions;
+  target_category_id?: string | null;
+  target_kind?: string | null;
+  apply_to_existing?: boolean;
+  source_transaction_id?: string | null;
+}
+
+export interface CreateRuleResponse {
+  rule: CategorizationRule;
+  backfill: CategorizationRunSummary | null;
+}
+
+export interface UpdateRuleRequest {
+  name?: string;
+  priority?: number;
+  is_active?: boolean;
+  conditions?: RuleConditions;
+  target_category_id?: string | null;
+  clear_target_category?: boolean;
+  target_kind?: string | null;
+  clear_target_kind?: boolean;
 }
 
 export interface ProblemDetails {
@@ -393,6 +536,13 @@ export const api = {
       if (params.account_id) searchParams.set('account_id', params.account_id);
       if (params.status) searchParams.set('status', params.status);
       if (params.kind) searchParams.set('kind', params.kind);
+      if (params.category_id) searchParams.set('category_id', params.category_id);
+      if (params.uncategorized !== undefined) {
+        searchParams.set('uncategorized', String(params.uncategorized));
+      }
+      if (params.needs_review !== undefined) {
+        searchParams.set('needs_review', String(params.needs_review));
+      }
       if (params.date_from) searchParams.set('date_from', params.date_from);
       if (params.date_to) searchParams.set('date_to', params.date_to);
       if (params.search) searchParams.set('search', params.search);
@@ -409,4 +559,74 @@ export const api = {
 
   getTransaction: (id: string): Promise<TransactionDetail> =>
     request<TransactionDetail>(`/api/v1/transactions/${encodeURIComponent(id)}`),
+
+  updateTransaction: (
+    id: string,
+    payload: UpdateTransactionRequest,
+  ): Promise<UpdateTransactionResponse> =>
+    request<UpdateTransactionResponse>(
+      `/api/v1/transactions/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  listCategories: (
+    includeArchived = false,
+  ): Promise<ListCategoriesResponse> =>
+    request<ListCategoriesResponse>(
+      `/api/v1/categories?include_archived=${encodeURIComponent(String(includeArchived))}`,
+    ),
+
+  createCategory: (payload: CreateCategoryRequest): Promise<CategoryItem> =>
+    request<CategoryItem>('/api/v1/categories', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateCategory: (
+    id: string,
+    payload: UpdateCategoryRequest,
+  ): Promise<CategoryItem> =>
+    request<CategoryItem>(`/api/v1/categories/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteCategory: (id: string): Promise<void> =>
+    request<void>(`/api/v1/categories/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  listRules: (): Promise<CategorizationRule[]> =>
+    request<CategorizationRule[]>('/api/v1/categorization-rules'),
+
+  createRule: (payload: CreateRuleRequest): Promise<CreateRuleResponse> =>
+    request<CreateRuleResponse>('/api/v1/categorization-rules', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateRule: (
+    id: string,
+    payload: UpdateRuleRequest,
+  ): Promise<CategorizationRule> =>
+    request<CategorizationRule>(
+      `/api/v1/categorization-rules/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  deleteRule: (id: string): Promise<void> =>
+    request<void>(`/api/v1/categorization-rules/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  applyCategorization: (): Promise<CategorizationRunSummary> =>
+    request<CategorizationRunSummary>('/api/v1/categorization-rules/apply', {
+      method: 'POST',
+    }),
 };

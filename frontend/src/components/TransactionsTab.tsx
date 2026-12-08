@@ -1,21 +1,39 @@
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import {
   AlertCircle,
   ArrowLeftRight,
+  Check,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Loader2,
+  Lock,
   RotateCcw,
+  Save,
   Search,
+  Sparkles,
   X,
   XCircle,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
-import { type TransactionItem, api } from '../lib/api';
+import { type FormEvent, useEffect, useMemo, useState } from 'react';
+import {
+  type CategoryItem,
+  type RuleProposal,
+  type TransactionItem,
+  type UpdateTransactionRequest,
+  type UpdateTransactionResponse,
+  api,
+} from '../lib/api';
 import {
   formatDate,
   formatDateTime,
   formatMinorAmount,
+  formatRuleConditionChips,
   getErrorMessage,
 } from '../lib/format';
 
@@ -30,7 +48,18 @@ const KIND_OPTIONS = [
   { value: 'expense', label: 'Expense' },
   { value: 'income', label: 'Income' },
   { value: 'transfer', label: 'Transfer' },
+  { value: 'ignored', label: 'Ignored' },
 ] as const;
+
+const EDITABLE_KINDS = ['expense', 'income', 'transfer', 'ignored'] as const;
+
+type ReviewFilter = 'all' | 'uncategorized' | 'needs_review';
+
+const REVIEW_PILLS: { value: ReviewFilter; label: string }[] = [
+  { value: 'all', label: 'All' },
+  { value: 'uncategorized', label: 'Uncategorized' },
+  { value: 'needs_review', label: 'Needs Review' },
+];
 
 function getStatusPillClass(status: string): string {
   switch (status.toLowerCase()) {
@@ -49,6 +78,8 @@ function getKindBadgeClass(kind: string): string {
       return 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300';
     case 'transfer':
       return 'border-sky-500/25 bg-sky-500/10 text-sky-300';
+    case 'ignored':
+      return 'border-slate-700/80 bg-slate-900 text-slate-400';
     case 'expense':
       return 'border-slate-700 bg-slate-800/90 text-slate-300';
     default:
@@ -75,19 +106,40 @@ function getTransactionSubtitle(tx: TransactionItem): string | null {
 
 interface TransactionDetailModalProps {
   transactionId: string;
+  categories: CategoryItem[];
   onClose: () => void;
+  onUpdated: (response: UpdateTransactionResponse, txId: string) => void;
 }
 
 function TransactionDetailModal({
   transactionId,
+  categories,
   onClose,
+  onUpdated,
 }: TransactionDetailModalProps) {
+  const queryClient = useQueryClient();
   const [showRawPayload, setShowRawPayload] = useState(false);
+
+  const [categoryId, setCategoryId] = useState('');
+  const [kind, setKind] = useState('expense');
+  const [isLocked, setIsLocked] = useState(false);
+  const [notes, setNotes] = useState('');
+  const [saveNotice, setSaveNotice] = useState<string | null>(null);
 
   const detailQuery = useQuery({
     queryKey: ['transaction-detail', transactionId],
     queryFn: () => api.getTransaction(transactionId),
   });
+
+  const tx = detailQuery.data;
+
+  useEffect(() => {
+    if (!tx) return;
+    setCategoryId(tx.category_id ?? '');
+    setKind(tx.kind || 'expense');
+    setIsLocked(tx.is_category_locked);
+    setNotes(tx.notes ?? '');
+  }, [tx]);
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
@@ -99,7 +151,52 @@ function TransactionDetailModal({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [onClose]);
 
-  const tx = detailQuery.data;
+  const updateMutation = useMutation({
+    mutationFn: (payload: UpdateTransactionRequest) =>
+      api.updateTransaction(transactionId, payload),
+    onSuccess: (response) => {
+      queryClient.setQueryData(
+        ['transaction-detail', transactionId],
+        response.transaction,
+      );
+      void queryClient.invalidateQueries({ queryKey: ['transactions'] });
+      void queryClient.invalidateQueries({ queryKey: ['categorization-rules'] });
+      setSaveNotice('Saved');
+      onUpdated(response, transactionId);
+    },
+  });
+
+  function handleSave(event: FormEvent) {
+    event.preventDefault();
+    setSaveNotice(null);
+    const trimmedNotes = notes.trim();
+    const payload: UpdateTransactionRequest = {
+      ...(categoryId
+        ? { category_id: categoryId }
+        : { clear_category: true, category_id: null }),
+      kind,
+      is_category_locked: isLocked,
+      notes: trimmedNotes || null,
+    };
+    updateMutation.mutate(payload);
+  }
+
+  const categoryOptions = useMemo(() => {
+    if (
+      tx?.category_id &&
+      !categories.some((cat) => cat.id === tx.category_id)
+    ) {
+      return [
+        {
+          id: tx.category_id,
+          name: tx.category_name ?? 'Current category (archived)',
+          kind: tx.kind,
+        },
+        ...categories,
+      ];
+    }
+    return categories;
+  }, [categories, tx]);
 
   return (
     <div
@@ -197,6 +294,130 @@ function TransactionDetailModal({
                 </div>
               </div>
 
+              {/* Editable Classification & Notes */}
+              <form
+                onSubmit={handleSave}
+                className="space-y-4 rounded-xl border border-slate-800 bg-slate-950/60 p-4"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+                    Classification &amp; Notes
+                  </h3>
+                  {saveNotice && (
+                    <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-400">
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      {saveNotice}
+                    </span>
+                  )}
+                </div>
+
+                {updateMutation.isError && (
+                  <div className="flex items-start gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-200">
+                    <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" />
+                    <span>{getErrorMessage(updateMutation.error)}</span>
+                  </div>
+                )}
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label
+                      htmlFor="tx-detail-category"
+                      className="mb-1 block text-xs font-medium text-slate-400"
+                    >
+                      Category
+                    </label>
+                    <select
+                      id="tx-detail-category"
+                      value={categoryId}
+                      onChange={(e) => {
+                        setCategoryId(e.target.value);
+                        setSaveNotice(null);
+                      }}
+                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
+                    >
+                      <option value="">Uncategorized</option>
+                      {categoryOptions.map((cat) => (
+                        <option key={cat.id} value={cat.id}>
+                          {cat.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="tx-detail-kind"
+                      className="mb-1 block text-xs font-medium text-slate-400"
+                    >
+                      Kind
+                    </label>
+                    <select
+                      id="tx-detail-kind"
+                      value={kind}
+                      onChange={(e) => {
+                        setKind(e.target.value);
+                        setSaveNotice(null);
+                      }}
+                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm capitalize text-slate-100 focus:border-emerald-500 focus:outline-none"
+                    >
+                      {EDITABLE_KINDS.map((option) => (
+                        <option key={option} value={option}>
+                          {option.charAt(0).toUpperCase() + option.slice(1)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={isLocked}
+                    onChange={(e) => {
+                      setIsLocked(e.target.checked);
+                      setSaveNotice(null);
+                    }}
+                    className="h-4 w-4 rounded border-slate-700 bg-slate-950 text-emerald-500 focus:ring-emerald-500"
+                  />
+                  <span>Lock category from auto-rules</span>
+                </label>
+
+                <div>
+                  <label
+                    htmlFor="tx-detail-notes"
+                    className="mb-1 block text-xs font-medium text-slate-400"
+                  >
+                    Notes
+                  </label>
+                  <textarea
+                    id="tx-detail-notes"
+                    rows={2}
+                    value={notes}
+                    onChange={(e) => {
+                      setNotes(e.target.value);
+                      setSaveNotice(null);
+                    }}
+                    placeholder="Add optional context or split details…"
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={updateMutation.isPending}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-60"
+                  >
+                    {updateMutation.isPending ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Save className="h-3.5 w-3.5" />
+                    )}
+                    <span>Save Changes</span>
+                  </button>
+                </div>
+              </form>
+
               {/* Metadata Grid */}
               <dl className="grid gap-3 text-xs sm:grid-cols-2">
                 <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-3">
@@ -276,13 +497,6 @@ function TransactionDetailModal({
                   </dd>
                 </div>
 
-                {tx.notes && (
-                  <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-3 sm:col-span-2">
-                    <dt className="text-slate-400">Notes</dt>
-                    <dd className="mt-1 text-slate-200">{tx.notes}</dd>
-                  </div>
-                )}
-
                 <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-3 sm:col-span-2">
                   <dt className="text-slate-400">Timestamps</dt>
                   <dd className="mt-1 text-slate-300">
@@ -320,15 +534,28 @@ function TransactionDetailModal({
   );
 }
 
+interface PendingRuleProposal {
+  proposal: RuleProposal;
+  sourceTxId: string;
+}
+
 export function TransactionsTab() {
+  const queryClient = useQueryClient();
+
   const [accountId, setAccountId] = useState('');
   const [status, setStatus] = useState('all');
   const [kind, setKind] = useState('all');
+  const [categoryId, setCategoryId] = useState('');
+  const [reviewFilter, setReviewFilter] = useState<ReviewFilter>('all');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [selectedTxId, setSelectedTxId] = useState<string | null>(null);
+  const [pendingProposal, setPendingProposal] =
+    useState<PendingRuleProposal | null>(null);
+  const [ruleBannerNotice, setRuleBannerNotice] = useState<string | null>(null);
+  const [inlineError, setInlineError] = useState<string | null>(null);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -342,17 +569,52 @@ export function TransactionsTab() {
     queryFn: () => api.listAccounts(true),
   });
 
+  const categoriesQuery = useQuery({
+    queryKey: ['categories', false],
+    queryFn: () => api.listCategories(false),
+  });
+
+  const categories = categoriesQuery.data?.categories ?? [];
+
+  const categoriesById = useMemo(
+    () => new Map(categories.map((cat) => [cat.id, cat])),
+    [categories],
+  );
+
+  const accountNamesById = useMemo(
+    () =>
+      new Map(
+        (accountsQuery.data ?? []).map((acct) => [
+          acct.id,
+          acct.display_name || acct.name,
+        ]),
+      ),
+    [accountsQuery.data],
+  );
+
   const filters = useMemo(
     () => ({
       account_id: accountId || undefined,
       status: status !== 'all' ? status : undefined,
       kind: kind !== 'all' ? kind : undefined,
+      category_id: categoryId || undefined,
+      uncategorized: reviewFilter === 'uncategorized' ? true : undefined,
+      needs_review: reviewFilter === 'needs_review' ? true : undefined,
       date_from: dateFrom || undefined,
       date_to: dateTo || undefined,
       search: debouncedSearch || undefined,
       limit: 50,
     }),
-    [accountId, status, kind, dateFrom, dateTo, debouncedSearch],
+    [
+      accountId,
+      status,
+      kind,
+      categoryId,
+      reviewFilter,
+      dateFrom,
+      dateTo,
+      debouncedSearch,
+    ],
   );
 
   const transactionsQuery = useInfiniteQuery({
@@ -371,10 +633,72 @@ export function TransactionsTab() {
     [transactionsQuery.data],
   );
 
+  function handleTransactionUpdated(
+    response: UpdateTransactionResponse,
+    txId: string,
+  ) {
+    if (response.rule_proposal) {
+      setRuleBannerNotice(null);
+      setPendingProposal({
+        proposal: response.rule_proposal,
+        sourceTxId: txId,
+      });
+    }
+  }
+
+  const quickUpdateMutation = useMutation({
+    mutationFn: ({
+      txId,
+      payload,
+    }: {
+      txId: string;
+      payload: UpdateTransactionRequest;
+    }) => api.updateTransaction(txId, payload),
+    onMutate: () => {
+      setInlineError(null);
+    },
+    onSuccess: (response, variables) => {
+      void queryClient.invalidateQueries({ queryKey: ['transactions'] });
+      void queryClient.invalidateQueries({
+        queryKey: ['transaction-detail', variables.txId],
+      });
+      void queryClient.invalidateQueries({ queryKey: ['categorization-rules'] });
+      handleTransactionUpdated(response, variables.txId);
+    },
+    onError: (error) => {
+      setInlineError(getErrorMessage(error));
+    },
+  });
+
+  const createProposalRuleMutation = useMutation({
+    mutationFn: ({ proposal, sourceTxId }: PendingRuleProposal) =>
+      api.createRule({
+        name: proposal.suggested_name,
+        conditions: proposal.conditions,
+        target_category_id: proposal.target_category_id,
+        target_kind: proposal.target_kind,
+        apply_to_existing: true,
+        source_transaction_id: sourceTxId,
+      }),
+    onSuccess: (response) => {
+      const matched = response.backfill?.rule_matched_count ?? 0;
+      setPendingProposal(null);
+      setRuleBannerNotice(
+        `Created rule "${response.rule.name}" and matched ${matched} existing ${
+          matched === 1 ? 'transaction' : 'transactions'
+        }.`,
+      );
+      void queryClient.invalidateQueries({ queryKey: ['transactions'] });
+      void queryClient.invalidateQueries({ queryKey: ['categorization-rules'] });
+    },
+  });
+
   const hasActiveFilters =
     Boolean(accountId) ||
     status !== 'all' ||
     kind !== 'all' ||
+    Boolean(categoryId) ||
+    reviewFilter !== 'all' ||
     Boolean(dateFrom) ||
     Boolean(dateTo) ||
     Boolean(searchInput.trim());
@@ -383,11 +707,132 @@ export function TransactionsTab() {
     setAccountId('');
     setStatus('all');
     setKind('all');
+    setCategoryId('');
+    setReviewFilter('all');
     setDateFrom('');
     setDateTo('');
     setSearchInput('');
     setDebouncedSearch('');
   }
+
+  function renderCategoryCell(tx: TransactionItem) {
+    const isRowUpdating =
+      quickUpdateMutation.isPending &&
+      quickUpdateMutation.variables?.txId === tx.id;
+    const categoryName =
+      tx.category_name ??
+      (tx.category_id ? categoriesById.get(tx.category_id)?.name : null);
+    const categoryColor =
+      tx.category_color ??
+      (tx.category_id ? categoriesById.get(tx.category_id)?.color : null);
+    const suggestedName =
+      tx.suggested_category_name ??
+      (tx.suggested_category_id
+        ? categoriesById.get(tx.suggested_category_id)?.name
+        : null);
+
+    return (
+      <div className="space-y-1.5">
+        {tx.category_id && categoryName ? (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center gap-1.5 rounded-md border border-slate-700/80 bg-slate-950/70 px-2 py-0.5 text-xs font-medium text-slate-200">
+              <span
+                className="h-2 w-2 shrink-0 rounded-full"
+                style={{ backgroundColor: categoryColor || '#64748b' }}
+              />
+              <span className="max-w-32 truncate">{categoryName}</span>
+            </span>
+            {tx.is_category_locked && (
+              <span
+                title="Category locked from auto-rules"
+                className="inline-flex items-center text-amber-300"
+              >
+                <Lock className="h-3 w-3" />
+              </span>
+            )}
+            {tx.categorization_source === 'learned' &&
+              tx.categorization_confidence !== null && (
+                <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+                  {Math.round(tx.categorization_confidence * 100)}%
+                </span>
+              )}
+          </div>
+        ) : tx.suggested_category_id ? (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center gap-1 rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-300">
+              Suggested: {suggestedName ?? 'Category'}
+            </span>
+            <button
+              type="button"
+              disabled={isRowUpdating}
+              onClick={(e) => {
+                e.stopPropagation();
+                quickUpdateMutation.mutate({
+                  txId: tx.id,
+                  payload: { category_id: tx.suggested_category_id },
+                });
+              }}
+              className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300 transition hover:bg-emerald-500/25 disabled:opacity-50"
+            >
+              {isRowUpdating ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <Check className="h-3 w-3" />
+              )}
+              <span>Accept</span>
+            </button>
+          </div>
+        ) : (
+          <span className="text-xs text-slate-500">Uncategorized</span>
+        )}
+
+        <div className="flex items-center gap-1.5">
+          <select
+            aria-label={`Assign category for ${getTransactionTitle(tx)}`}
+            value={tx.category_id ?? ''}
+            disabled={isRowUpdating}
+            onClick={(e) => e.stopPropagation()}
+            onKeyDown={(e) => e.stopPropagation()}
+            onChange={(e) => {
+              const nextCategoryId = e.target.value;
+              quickUpdateMutation.mutate({
+                txId: tx.id,
+                payload: nextCategoryId
+                  ? { category_id: nextCategoryId }
+                  : { clear_category: true, category_id: null },
+              });
+            }}
+            className="w-36 rounded-md border border-slate-700/80 bg-slate-950 px-2 py-0.5 text-[11px] text-slate-300 focus:border-emerald-500 focus:outline-none disabled:opacity-50"
+          >
+            <option value="">Uncategorized</option>
+            {tx.category_id && !categoriesById.has(tx.category_id) && (
+              <option value={tx.category_id}>
+                {tx.category_name ?? 'Archived category'}
+              </option>
+            )}
+            {categories.map((cat) => (
+              <option key={cat.id} value={cat.id}>
+                {cat.name}
+              </option>
+            ))}
+          </select>
+          {isRowUpdating && (
+            <Loader2 className="h-3 w-3 animate-spin text-emerald-400" />
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  const proposalTargetCategory = pendingProposal
+    ? categoriesById.get(pendingProposal.proposal.target_category_id)
+    : undefined;
+  const proposalChips = pendingProposal
+    ? formatRuleConditionChips(
+        pendingProposal.proposal.conditions,
+        accountNamesById,
+      )
+    : [];
 
   return (
     <div className="space-y-6">
@@ -396,13 +841,149 @@ export function TransactionsTab() {
           Transactions
         </h1>
         <p className="mt-1 text-sm text-slate-400">
-          Browse synced pending and booked transactions across your connected
-          accounts.
+          Browse synced pending and booked transactions, review suggestions, and
+          refine categories across your accounts.
         </p>
       </div>
 
+      {/* Dismissible Rule Proposal Banner */}
+      {pendingProposal && (
+        <section className="rounded-xl border border-emerald-500/35 bg-emerald-950/25 p-4">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+            <div className="flex items-start gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-emerald-500/30 bg-emerald-500/15 text-emerald-400">
+                <Sparkles className="h-4 w-4" />
+              </div>
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-sm font-semibold text-slate-100">
+                    Rule Proposal: {pendingProposal.proposal.suggested_name}
+                  </h2>
+                  {proposalTargetCategory && (
+                    <span className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-900 px-2 py-0.5 text-xs font-medium text-slate-200">
+                      <span
+                        className="h-2 w-2 rounded-full"
+                        style={{
+                          backgroundColor:
+                            proposalTargetCategory.color || '#10b981',
+                        }}
+                      />
+                      {proposalTargetCategory.name}
+                    </span>
+                  )}
+                </div>
+
+                {proposalChips.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {proposalChips.map((chip) => (
+                      <span
+                        key={chip}
+                        className="rounded border border-slate-700/80 bg-slate-950/70 px-2 py-0.5 font-mono text-[11px] text-slate-300"
+                      >
+                        {chip}
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {createProposalRuleMutation.isError && (
+                  <p className="text-xs text-rose-300">
+                    {getErrorMessage(createProposalRuleMutation.error)}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                disabled={createProposalRuleMutation.isPending}
+                onClick={() => createProposalRuleMutation.mutate(pendingProposal)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-60"
+              >
+                {createProposalRuleMutation.isPending && (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                )}
+                <span>
+                  Create Rule &amp; Apply to{' '}
+                  {pendingProposal.proposal.matching_unlocked_count} Similar
+                </span>
+              </button>
+              <button
+                type="button"
+                aria-label="Dismiss rule proposal"
+                onClick={() => setPendingProposal(null)}
+                className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {ruleBannerNotice && (
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-200">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+            <span>{ruleBannerNotice}</span>
+          </div>
+          <button
+            type="button"
+            aria-label="Dismiss notification"
+            onClick={() => setRuleBannerNotice(null)}
+            className="rounded p-1 text-emerald-300/80 transition hover:bg-emerald-500/15 hover:text-emerald-100"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {inlineError && (
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-200">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
+            <span>{inlineError}</span>
+          </div>
+          <button
+            type="button"
+            aria-label="Dismiss error"
+            onClick={() => setInlineError(null)}
+            className="rounded p-1 text-rose-300/80 transition hover:bg-rose-500/15 hover:text-rose-100"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Filter Bar */}
       <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-4 sm:p-5">
+        {/* Quick Filter Pills */}
+        <div className="mb-4 flex flex-wrap items-center gap-2">
+          {REVIEW_PILLS.map((pill) => {
+            const active = reviewFilter === pill.value;
+            return (
+              <button
+                key={pill.value}
+                type="button"
+                onClick={() => {
+                  setReviewFilter(pill.value);
+                  if (pill.value === 'uncategorized') {
+                    setCategoryId('');
+                  }
+                }}
+                className={`rounded-full border px-3 py-1 text-xs font-medium transition ${
+                  active
+                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                    : 'border-slate-700/80 bg-slate-950/70 text-slate-400 hover:border-slate-600 hover:text-slate-200'
+                }`}
+              >
+                {pill.label}
+              </button>
+            );
+          })}
+        </div>
+
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
           <div className="lg:col-span-2">
             <label
@@ -441,6 +1022,34 @@ export function TransactionsTab() {
               {(accountsQuery.data ?? []).map((acct) => (
                 <option key={acct.id} value={acct.id}>
                   {acct.display_name || acct.name} ({acct.currency})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label
+              htmlFor="tx-category"
+              className="mb-1 block text-xs font-medium text-slate-400"
+            >
+              Category
+            </label>
+            <select
+              id="tx-category"
+              value={categoryId}
+              onChange={(e) => {
+                const nextId = e.target.value;
+                setCategoryId(nextId);
+                if (nextId && reviewFilter === 'uncategorized') {
+                  setReviewFilter('all');
+                }
+              }}
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
+            >
+              <option value="">All categories</option>
+              {categories.map((cat) => (
+                <option key={cat.id} value={cat.id}>
+                  {cat.name}
                 </option>
               ))}
             </select>
@@ -487,14 +1096,16 @@ export function TransactionsTab() {
               ))}
             </select>
           </div>
+        </div>
 
-          <div className="grid grid-cols-2 gap-2 sm:col-span-2 lg:col-span-1 lg:grid-cols-1">
-            <div>
+        <div className="mt-3 flex flex-wrap items-end justify-between gap-3">
+          <div className="flex flex-wrap items-end gap-3">
+            <div className="w-40">
               <label
                 htmlFor="tx-date-from"
                 className="mb-1 block text-xs font-medium text-slate-400"
               >
-                From
+                Date From
               </label>
               <input
                 id="tx-date-from"
@@ -504,24 +1115,22 @@ export function TransactionsTab() {
                 className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
               />
             </div>
-          </div>
-        </div>
 
-        <div className="mt-3 flex flex-wrap items-end justify-between gap-3">
-          <div className="w-full sm:w-44">
-            <label
-              htmlFor="tx-date-to"
-              className="mb-1 block text-xs font-medium text-slate-400"
-            >
-              Date To
-            </label>
-            <input
-              id="tx-date-to"
-              type="date"
-              value={dateTo}
-              onChange={(e) => setDateTo(e.target.value)}
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
-            />
+            <div className="w-40">
+              <label
+                htmlFor="tx-date-to"
+                className="mb-1 block text-xs font-medium text-slate-400"
+              >
+                Date To
+              </label>
+              <input
+                id="tx-date-to"
+                type="date"
+                value={dateTo}
+                onChange={(e) => setDateTo(e.target.value)}
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
+              />
+            </div>
           </div>
 
           <div className="flex items-center gap-3 text-xs text-slate-400">
@@ -583,6 +1192,7 @@ export function TransactionsTab() {
                   <tr className="border-b border-slate-800 bg-slate-950/60 text-xs font-medium uppercase tracking-wider text-slate-400">
                     <th className="px-4 py-3">Date</th>
                     <th className="px-4 py-3">Merchant / Description</th>
+                    <th className="px-4 py-3">Category</th>
                     <th className="px-4 py-3">Account</th>
                     <th className="px-4 py-3">Status</th>
                     <th className="px-4 py-3 text-right">Amount</th>
@@ -605,7 +1215,7 @@ export function TransactionsTab() {
                         <td className="whitespace-nowrap px-4 py-3 font-mono text-xs text-slate-300">
                           {formatDate(tx.booking_date)}
                         </td>
-                        <td className="max-w-xs px-4 py-3 lg:max-w-md">
+                        <td className="max-w-xs px-4 py-3 lg:max-w-sm">
                           <div className="truncate font-medium text-slate-100">
                             {getTransactionTitle(tx)}
                           </div>
@@ -614,6 +1224,9 @@ export function TransactionsTab() {
                               {subtitle}
                             </div>
                           )}
+                        </td>
+                        <td className="px-4 py-3 align-top">
+                          {renderCategoryCell(tx)}
                         </td>
                         <td className="whitespace-nowrap px-4 py-3 text-xs text-slate-300">
                           {tx.account_name}
@@ -662,15 +1275,40 @@ export function TransactionsTab() {
                   tx.original_amount_minor !== null &&
                   tx.original_currency !== null &&
                   tx.original_currency !== tx.currency;
+                const isRowUpdating =
+                  quickUpdateMutation.isPending &&
+                  quickUpdateMutation.variables?.txId === tx.id;
+                const categoryName =
+                  tx.category_name ??
+                  (tx.category_id
+                    ? categoriesById.get(tx.category_id)?.name
+                    : null);
+                const categoryColor =
+                  tx.category_color ??
+                  (tx.category_id
+                    ? categoriesById.get(tx.category_id)?.color
+                    : null);
+                const suggestedName =
+                  tx.suggested_category_name ??
+                  (tx.suggested_category_id
+                    ? categoriesById.get(tx.suggested_category_id)?.name
+                    : null);
 
                 return (
-                  <button
+                  <div
                     key={tx.id}
-                    type="button"
+                    role="button"
+                    tabIndex={0}
                     onClick={() => setSelectedTxId(tx.id)}
-                    className="flex w-full items-start justify-between gap-3 px-4 py-3.5 text-left transition hover:bg-slate-800/40"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setSelectedTxId(tx.id);
+                      }
+                    }}
+                    className="flex w-full cursor-pointer items-start justify-between gap-3 px-4 py-3.5 text-left transition hover:bg-slate-800/40 focus:bg-slate-800/40 focus:outline-none"
                   >
-                    <div className="min-w-0 space-y-1">
+                    <div className="min-w-0 space-y-1.5">
                       <div className="truncate text-sm font-medium text-slate-100">
                         {getTransactionTitle(tx)}
                       </div>
@@ -679,6 +1317,60 @@ export function TransactionsTab() {
                           {subtitle}
                         </div>
                       )}
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {tx.category_id && categoryName ? (
+                          <span className="inline-flex items-center gap-1.5 rounded-md border border-slate-700/80 bg-slate-950/70 px-2 py-0.5 text-[11px] font-medium text-slate-200">
+                            <span
+                              className="h-2 w-2 rounded-full"
+                              style={{
+                                backgroundColor: categoryColor || '#64748b',
+                              }}
+                            />
+                            <span>{categoryName}</span>
+                            {tx.is_category_locked && (
+                              <Lock className="h-2.5 w-2.5 text-amber-300" />
+                            )}
+                            {tx.categorization_source === 'learned' &&
+                              tx.categorization_confidence !== null && (
+                                <span className="font-mono text-[10px] text-slate-400">
+                                  {Math.round(
+                                    tx.categorization_confidence * 100,
+                                  )}
+                                  %
+                                </span>
+                              )}
+                          </span>
+                        ) : tx.suggested_category_id ? (
+                          <>
+                            <span className="inline-flex items-center rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-300">
+                              Suggested: {suggestedName ?? 'Category'}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={isRowUpdating}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                quickUpdateMutation.mutate({
+                                  txId: tx.id,
+                                  payload: {
+                                    category_id: tx.suggested_category_id,
+                                  },
+                                });
+                              }}
+                              className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300 transition hover:bg-emerald-500/25 disabled:opacity-50"
+                            >
+                              {isRowUpdating ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (
+                                <Check className="h-3 w-3" />
+                              )}
+                              <span>Accept</span>
+                            </button>
+                          </>
+                        ) : null}
+                      </div>
+
                       <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
                         <span className="font-mono">
                           {formatDate(tx.booking_date)}
@@ -715,7 +1407,7 @@ export function TransactionsTab() {
                         </div>
                       )}
                     </div>
-                  </button>
+                  </div>
                 );
               })}
             </div>
@@ -747,7 +1439,9 @@ export function TransactionsTab() {
       {selectedTxId && (
         <TransactionDetailModal
           transactionId={selectedTxId}
+          categories={categories}
           onClose={() => setSelectedTxId(null)}
+          onUpdated={handleTransactionUpdated}
         />
       )}
     </div>

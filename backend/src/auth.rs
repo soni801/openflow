@@ -62,6 +62,26 @@ impl AuthContext {
         }
     }
 
+    pub fn require_any_scope(&self, scopes: &[&str]) -> Result<(), AppError> {
+        if self.actor_type == ActorType::User
+            || scopes.iter().any(|req| self.scopes.iter().any(|s| s == req))
+        {
+            Ok(())
+        } else {
+            Err(AppError::Forbidden(format!(
+                "Token requires one of scopes: {}.",
+                scopes.join(", ")
+            )))
+        }
+    }
+
+    pub fn audit_actor(&self) -> (&'static str, Uuid) {
+        match self.actor_type {
+            ActorType::User => ("user", self.user_id),
+            ActorType::ApiToken => ("api_token", self.token_id.unwrap_or(self.user_id)),
+        }
+    }
+
     pub fn require_session(&self) -> Result<(), AppError> {
         if self.actor_type == ActorType::User {
             Ok(())

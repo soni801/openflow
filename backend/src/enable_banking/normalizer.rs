@@ -310,16 +310,7 @@ fn extract_original_currency(
 }
 
 pub fn baseline_normalize_merchant(raw: &str) -> Option<String> {
-    let collapsed: String = raw
-        .to_ascii_lowercase()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    if collapsed.is_empty() {
-        None
-    } else {
-        Some(collapsed)
-    }
+    crate::services::categorization::normalize_merchant(raw)
 }
 
 pub fn normalize_transactions(
@@ -522,6 +513,7 @@ mod tests {
         assert_eq!(txs[0].status, "booked");
         assert_eq!(txs[0].kind, "expense");
         assert_eq!(txs[0].entry_reference.as_deref(), Some("REF-DEBIT-1"));
+        assert_eq!(txs[0].merchant_normalized.as_deref(), Some("rema 1000"));
 
         assert_eq!(txs[1].amount_minor, -125000);
         assert_eq!(txs[1].mcc.as_deref(), Some("4511"));
@@ -530,6 +522,10 @@ mod tests {
         assert_eq!(
             txs[2].merchant_raw.as_deref(),
             Some("VIPPS *Kaffebrenneriet")
+        );
+        assert_eq!(
+            txs[2].merchant_normalized.as_deref(),
+            Some("kaffebrenneriet")
         );
 
         assert_eq!(txs[3].amount_minor, -11840);
