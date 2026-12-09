@@ -88,6 +88,11 @@ async fn run_scheduler_tick(state: &AppState) {
     let _ = sqlx::query("DELETE FROM bank_auth_states WHERE expires_at <= now()")
         .execute(&state.db)
         .await;
+    let _ = sqlx::query(
+        "DELETE FROM email_action_tokens WHERE expires_at <= now() OR used_at < now() - interval '7 days'",
+    )
+    .execute(&state.db)
+    .await;
 
     if state.enable_banking.is_none() {
         return;

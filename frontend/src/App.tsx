@@ -1,11 +1,46 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Loader2, Wallet } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import { AuthView } from './components/AuthView';
 import { DashboardShell } from './components/DashboardShell';
 import { ApiError, type AuthUserResponse, api } from './lib/api';
+import { getErrorMessage } from './lib/format';
+
+interface InitialEmailTokens {
+  verifyToken: string | null;
+  resetToken: string | null;
+}
+
+function readInitialEmailTokens(): InitialEmailTokens {
+  if (typeof window === 'undefined') {
+    return { verifyToken: null, resetToken: null };
+  }
+  const params = new URLSearchParams(window.location.search);
+  const verifyToken = params.get('verify_email');
+  const resetToken = params.get('reset_password');
+  if (verifyToken !== null || resetToken !== null) {
+    window.history.replaceState({}, '', window.location.pathname);
+  }
+  return {
+    verifyToken: verifyToken?.trim() || null,
+    resetToken: resetToken?.trim() || null,
+  };
+}
 
 export function App() {
   const queryClient = useQueryClient();
+  const [initialTokens] = useState<InitialEmailTokens>(readInitialEmailTokens);
+  const [verifyToken, setVerifyToken] = useState<string | null>(
+    initialTokens.verifyToken,
+  );
+  const [resetToken, setResetToken] = useState<string | null>(
+    initialTokens.resetToken,
+  );
+  const [emailNotice, setEmailNotice] = useState<{
+    variant: 'success' | 'error';
+    message: string;
+  } | null>(null);
+  const verifiedTokenRef = useRef<string | null>(null);
 
   const meQuery = useQuery({
     queryKey: ['auth', 'me'],
@@ -23,8 +58,42 @@ export function App() {
     staleTime: 60_000,
   });
 
-  function handleAuthenticated(user: AuthUserResponse) {
-    queryClient.setQueryData(['auth', 'me'], user);
+  const user = meQuery.data;
+
+  useEffect(() => {
+    if (!user || !verifyToken) return;
+    if (verifiedTokenRef.current === verifyToken) return;
+    verifiedTokenRef.current = verifyToken;
+
+    let cancelled = false;
+    void api
+      .verifyEmail({ token: verifyToken })
+      .then((res) => {
+        if (cancelled) return;
+        setEmailNotice({
+          variant: 'success',
+          message: `Email address ${res.email} has been verified.`,
+        });
+        setVerifyToken(null);
+        void queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
+        void queryClient.invalidateQueries({ queryKey: ['security', 'status'] });
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        setEmailNotice({
+          variant: 'error',
+          message: getErrorMessage(error),
+        });
+        setVerifyToken(null);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [user, verifyToken, queryClient]);
+
+  function handleAuthenticated(authenticatedUser: AuthUserResponse) {
+    queryClient.setQueryData(['auth', 'me'], authenticatedUser);
   }
 
   function handleSignedOut() {
@@ -46,12 +115,37 @@ export function App() {
     );
   }
 
-  const user = meQuery.data;
-  if (!user) {
-    return <AuthView onAuthenticated={handleAuthenticated} />;
+  if (resetToken) {
+    return (
+      <AuthView
+        initialResetToken={resetToken}
+        onResetComplete={() => {
+          setResetToken(null);
+          queryClient.setQueryData(['auth', 'me'], null);
+        }}
+        onAuthenticated={handleAuthenticated}
+      />
+    );
   }
 
-  return <DashboardShell user={user} onSignedOut={handleSignedOut} />;
+  if (!user) {
+    return (
+      <AuthView
+        initialVerifyToken={verifyToken}
+        onVerifyHandled={() => setVerifyToken(null)}
+        onAuthenticated={handleAuthenticated}
+      />
+    );
+  }
+
+  return (
+    <DashboardShell
+      user={user}
+      emailNotice={emailNotice}
+      onDismissEmailNotice={() => setEmailNotice(null)}
+      onSignedOut={handleSignedOut}
+    />
+  );
 }
 
 export default App;

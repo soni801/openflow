@@ -20,6 +20,8 @@ const DEFAULT_WINDOW_SECS: u64 = 15 * 60;
 const DEFAULT_MAX_LOGIN_PER_EMAIL: usize = 10;
 const DEFAULT_MAX_LOGIN_PER_IP: usize = 20;
 const DEFAULT_MAX_REGISTER_PER_IP: usize = 5;
+const DEFAULT_MAX_EMAIL_ACTION_PER_EMAIL: usize = 3;
+const DEFAULT_MAX_EMAIL_ACTION_PER_IP: usize = 5;
 const MAX_TRACKED_BUCKETS: usize = 1024;
 
 /// Extracts the remote client IP, optionally honoring proxy headers when `TRUST_PROXY=true`.
@@ -74,6 +76,8 @@ pub struct AuthRateLimiter {
     max_login_per_email: usize,
     max_login_per_ip: usize,
     max_register_per_ip: usize,
+    max_email_action_per_email: usize,
+    max_email_action_per_ip: usize,
     buckets: Mutex<HashMap<String, VecDeque<Instant>>>,
 }
 
@@ -100,6 +104,8 @@ impl AuthRateLimiter {
             max_login_per_email,
             max_login_per_ip,
             max_register_per_ip,
+            max_email_action_per_email: DEFAULT_MAX_EMAIL_ACTION_PER_EMAIL,
+            max_email_action_per_ip: DEFAULT_MAX_EMAIL_ACTION_PER_IP,
             buckets: Mutex::new(HashMap::new()),
         }
     }
@@ -182,6 +188,40 @@ impl AuthRateLimiter {
             ));
         }
         queue.push_back(now);
+        Ok(())
+    }
+
+    pub fn check_email_action(&self, client_ip: &str, normalized_email: &str) -> Result<(), AppError> {
+        let now = Instant::now();
+        let cutoff = now.checked_sub(self.window).unwrap_or(now);
+        let ip_key = format!("email_action:ip:{client_ip}");
+        let email_key = format!("email_action:email:{normalized_email}");
+
+        let mut buckets = self
+            .buckets
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        Self::prune_if_oversized(&mut buckets, cutoff);
+
+        let ip_count = {
+            let queue = buckets.entry(ip_key.clone()).or_default();
+            Self::prune_queue(queue, cutoff);
+            queue.len()
+        };
+        let email_count = {
+            let queue = buckets.entry(email_key.clone()).or_default();
+            Self::prune_queue(queue, cutoff);
+            queue.len()
+        };
+
+        if ip_count >= self.max_email_action_per_ip || email_count >= self.max_email_action_per_email {
+            return Err(AppError::TooManyRequests(
+                "Too many email requests. Please try again later.".to_string(),
+            ));
+        }
+
+        buckets.entry(ip_key).or_default().push_back(now);
+        buckets.entry(email_key).or_default().push_back(now);
         Ok(())
     }
 }
@@ -366,6 +406,21 @@ mod tests {
         assert!(limiter.check_register("10.0.0.2").is_ok());
         assert!(matches!(
             limiter.check_register("10.0.0.2"),
+            Err(AppError::TooManyRequests(_))
+        ));
+
+        // Email action limits (3 per email, 5 per IP)
+        for _ in 0..3 {
+            assert!(limiter.check_email_action("10.0.0.3", "alice@example.com").is_ok());
+        }
+        assert!(matches!(
+            limiter.check_email_action("10.0.0.3", "alice@example.com"),
+            Err(AppError::TooManyRequests(_))
+        ));
+        assert!(limiter.check_email_action("10.0.0.3", "bob@example.com").is_ok());
+        assert!(limiter.check_email_action("10.0.0.3", "carol@example.com").is_ok());
+        assert!(matches!(
+            limiter.check_email_action("10.0.0.3", "dave@example.com"),
             Err(AppError::TooManyRequests(_))
         ));
     }

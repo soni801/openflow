@@ -1,17 +1,21 @@
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import {
+  AlertCircle,
   ArrowLeftRight,
+  CheckCircle2,
   ExternalLink,
   KeyRound,
   Landmark,
   LayoutDashboard,
   Loader2,
   LogOut,
+  Mail,
   PieChart,
   ShieldCheck,
   Tags,
   Wallet,
   WifiOff,
+  X,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { type AuthUserResponse, api } from '../lib/api';
@@ -79,18 +83,39 @@ function parseInitialBankingRoute(): {
 
 interface DashboardShellProps {
   user: AuthUserResponse;
+  emailNotice?: { variant: 'success' | 'error'; message: string } | null;
+  onDismissEmailNotice?: () => void;
   onSignedOut: () => void;
 }
 
-export function DashboardShell({ user, onSignedOut }: DashboardShellProps) {
+export function DashboardShell({
+  user,
+  emailNotice,
+  onDismissEmailNotice,
+  onSignedOut,
+}: DashboardShellProps) {
   const [initialRoute] = useState(parseInitialBankingRoute);
   const [activeTab, setActiveTab] = useState<NavTab>(initialRoute.tab);
   const [bankingBanner, setBankingBanner] = useState<BankingBanner | null>(
     initialRoute.banner,
   );
+  const [resendMessage, setResendMessage] = useState<string | null>(null);
   const [isOnline, setIsOnline] = useState(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true,
   );
+
+  const authConfigQuery = useQuery({
+    queryKey: ['auth', 'config'],
+    queryFn: api.getAuthConfig,
+    staleTime: 300_000,
+  });
+
+  const resendMutation = useMutation({
+    mutationFn: () => api.resendVerification({ email: user.email }),
+    onSuccess: (res) => {
+      setResendMessage(res.message);
+    },
+  });
 
   useEffect(() => {
     if (initialRoute.shouldCleanUrl) {
@@ -238,6 +263,70 @@ export function DashboardShell({ user, onSignedOut }: DashboardShellProps) {
         </div>
       )}
 
+      {emailNotice && (
+        <div
+          role={emailNotice.variant === 'error' ? 'alert' : 'status'}
+          className={`border-b px-4 py-2.5 text-xs sm:px-6 ${
+            emailNotice.variant === 'error'
+              ? 'border-rose-500/30 bg-rose-500/10 text-rose-200'
+              : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
+          }`}
+        >
+          <div className="mx-auto flex max-w-6xl items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              {emailNotice.variant === 'error' ? (
+                <AlertCircle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+              ) : (
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+              )}
+              <span>{emailNotice.message}</span>
+            </div>
+            {onDismissEmailNotice && (
+              <button
+                type="button"
+                onClick={onDismissEmailNotice}
+                aria-label="Dismiss notice"
+                className="rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {!user.email_verified && authConfigQuery.data?.email_enabled && (
+        <div
+          role="status"
+          className="border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-amber-200 sm:px-6"
+        >
+          <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Mail className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+              <span>
+                {resendMessage ??
+                  `Your email (${user.email}) is not verified yet.`}
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={resendMutation.isPending}
+              onClick={() => resendMutation.mutate()}
+              className="inline-flex items-center gap-1.5 rounded border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold text-amber-100 transition hover:bg-amber-500/25 disabled:opacity-60"
+            >
+              {resendMutation.isPending ? (
+                <>
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                  <span>Sending…</span>
+                </>
+              ) : (
+                <span>Resend verification email</span>
+              )}
+            </button>
+          </div>
+        </div>
+      )}
+
       <main className="mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-8">
         {activeTab === 'overview' && (
           <OverviewTab
@@ -258,6 +347,7 @@ export function DashboardShell({ user, onSignedOut }: DashboardShellProps) {
         {activeTab === 'tokens' && <TokensTab />}
         {activeTab === 'security' && (
           <SecurityTab
+            userEmail={user.email}
             onSignedOut={() => {
               if (typeof window !== 'undefined' && 'caches' in window) {
                 void window.caches.delete('openflow-api-read-v1');

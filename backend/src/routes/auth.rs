@@ -57,7 +57,44 @@ pub struct AuthUserResponse {
     pub base_currency: String,
     pub auth_method: String,
     pub totp_enabled: bool,
+    pub email_verified: bool,
+    #[serde(default)]
+    pub verification_required: bool,
     pub scopes: Vec<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct AuthConfigResponse {
+    pub allow_registration: bool,
+    pub email_enabled: bool,
+    pub require_email_verification: bool,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct VerifyEmailRequest {
+    pub token: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct VerifyEmailResponse {
+    pub email: String,
+    pub verified: bool,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct EmailActionRequest {
+    pub email: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct MessageResponse {
+    pub message: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct ResetPasswordRequest {
+    pub token: String,
+    pub new_password: String,
 }
 
 #[derive(sqlx::FromRow)]
@@ -70,6 +107,7 @@ struct UserRow {
     totp_enabled: bool,
     totp_secret_encrypted: Option<String>,
     totp_last_used_step: Option<i64>,
+    email_verified_at: Option<chrono::DateTime<Utc>>,
 }
 
 pub fn extract_user_agent(headers: &HeaderMap) -> Option<String> {
@@ -110,6 +148,53 @@ fn validate_currency(code: &str) -> Result<String, AppError> {
             "base_currency must be a 3-letter ISO 4217 currency code (e.g. NOK).".to_string(),
         ))
     }
+}
+
+async fn issue_email_action_token(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    user_id: Uuid,
+    purpose: &str,
+    prefix: &str,
+    ttl: Duration,
+) -> Result<String, AppError> {
+    sqlx::query("DELETE FROM email_action_tokens WHERE user_id = $1 AND purpose = $2 AND used_at IS NULL")
+        .bind(user_id)
+        .bind(purpose)
+        .execute(&mut **tx)
+        .await?;
+
+    let (raw_token, _, token_hash) = generate_random_token(prefix);
+    let expires_at = Utc::now() + ttl;
+    sqlx::query(
+        r#"
+        INSERT INTO email_action_tokens (user_id, purpose, token_hash, expires_at)
+        VALUES ($1, $2, $3, $4)
+        "#,
+    )
+    .bind(user_id)
+    .bind(purpose)
+    .bind(&token_hash)
+    .bind(expires_at)
+    .execute(&mut **tx)
+    .await?;
+
+    Ok(raw_token)
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/auth/config",
+    tag = "Auth",
+    responses(
+        (status = 200, description = "Public auth configuration", body = AuthConfigResponse)
+    )
+)]
+pub async fn auth_config(State(state): State<AppState>) -> Json<AuthConfigResponse> {
+    Json(AuthConfigResponse {
+        allow_registration: state.config.allow_registration,
+        email_enabled: state.mailer.is_some(),
+        require_email_verification: state.config.require_email_verification,
+    })
 }
 
 #[utoipa::path(
@@ -261,6 +346,40 @@ pub async fn register(
     .execute(&mut *tx)
     .await?;
 
+    let verify_token = if state.mailer.is_some() {
+        Some(issue_email_action_token(&mut tx, user_id, "verify_email", "of_ev_", Duration::hours(24)).await?)
+    } else {
+        None
+    };
+
+    if state.config.require_email_verification {
+        tx.commit().await?;
+
+        if let (Some(mailer), Some(raw_token)) = (state.mailer.as_ref(), verify_token.as_deref())
+            && let Err(err) = mailer
+                .send_verification_email(&email, &display_name, raw_token)
+                .await
+        {
+            tracing::error!(error = %err, email = %email, "Failed to send verification email during registration");
+        }
+
+        return Ok((
+            StatusCode::CREATED,
+            jar,
+            Json(AuthUserResponse {
+                id: user_id,
+                email,
+                display_name,
+                base_currency,
+                auth_method: "pending_verification".to_string(),
+                totp_enabled: false,
+                email_verified: false,
+                verification_required: true,
+                scopes: vec![],
+            }),
+        ));
+    }
+
     // Create interactive session
     let (session_token, _, session_hash) = generate_random_token("of_sess_");
     let expires_at = Utc::now() + Duration::days(30);
@@ -281,6 +400,19 @@ pub async fn register(
 
     tx.commit().await?;
 
+    if let (Some(mailer), Some(raw_token)) = (state.mailer.clone(), verify_token) {
+        let email_clone = email.clone();
+        let name_clone = display_name.clone();
+        tokio::spawn(async move {
+            if let Err(err) = mailer
+                .send_verification_email(&email_clone, &name_clone, &raw_token)
+                .await
+            {
+                tracing::error!(error = %err, email = %email_clone, "Failed to send optional verification email");
+            }
+        });
+    }
+
     let jar = jar.add(build_session_cookie(session_token, state.config.cookie_secure));
     Ok((
         StatusCode::CREATED,
@@ -292,6 +424,8 @@ pub async fn register(
             base_currency,
             auth_method: "session".to_string(),
             totp_enabled: false,
+            email_verified: false,
+            verification_required: false,
             scopes: VALID_SCOPES.iter().map(|s| (*s).to_string()).collect(),
         }),
     ))
@@ -332,7 +466,8 @@ pub async fn login(
             TRIM(base_currency) AS base_currency,
             totp_enabled,
             totp_secret_encrypted,
-            totp_last_used_step
+            totp_last_used_step,
+            email_verified_at
         FROM users
         WHERE email = $1
         "#,
@@ -348,6 +483,10 @@ pub async fn login(
 
     if !verify_password(&req.password, &user.password_hash)? {
         return Err(AppError::Unauthorized);
+    }
+
+    if state.config.require_email_verification && user.email_verified_at.is_none() {
+        return Err(AppError::EmailNotVerified);
     }
 
     if user.totp_enabled {
@@ -469,6 +608,8 @@ pub async fn login(
             base_currency: user.base_currency,
             auth_method: "session".to_string(),
             totp_enabled: user.totp_enabled,
+            email_verified: user.email_verified_at.is_some(),
+            verification_required: false,
             scopes: VALID_SCOPES.iter().map(|s| (*s).to_string()).collect(),
         }),
     ))
@@ -522,6 +663,309 @@ pub async fn me(auth: AuthContext) -> Json<AuthUserResponse> {
         base_currency: auth.base_currency,
         auth_method: auth_method.to_string(),
         totp_enabled: auth.totp_enabled,
+        email_verified: auth.email_verified,
+        verification_required: false,
         scopes: auth.scopes,
     })
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/verify-email",
+    tag = "Auth",
+    request_body = VerifyEmailRequest,
+    responses(
+        (status = 200, description = "Email verified", body = VerifyEmailResponse),
+        (status = 400, description = "Invalid or expired verification token", body = crate::error::ProblemDetails)
+    )
+)]
+pub async fn verify_email(
+    State(state): State<AppState>,
+    Json(req): Json<VerifyEmailRequest>,
+) -> Result<Json<VerifyEmailResponse>, AppError> {
+    let trimmed = req.token.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::BadRequest(
+            "Verification link is invalid or has expired.".to_string(),
+        ));
+    }
+
+    let token_hash = sha256_hex(trimmed);
+    let mut tx = state.db.begin().await?;
+
+    let consumed: Option<(Uuid, Uuid)> = sqlx::query_as(
+        r#"
+        UPDATE email_action_tokens
+        SET used_at = now()
+        WHERE token_hash = $1
+          AND purpose = 'verify_email'
+          AND used_at IS NULL
+          AND expires_at > now()
+        RETURNING id, user_id
+        "#,
+    )
+    .bind(&token_hash)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let Some((_, user_id)) = consumed else {
+        return Err(AppError::BadRequest(
+            "Verification link is invalid or has expired.".to_string(),
+        ));
+    };
+
+    let (email,): (String,) = sqlx::query_as(
+        r#"
+        UPDATE users
+        SET email_verified_at = COALESCE(email_verified_at, now())
+        WHERE id = $1
+        RETURNING email
+        "#,
+    )
+    .bind(user_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO audit_logs (user_id, actor_type, actor_id, action, entity_type, entity_id, diff)
+        VALUES ($1, 'user', $1, 'auth.email_verified', 'user', $1, '{}'::jsonb)
+        "#,
+    )
+    .bind(user_id)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(Json(VerifyEmailResponse {
+        email,
+        verified: true,
+    }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/resend-verification",
+    tag = "Auth",
+    request_body = EmailActionRequest,
+    responses(
+        (status = 200, description = "Verification email queued if account exists and is unverified", body = MessageResponse),
+        (status = 429, description = "Too many requests", body = crate::error::ProblemDetails),
+        (status = 503, description = "Email delivery not configured", body = crate::error::ProblemDetails)
+    )
+)]
+pub async fn resend_verification(
+    State(state): State<AppState>,
+    client_ip: ClientIp,
+    Json(req): Json<EmailActionRequest>,
+) -> Result<Json<MessageResponse>, AppError> {
+    let Some(mailer) = state.mailer.clone() else {
+        return Err(AppError::ServiceUnavailable(
+            "Email delivery is not configured on this server.".to_string(),
+        ));
+    };
+
+    let email = req.email.trim().to_lowercase();
+    state.auth_rate_limiter.check_email_action(&client_ip.0, &email)?;
+
+    if !email.is_empty() {
+        let user: Option<(Uuid, String, Option<chrono::DateTime<Utc>>)> = sqlx::query_as(
+            "SELECT id, display_name, email_verified_at FROM users WHERE email = $1",
+        )
+        .bind(&email)
+        .fetch_optional(&state.db)
+        .await?;
+
+        if let Some((user_id, display_name, None)) = user {
+            let mut tx = state.db.begin().await?;
+            let raw_token = issue_email_action_token(
+                &mut tx,
+                user_id,
+                "verify_email",
+                "of_ev_",
+                Duration::hours(24),
+            )
+            .await?;
+            tx.commit().await?;
+
+            let email_clone = email.clone();
+            tokio::spawn(async move {
+                if let Err(err) = mailer
+                    .send_verification_email(&email_clone, &display_name, &raw_token)
+                    .await
+                {
+                    tracing::error!(error = %err, email = %email_clone, "Failed to resend verification email");
+                }
+            });
+        }
+    }
+
+    Ok(Json(MessageResponse {
+        message: "If an unverified account with that email exists, a verification link has been sent."
+            .to_string(),
+    }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/forgot-password",
+    tag = "Auth",
+    request_body = EmailActionRequest,
+    responses(
+        (status = 200, description = "Password reset email queued if account exists", body = MessageResponse),
+        (status = 429, description = "Too many requests", body = crate::error::ProblemDetails),
+        (status = 503, description = "Email delivery not configured", body = crate::error::ProblemDetails)
+    )
+)]
+pub async fn forgot_password(
+    State(state): State<AppState>,
+    client_ip: ClientIp,
+    Json(req): Json<EmailActionRequest>,
+) -> Result<Json<MessageResponse>, AppError> {
+    let Some(mailer) = state.mailer.clone() else {
+        return Err(AppError::ServiceUnavailable(
+            "Email delivery is not configured on this server.".to_string(),
+        ));
+    };
+
+    let email = req.email.trim().to_lowercase();
+    state.auth_rate_limiter.check_email_action(&client_ip.0, &email)?;
+
+    if !email.is_empty() {
+        let user: Option<(Uuid, String)> =
+            sqlx::query_as("SELECT id, display_name FROM users WHERE email = $1")
+                .bind(&email)
+                .fetch_optional(&state.db)
+                .await?;
+
+        if let Some((user_id, display_name)) = user {
+            let mut tx = state.db.begin().await?;
+            let raw_token = issue_email_action_token(
+                &mut tx,
+                user_id,
+                "reset_password",
+                "of_pr_",
+                Duration::minutes(30),
+            )
+            .await?;
+            tx.commit().await?;
+
+            let email_clone = email.clone();
+            tokio::spawn(async move {
+                if let Err(err) = mailer
+                    .send_password_reset_email(&email_clone, &display_name, &raw_token)
+                    .await
+                {
+                    tracing::error!(error = %err, email = %email_clone, "Failed to send password reset email");
+                }
+            });
+        }
+    }
+
+    Ok(Json(MessageResponse {
+        message: "If an account with that email exists, a password reset link has been sent."
+            .to_string(),
+    }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/reset-password",
+    tag = "Auth",
+    request_body = ResetPasswordRequest,
+    responses(
+        (status = 200, description = "Password reset and active sessions revoked", body = MessageResponse),
+        (status = 400, description = "Invalid password or expired reset token", body = crate::error::ProblemDetails)
+    )
+)]
+pub async fn reset_password(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    Json(req): Json<ResetPasswordRequest>,
+) -> Result<(CookieJar, Json<MessageResponse>), AppError> {
+    let trimmed_token = req.token.trim();
+    if trimmed_token.is_empty() {
+        return Err(AppError::BadRequest(
+            "Password reset link is invalid or has expired.".to_string(),
+        ));
+    }
+
+    if req.new_password.len() < MIN_PASSWORD_LEN {
+        return Err(AppError::BadRequest(format!(
+            "Password must be at least {MIN_PASSWORD_LEN} characters long."
+        )));
+    }
+    if req.new_password.len() > MAX_PASSWORD_LEN {
+        return Err(AppError::BadRequest(format!(
+            "Password cannot exceed {MAX_PASSWORD_LEN} characters."
+        )));
+    }
+
+    let new_hash = hash_password(&req.new_password)?;
+    let token_hash = sha256_hex(trimmed_token);
+    let mut tx = state.db.begin().await?;
+
+    let consumed: Option<(Uuid, Uuid)> = sqlx::query_as(
+        r#"
+        UPDATE email_action_tokens
+        SET used_at = now()
+        WHERE token_hash = $1
+          AND purpose = 'reset_password'
+          AND used_at IS NULL
+          AND expires_at > now()
+        RETURNING id, user_id
+        "#,
+    )
+    .bind(&token_hash)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let Some((_, user_id)) = consumed else {
+        return Err(AppError::BadRequest(
+            "Password reset link is invalid or has expired.".to_string(),
+        ));
+    };
+
+    let (email,): (String,) = sqlx::query_as(
+        r#"
+        UPDATE users
+        SET password_hash = $2,
+            email_verified_at = COALESCE(email_verified_at, now())
+        WHERE id = $1
+        RETURNING email
+        "#,
+    )
+    .bind(user_id)
+    .bind(&new_hash)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let revoked = sqlx::query("DELETE FROM sessions WHERE user_id = $1")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+
+    sqlx::query(
+        r#"
+        INSERT INTO audit_logs (user_id, actor_type, actor_id, action, entity_type, entity_id, diff)
+        VALUES ($1, 'user', $1, 'auth.password_reset', 'user', $1, $2)
+        "#,
+    )
+    .bind(user_id)
+    .bind(serde_json::json!({ "revoked_sessions": revoked }))
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    state.auth_rate_limiter.clear_login_email(&email);
+
+    let jar = jar.add(build_clear_cookie(state.config.cookie_secure));
+    Ok((
+        jar,
+        Json(MessageResponse {
+            message: "Password has been reset. You can now sign in with your new password."
+                .to_string(),
+        }),
+    ))
 }

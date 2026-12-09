@@ -67,6 +67,15 @@ COOKIE_SECURE=true
 TRUST_PROXY=true
 ENABLE_API_DOCS=false
 ALLOW_REGISTRATION=true
+
+# Optional SMTP for email verification & password reset recovery
+SMTP_HOST=smtp.example.com
+SMTP_PORT=587
+SMTP_USERNAME=openflow@example.com
+SMTP_PASSWORD=YOUR_SMTP_PASSWORD
+SMTP_FROM="OpenFlow <openflow@example.com>"
+SMTP_TLS_MODE=starttls
+REQUIRE_EMAIL_VERIFICATION=true
 ```
 
 > [!CAUTION]
@@ -141,6 +150,13 @@ SQLx database migrations in `backend/migrations/` run automatically on container
 | `ENABLE_BANKING_SANDBOX` | `false` | Set `true` when using Enable Banking Sandbox ASPSPs. |
 | `SYNC_INTERVAL_HOURS` | `8` | Background bank sync interval in hours (minimum `1`; `< 6` may exceed PSD2 4x/day limits). |
 | `ENABLE_BANKING_CONSENT_DAYS` | `90` | Bank consent validity window in days (`1`–`180`). |
+| `SMTP_HOST` | *(empty)* | Optional SMTP server hostname to enable verification & password reset emails. |
+| `SMTP_PORT` | `587` (`465` for `tls`) | SMTP server port. |
+| `SMTP_USERNAME` | *(empty)* | Optional SMTP username (must be paired with `SMTP_PASSWORD`). |
+| `SMTP_PASSWORD` | *(empty)* | Optional SMTP password. |
+| `SMTP_FROM` | *(empty)* | Sender address (e.g. `OpenFlow <noreply@example.com>`). Required when `SMTP_HOST` is set. |
+| `SMTP_TLS_MODE` | `starttls` | Transport security mode: `starttls`, `tls`, or `none`. |
+| `REQUIRE_EMAIL_VERIFICATION` | `true` if SMTP set, else `false` | Require users to verify their email address before signing in. |
 
 ---
 
@@ -149,6 +165,7 @@ SQLx database migrations in `backend/migrations/` run automatically on container
 Manage account security in the **Security** tab after signing in:
 
 - **Two-Factor Authentication (TOTP):** Standard RFC 6238 HMAC-SHA1 (6 digits, 30s period) via QR code or manual Base32 secret, with replay protection (`totp_last_used_step`) and **8 single-use recovery codes** (`XXXX-XXXX`).
+- **Email Verification & Password Reset (Optional SMTP):** When `SMTP_HOST` is configured, new registrations receive a 24-hour verification link (`/?verify_email=...`) and users can request a 30-minute password reset link (`/?reset_password=...`) from the Sign In screen. Resetting a password revokes all active sessions while keeping any configured 2FA enabled.
 - **Password Management:** Argon2id password hashing (10–128 characters) with option to sign out all other active sessions on password change.
 - **Active Sessions:** Inspect active browser/device sessions (`User-Agent`, IP address, created/last-seen/expiry timestamps) and revoke individual sessions, all other sessions, or all sessions.
 - **Hardening Built In:** HTTP-only `SameSite=Lax` cookies, CSRF `Origin` / `Sec-Fetch-Site` validation on cookie-authenticated mutations (plus `Origin` DNS-rebinding protection on `/mcp`), sliding-window rate limiting on login and registration, strict CSP/security headers, and `audit_logs` tracking.

@@ -23,6 +23,9 @@ fn default_true() -> bool {
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct SecurityStatusResponse {
+    pub email_verified: bool,
+    pub email_verified_at: Option<DateTime<Utc>>,
+    pub email_enabled: bool,
     pub totp_enabled: bool,
     pub totp_enabled_at: Option<DateTime<Utc>>,
     pub recovery_codes_remaining: i64,
@@ -90,6 +93,7 @@ pub struct TotpRegenerateRequest {
 struct UserSecurityRow {
     email: String,
     password_hash: String,
+    email_verified_at: Option<DateTime<Utc>>,
     totp_enabled: bool,
     totp_enabled_at: Option<DateTime<Utc>>,
     totp_secret_encrypted: Option<String>,
@@ -112,6 +116,7 @@ async fn load_user_security(state: &AppState, user_id: Uuid) -> Result<UserSecur
         SELECT
             email,
             password_hash,
+            email_verified_at,
             totp_enabled,
             totp_enabled_at,
             totp_secret_encrypted,
@@ -195,6 +200,9 @@ pub async fn get_security_status(
     .await?;
 
     Ok(Json(SecurityStatusResponse {
+        email_verified: user.email_verified_at.is_some(),
+        email_verified_at: user.email_verified_at,
+        email_enabled: state.mailer.is_some(),
         totp_enabled: user.totp_enabled,
         totp_enabled_at: user.totp_enabled_at,
         recovery_codes_remaining,

@@ -58,6 +58,28 @@ async fn main() {
         }
     };
 
+    let mailer = match &config.smtp {
+        Some(smtp_cfg) => match services::email::Mailer::from_config(smtp_cfg, &config.public_base_url) {
+            Ok(mailer) => {
+                tracing::info!(
+                    smtp_host = %smtp_cfg.host,
+                    smtp_port = smtp_cfg.port,
+                    require_email_verification = config.require_email_verification,
+                    "SMTP email delivery initialized"
+                );
+                Some(Arc::new(mailer))
+            }
+            Err(err) => {
+                tracing::error!(error = %err, "Failed to initialize SMTP mailer");
+                std::process::exit(1);
+            }
+        },
+        None => {
+            tracing::info!("SMTP email delivery is not configured");
+            None
+        }
+    };
+
     let pool = db::connect_and_migrate(&config.database_url)
         .await
         .unwrap_or_else(|err| {
@@ -76,6 +98,7 @@ async fn main() {
         db: pool,
         config,
         enable_banking,
+        mailer,
         syncing_connections: Arc::new(Mutex::new(HashSet::new())),
         auth_rate_limiter: Arc::new(security::AuthRateLimiter::default()),
     };

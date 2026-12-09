@@ -5,6 +5,36 @@ use url::Url;
 pub const INSECURE_DEV_ENCRYPTION_KEY_HEX: &str =
     "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SmtpTlsMode {
+    StartTls,
+    Tls,
+    None,
+}
+
+#[derive(Clone)]
+pub struct SmtpConfig {
+    pub host: String,
+    pub port: u16,
+    pub username: Option<String>,
+    pub password: Option<String>,
+    pub from: String,
+    pub tls_mode: SmtpTlsMode,
+}
+
+impl fmt::Debug for SmtpConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SmtpConfig")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("username", &self.username)
+            .field("password", &self.password.as_ref().map(|_| "[REDACTED]"))
+            .field("from", &self.from)
+            .field("tls_mode", &self.tls_mode)
+            .finish()
+    }
+}
+
 #[derive(Clone)]
 pub struct Config {
     pub host: String,
@@ -24,6 +54,8 @@ pub struct Config {
     pub cors_allowed_origins: Vec<String>,
     pub enable_api_docs: bool,
     pub trust_proxy: bool,
+    pub smtp: Option<SmtpConfig>,
+    pub require_email_verification: bool,
 }
 
 fn optional_non_empty_env(name: &str) -> Option<String> {
@@ -118,6 +150,53 @@ impl Config {
             .map(|v| v.eq_ignore_ascii_case("true") || v == "1")
             .unwrap_or(false);
 
+        let smtp = if let Some(smtp_host) = optional_non_empty_env("SMTP_HOST") {
+            let from = optional_non_empty_env("SMTP_FROM")
+                .ok_or_else(|| "SMTP_FROM environment variable is required when SMTP_HOST is set".to_string())?;
+            let tls_mode = match optional_non_empty_env("SMTP_TLS_MODE")
+                .unwrap_or_else(|| "starttls".to_string())
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "starttls" => SmtpTlsMode::StartTls,
+                "tls" | "smtps" => SmtpTlsMode::Tls,
+                "none" | "plain" => SmtpTlsMode::None,
+                other => {
+                    return Err(format!(
+                        "Invalid SMTP_TLS_MODE '{other}': expected starttls, tls, or none"
+                    ));
+                }
+            };
+            let default_port = match tls_mode {
+                SmtpTlsMode::Tls => 465,
+                SmtpTlsMode::StartTls | SmtpTlsMode::None => 587,
+            };
+            let port = match optional_non_empty_env("SMTP_PORT") {
+                Some(raw) => raw
+                    .parse::<u16>()
+                    .map_err(|e| format!("Invalid SMTP_PORT: {e}"))?,
+                None => default_port,
+            };
+            let username = optional_non_empty_env("SMTP_USERNAME");
+            let password = optional_non_empty_env("SMTP_PASSWORD");
+
+            Some(SmtpConfig {
+                host: smtp_host,
+                port,
+                username,
+                password,
+                from,
+                tls_mode,
+            })
+        } else {
+            None
+        };
+
+        let require_email_verification = match optional_non_empty_env("REQUIRE_EMAIL_VERIFICATION") {
+            Some(v) => v.eq_ignore_ascii_case("true") || v == "1",
+            None => smtp.is_some(),
+        };
+
         let config = Self {
             host,
             port,
@@ -136,6 +215,8 @@ impl Config {
             cors_allowed_origins,
             enable_api_docs,
             trust_proxy,
+            smtp,
+            require_email_verification,
         };
         config.validate_security()?;
         Ok(config)
@@ -182,6 +263,22 @@ impl Config {
         if is_https_mode && self.allow_registration {
             tracing::warn!(
                 "ALLOW_REGISTRATION is enabled in HTTPS/production mode. Set ALLOW_REGISTRATION=false once your user account(s) are created."
+            );
+        }
+
+        if self.require_email_verification && self.smtp.is_none() {
+            return Err(
+                "REQUIRE_EMAIL_VERIFICATION=true requires SMTP_HOST and SMTP_FROM to be configured."
+                    .to_string(),
+            );
+        }
+
+        if let Some(smtp) = &self.smtp
+            && smtp.username.is_some() != smtp.password.is_some()
+        {
+            return Err(
+                "SMTP_USERNAME and SMTP_PASSWORD must either both be set or both be omitted."
+                    .to_string(),
             );
         }
 
@@ -239,6 +336,11 @@ impl fmt::Debug for Config {
             .field("cors_allowed_origins", &self.cors_allowed_origins)
             .field("enable_api_docs", &self.enable_api_docs)
             .field("trust_proxy", &self.trust_proxy)
+            .field("smtp", &self.smtp)
+            .field(
+                "require_email_verification",
+                &self.require_email_verification,
+            )
             .finish()
     }
 }
@@ -269,6 +371,8 @@ mod tests {
             cors_allowed_origins: vec![],
             enable_api_docs: true,
             trust_proxy: false,
+            smtp: None,
+            require_email_verification: false,
         }
     }
 
@@ -311,5 +415,33 @@ mod tests {
         prod_ok.database_url =
             "postgres://openflow:strong_unique_password@postgres:5432/openflow".to_string();
         assert!(prod_ok.validate_security().is_ok());
+    }
+
+    #[test]
+    fn validate_security_checks_smtp_and_email_verification_invariants() {
+        let mut cfg = sample_config();
+        cfg.require_email_verification = true;
+        assert!(cfg.validate_security().is_err());
+
+        cfg.require_email_verification = false;
+        cfg.smtp = Some(SmtpConfig {
+            host: "smtp.example.com".to_string(),
+            port: 587,
+            username: Some("mailer".to_string()),
+            password: None,
+            from: "OpenFlow <noreply@example.com>".to_string(),
+            tls_mode: SmtpTlsMode::StartTls,
+        });
+        assert!(cfg.validate_security().is_err());
+
+        if let Some(smtp) = cfg.smtp.as_mut() {
+            smtp.password = Some("super-secret-smtp-password".to_string());
+        }
+        cfg.require_email_verification = true;
+        assert!(cfg.validate_security().is_ok());
+
+        let rendered = format!("{cfg:?}");
+        assert!(rendered.contains("[REDACTED]"));
+        assert!(!rendered.contains("super-secret-smtp-password"));
     }
 }

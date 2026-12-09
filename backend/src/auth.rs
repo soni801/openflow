@@ -31,6 +31,7 @@ pub struct AppState {
     pub db: PgPool,
     pub config: Config,
     pub enable_banking: Option<Arc<EnableBankingClient>>,
+    pub mailer: Option<Arc<crate::services::email::Mailer>>,
     pub syncing_connections: Arc<Mutex<HashSet<Uuid>>>,
     pub auth_rate_limiter: Arc<crate::security::AuthRateLimiter>,
 }
@@ -52,6 +53,7 @@ pub struct AuthContext {
     pub session_id: Option<Uuid>,
     pub token_id: Option<Uuid>,
     pub totp_enabled: bool,
+    pub email_verified: bool,
     pub scopes: Vec<String>,
 }
 
@@ -106,6 +108,7 @@ struct SessionLookupRow {
     display_name: String,
     base_currency: String,
     totp_enabled: bool,
+    email_verified_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -116,6 +119,7 @@ struct TokenLookupRow {
     display_name: String,
     base_currency: String,
     totp_enabled: bool,
+    email_verified_at: Option<chrono::DateTime<chrono::Utc>>,
     scopes: Vec<String>,
 }
 
@@ -134,6 +138,7 @@ pub async fn authenticate_bearer_token(
             u.display_name,
             TRIM(u.base_currency) AS base_currency,
             u.totp_enabled,
+            u.email_verified_at,
             t.scopes
         FROM api_tokens t
         JOIN users u ON u.id = t.user_id
@@ -167,6 +172,7 @@ pub async fn authenticate_bearer_token(
         session_id: None,
         token_id: Some(row.token_id),
         totp_enabled: row.totp_enabled,
+        email_verified: row.email_verified_at.is_some(),
         scopes: row.scopes,
     })
 }
@@ -184,7 +190,8 @@ pub async fn authenticate_session_cookie(
             u.email,
             u.display_name,
             TRIM(u.base_currency) AS base_currency,
-            u.totp_enabled
+            u.totp_enabled,
+            u.email_verified_at
         FROM sessions s
         JOIN users u ON u.id = s.user_id
         WHERE s.token_hash = $1
@@ -221,6 +228,7 @@ pub async fn authenticate_session_cookie(
         session_id: Some(r.session_id),
         token_id: None,
         totp_enabled: r.totp_enabled,
+        email_verified: r.email_verified_at.is_some(),
         scopes: VALID_SCOPES.iter().map(|s| (*s).to_string()).collect(),
     }))
 }

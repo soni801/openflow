@@ -105,6 +105,9 @@ pub fn map_app_error(err: AppError) -> ErrorData {
         AppError::Unauthorized | AppError::TotpRequired => {
             ErrorData::new(ErrorCode(-32001), "Authentication required.", None)
         }
+        AppError::EmailNotVerified => {
+            ErrorData::new(ErrorCode(-32003), "Email verification required.", None)
+        }
         AppError::Forbidden(msg) => {
             ErrorData::new(ErrorCode(-32003), format!("Forbidden: {msg}"), None)
         }
@@ -189,6 +192,7 @@ mod tests {
             session_id: None,
             token_id: Some(token_id),
             totp_enabled: false,
+            email_verified: true,
             scopes: vec!["read:budget".to_string()],
         };
 

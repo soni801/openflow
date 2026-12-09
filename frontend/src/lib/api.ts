@@ -23,6 +23,36 @@ export interface AuthUserResponse {
   auth_method: string;
   scopes: string[];
   totp_enabled: boolean;
+  email_verified: boolean;
+  verification_required?: boolean;
+}
+
+export interface AuthConfigResponse {
+  allow_registration: boolean;
+  email_enabled: boolean;
+  require_email_verification: boolean;
+}
+
+export interface VerifyEmailRequest {
+  token: string;
+}
+
+export interface VerifyEmailResponse {
+  email: string;
+  verified: boolean;
+}
+
+export interface EmailActionRequest {
+  email: string;
+}
+
+export interface MessageResponse {
+  message: string;
+}
+
+export interface ResetPasswordRequest {
+  token: string;
+  new_password: string;
 }
 
 export interface RegisterRequest {
@@ -40,6 +70,9 @@ export interface LoginRequest {
 }
 
 export interface SecurityStatusResponse {
+  email_verified: boolean;
+  email_verified_at: string | null;
+  email_enabled: boolean;
   totp_enabled: boolean;
   totp_enabled_at: string | null;
   recovery_codes_remaining: number;
@@ -845,6 +878,33 @@ export const api = {
   logout: (): Promise<void> =>
     request<void>('/api/v1/auth/logout', {
       method: 'POST',
+    }),
+
+  getAuthConfig: (): Promise<AuthConfigResponse> =>
+    request<AuthConfigResponse>('/api/v1/auth/config'),
+
+  verifyEmail: (payload: VerifyEmailRequest): Promise<VerifyEmailResponse> =>
+    request<VerifyEmailResponse>('/api/v1/auth/verify-email', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  resendVerification: (payload: EmailActionRequest): Promise<MessageResponse> =>
+    request<MessageResponse>('/api/v1/auth/resend-verification', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  forgotPassword: (payload: EmailActionRequest): Promise<MessageResponse> =>
+    request<MessageResponse>('/api/v1/auth/forgot-password', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  resetPassword: (payload: ResetPasswordRequest): Promise<MessageResponse> =>
+    request<MessageResponse>('/api/v1/auth/reset-password', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
 
   getMe: (): Promise<AuthUserResponse> =>

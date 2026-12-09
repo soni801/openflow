@@ -27,6 +27,9 @@ pub enum AppError {
     #[error("Two-factor authentication required")]
     TotpRequired,
 
+    #[error("Email verification required")]
+    EmailNotVerified,
+
     #[error("{0}")]
     Forbidden(String),
 
@@ -72,6 +75,12 @@ impl IntoResponse for AppError {
                 "https://openflow.local/errors/totp-required",
                 "Two-Factor Authentication Required",
                 "Please enter your 6-digit authenticator code or a recovery code.".to_string(),
+            ),
+            Self::EmailNotVerified => (
+                StatusCode::FORBIDDEN,
+                "https://openflow.local/errors/email-not-verified",
+                "Email Verification Required",
+                "Please verify your email address before signing in.".to_string(),
             ),
             Self::Forbidden(msg) => (
                 StatusCode::FORBIDDEN,
