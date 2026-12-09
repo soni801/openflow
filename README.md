@@ -4,7 +4,18 @@ Self-hosted, containerized, multi-user personal budgeting platform built around 
 
 See [SPEC.md](SPEC.md) for the full architecture and domain specification.
 
-## Quick Start (Docker Compose)
+## Key Features
+
+- **Open Banking Sync:** Automatic and manual bank account & transaction sync via Enable Banking (Sandbox and Restricted/Personal Production).
+- **Local-First Categorization:** Deterministic rule engine, internal/credit-card transfer detection, and local statistical matching.
+- **50/30/20 & Safe-to-Spend:** Percentage bucket budgeting, recurring bill tracking, and multi-currency FX conversion (Norges Bank / ECB).
+- **REST API & MCP Server:** OpenAPI 3.1 REST API (`/api/v1/*`) and Streamable HTTP MCP server (`/mcp`) with scoped Personal Access Tokens (PATs) and idempotency support.
+- **Offline-Capable PWA:** Installable web app with Workbox caching for read-only views.
+- **Account Security:** Argon2id password hashing, TOTP two-factor authentication (2FA) with one-time recovery codes, active session management, CSRF origin protection, rate limiting, and audit logging.
+
+---
+
+## Quick Start (Local via Docker Compose)
 
 1. Create your environment file and generate a 32-byte encryption key:
 
@@ -13,7 +24,7 @@ See [SPEC.md](SPEC.md) for the full architecture and domain specification.
    openssl rand -hex 32
    ```
 
-   Set `APP_ENCRYPTION_KEY` in `.env` to the generated 64-character hex string, and update `POSTGRES_PASSWORD` for production use.
+   Set `APP_ENCRYPTION_KEY` in `.env` to the generated 64-character hex string.
 
 2. Boot OpenFlow and PostgreSQL 17:
 
@@ -26,6 +37,132 @@ See [SPEC.md](SPEC.md) for the full architecture and domain specification.
    - OpenAPI 3.1 Swagger UI: `http://localhost:8080/api/docs`
    - OpenAPI 3.1 JSON: `http://localhost:8080/api/openapi.json`
    - Health check: `http://localhost:8080/api/v1/health`
+
+---
+
+## Production Deployment (HTTPS + Reverse Proxy)
+
+OpenFlow is designed to run behind a TLS-terminating reverse proxy (such as **Pangolin**, **Caddy**, **Traefik**, or **Nginx**) on your own server or VPS.
+
+### 1. Configure `.env` for Production
+
+```bash
+cp .env.example .env
+openssl rand -hex 32   # Use output for APP_ENCRYPTION_KEY
+openssl rand -base64 24 # Use output for POSTGRES_PASSWORD
+```
+
+Update `.env` with production values:
+
+```env
+POSTGRES_USER=openflow
+POSTGRES_PASSWORD=YOUR_STRONG_POSTGRES_PASSWORD
+POSTGRES_DB=openflow
+DATABASE_URL=postgres://openflow:YOUR_STRONG_POSTGRES_PASSWORD@postgres:5432/openflow
+
+APP_ENCRYPTION_KEY=YOUR_64_CHAR_HEX_KEY
+
+PUBLIC_BASE_URL=https://budget.example.com
+COOKIE_SECURE=true
+TRUST_PROXY=true
+ENABLE_API_DOCS=false
+ALLOW_REGISTRATION=true
+```
+
+> [!CAUTION]
+> **Back up `APP_ENCRYPTION_KEY` securely.** OpenFlow uses it (AES-256-GCM) to encrypt Enable Banking session tokens and user TOTP secrets at rest. If you lose this key, encrypted bank connections and 2FA secrets cannot be recovered.
+
+> [!NOTE]
+> **Built-in startup safety checks:** When `COOKIE_SECURE=true` or `PUBLIC_BASE_URL` starts with `https://`, the server refuses to boot if `APP_ENCRYPTION_KEY` is still the example dev key (or a repeated byte), or if `COOKIE_SECURE=false`.
+
+### 2. Place OpenFlow Behind a Reverse Proxy
+
+Forward HTTPS traffic from your reverse proxy to `127.0.0.1:${OPENFLOW_PORT:-8080}` (or to the `openflow:8080` service on a shared Docker network).
+
+- Avoid exposing port `8080` directly to the public internet (e.g., restrict it via firewall or bind `127.0.0.1:${OPENFLOW_PORT:-8080}:8080` in `docker-compose.yml`).
+- Ensure your proxy preserves the `Host` header and forwards `X-Forwarded-For` / `X-Real-IP` (required when `TRUST_PROXY=true` for accurate rate limiting and session IP logging).
+- If you use `/mcp` SSE streaming, disable response buffering on the proxy for `/mcp`.
+
+Example **Caddy** (`Caddyfile`):
+
+```caddyfile
+budget.example.com {
+    reverse_proxy 127.0.0.1:8080 {
+        flush_interval -1
+    }
+}
+```
+
+### 3. Boot and Verify
+
+```bash
+docker compose up -d --build
+curl -fsS https://budget.example.com/api/v1/health
+```
+
+SQLx database migrations in `backend/migrations/` run automatically on container startup.
+
+### 4. Create Your Account & Lock Down Registration
+
+1. Open `https://budget.example.com` and register your account(s).
+2. Immediately open the **Security** tab, enable **Two-Factor Authentication (2FA)**, and save your 8 one-time recovery codes in a password manager.
+3. Disable public sign-ups in `.env` and recreate the app container:
+
+   ```env
+   ALLOW_REGISTRATION=false
+   ```
+
+   ```bash
+   docker compose up -d openflow
+   ```
+
+---
+
+## Environment Variables Reference
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `OPENFLOW_PORT` | `8080` | Host port mapped to the OpenFlow container (`docker-compose.yml`). |
+| `POSTGRES_USER` | `openflow` | PostgreSQL username. |
+| `POSTGRES_PASSWORD` | `openflow_dev_password` | PostgreSQL password (must match `DATABASE_URL`). |
+| `POSTGRES_DB` | `openflow` | PostgreSQL database name. |
+| `DATABASE_URL` | `postgres://openflow:openflow_dev_password@postgres:5432/openflow` | PostgreSQL connection string (**required**). |
+| `APP_ENCRYPTION_KEY` | `0123...` (dev only) | 64-character hex (32-byte) AES-256-GCM key (**required**). |
+| `PUBLIC_BASE_URL` | `http://localhost:8080` | External URL used for OAuth callbacks, HSTS/HTTPS detection, and CSRF allowed origin. |
+| `COOKIE_SECURE` | `false` | Set `true` in production HTTPS; marks session cookies `Secure` and enables HSTS. |
+| `ALLOW_REGISTRATION` | `true` | Set `false` after creating your accounts to block new registrations. |
+| `TRUST_PROXY` | `false` | Set `true` behind a trusted reverse proxy so `X-Forwarded-For` / `X-Real-IP` are used for rate limiting and session IPs. |
+| `ENABLE_API_DOCS` | `true` | Set `false` in production to disable `/api/docs` and `/api/openapi.json`. |
+| `CORS_ALLOWED_ORIGINS` | *(empty)* | Optional comma-separated extra origins (e.g., `tauri://localhost,http://tauri.localhost`). |
+| `RUST_LOG` | `openflow=info,tower_http=info` | Tracing log filter. |
+| `ENABLE_BANKING_APP_ID` | *(empty)* | Enable Banking application ID (optional at boot; required for bank sync). |
+| `ENABLE_BANKING_PRIVATE_KEY_PATH` | *(empty)* | Path inside container to Enable Banking RSA private key (e.g., `/run/secrets/enable_banking.pem`). |
+| `ENABLE_BANKING_API_URL` | `https://api.enablebanking.com` | Enable Banking API base URL. |
+| `ENABLE_BANKING_SANDBOX` | `false` | Set `true` when using Enable Banking Sandbox ASPSPs. |
+| `SYNC_INTERVAL_HOURS` | `8` | Background bank sync interval in hours (minimum `1`; `< 6` may exceed PSD2 4x/day limits). |
+| `ENABLE_BANKING_CONSENT_DAYS` | `90` | Bank consent validity window in days (`1`–`180`). |
+
+---
+
+## Account Security & Two-Factor Authentication (2FA)
+
+Manage account security in the **Security** tab after signing in:
+
+- **Two-Factor Authentication (TOTP):** Standard RFC 6238 HMAC-SHA1 (6 digits, 30s period) via QR code or manual Base32 secret, with replay protection (`totp_last_used_step`) and **8 single-use recovery codes** (`XXXX-XXXX`).
+- **Password Management:** Argon2id password hashing (10–128 characters) with option to sign out all other active sessions on password change.
+- **Active Sessions:** Inspect active browser/device sessions (`User-Agent`, IP address, created/last-seen/expiry timestamps) and revoke individual sessions, all other sessions, or all sessions.
+- **Hardening Built In:** HTTP-only `SameSite=Lax` cookies, CSRF `Origin` / `Sec-Fetch-Site` validation on cookie-authenticated mutations (plus `Origin` DNS-rebinding protection on `/mcp`), sliding-window rate limiting on login and registration, strict CSP/security headers, and `audit_logs` tracking.
+
+### Emergency Self-Hosted 2FA Reset
+
+If you lose both your authenticator device and all recovery codes on your self-hosted instance, you can disable 2FA for a user directly in PostgreSQL:
+
+```bash
+docker compose exec postgres psql -U "${POSTGRES_USER:-openflow}" -d "${POSTGRES_DB:-openflow}" -c \
+  "UPDATE users SET totp_enabled = false, totp_secret_encrypted = NULL, totp_enabled_at = NULL, totp_last_used_step = NULL WHERE email = 'you@example.com';"
+```
+
+---
 
 ## Enable Banking Setup
 
@@ -49,20 +186,38 @@ OpenFlow supports both Enable Banking **Sandbox** and **Restricted Mode** (free 
 
 3. Register `${PUBLIC_BASE_URL}/api/v1/bank-connections/callback` as a redirect URL in the Enable Banking dashboard. If you run without HTTPS/callback reachability, you can also paste the callback URL or authorization code manually in the **Banking** tab.
 
+---
+
 ## MCP Server (`/mcp`)
 
 OpenFlow exposes a Streamable HTTP MCP server at `/mcp`, authenticated with the same scoped Personal Access Tokens (PATs) as `/api/v1/*`:
 
 1. Create a PAT in **API & MCP → Tokens & MCP** with the scopes you need (e.g., `read:budget`, `read:accounts`, `read:transactions`, and optionally `write:transactions`, `write:budget`, `sync:trigger`).
 2. Point your MCP client to `http://localhost:8080/mcp` (or your HTTPS URL) with `Authorization: Bearer <your-pat>`.
-3. All MCP mutations are recorded in `audit_logs` with `actor_type = 'mcp'`.
+3. All MCP mutations are recorded in `audit_logs` with `actor_type = 'mcp'`, and cross-origin browser requests to `/mcp` are blocked to prevent DNS-rebinding attacks.
+
+---
 
 ## Exports & Offline PWA
 
 - **CSV / JSON Exports:** Download filtered transactions (`/api/v1/export/transactions?format=csv|json`) or budget snapshots (`/api/v1/export/budget?format=json|csv`) from the **Transactions** and **Budget** tabs.
-- **PWA Offline Mode:** OpenFlow ships a Web App Manifest (`/manifest.webmanifest`) and Workbox service worker (`/sw.js`) caching static assets and safe read-only `GET /api/v1/*` endpoints (`NetworkFirst`) so you can install it on macOS/iOS and inspect cached budgets/transactions offline. Auth, tokens, exports, and mutations are never cached.
+- **PWA Offline Mode:** OpenFlow ships a Web App Manifest (`/manifest.webmanifest`) and Workbox service worker (`/sw.js`) caching static assets and safe read-only `GET /api/v1/*` endpoints (`NetworkFirst`) so you can install it on macOS/iOS and inspect cached budgets/transactions offline. Auth, security, tokens, exports, and mutations are never cached.
 
-## Automated Backups & Restore
+---
+
+## Upgrading, Backups & Restore
+
+### Upgrading
+
+```bash
+./scripts/backup.sh
+git pull
+docker compose up -d --build
+```
+
+New database migrations are applied automatically when the `openflow` container starts.
+
+### Automated Backups & Restore
 
 Run `./scripts/backup.sh` to create a compressed PostgreSQL custom-format dump in `./backups/` (gitignored, 30-day default retention):
 
@@ -84,6 +239,29 @@ docker compose exec -T postgres pg_restore \
   -d "${POSTGRES_DB:-openflow}" \
   --clean --if-exists --no-owner --no-privileges < backups/openflow_openflow_YYYYMMDDTHHMMSSZ.dump
 ```
+
+---
+
+## Local Development
+
+Start PostgreSQL (for example via Docker Compose: `docker compose up -d postgres`), then run backend and frontend separately:
+
+```bash
+# Backend (http://localhost:8080)
+cd backend
+cargo test
+cargo run
+```
+
+```bash
+# Frontend dev server (http://localhost:5173, proxies /api to http://localhost:8080)
+cd frontend
+pnpm install
+pnpm dev
+pnpm build
+```
+
+---
 
 ## Apple Native Expansion Path
 
