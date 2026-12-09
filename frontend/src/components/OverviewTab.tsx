@@ -24,6 +24,7 @@ import {
   formatMinorAmount,
   getErrorMessage,
 } from '../lib/format';
+import { BalanceHistoryChart } from './BalanceHistoryChart';
 import { UserAvatar } from './UserAvatar';
 
 interface OverviewTabProps {
@@ -523,6 +524,9 @@ export function OverviewTab({
           </div>
         </div>
       </section>
+
+      {/* Balance Over Time */}
+      <BalanceHistoryChart compact title="Balance Over Time" />
 
       {/* 3. Two-Column Main Grid */}
       <div className="grid gap-6 lg:grid-cols-2">

@@ -130,12 +130,15 @@ pub fn build_router(state: AppState) -> Router {
             recurring::list_recurring_items,
             recurring::create_recurring_item
         ))
+        .routes(routes!(recurring::list_recurring_suggestions))
         .routes(routes!(
             recurring::update_recurring_item,
             recurring::delete_recurring_item
         ))
         .routes(routes!(analytics::get_spending_breakdown_handler))
         .routes(routes!(analytics::get_cashflow_trends_handler))
+        .routes(routes!(analytics::get_balance_history_handler))
+        .routes(routes!(analytics::get_financial_health_handler))
         .routes(routes!(audit_logs::list_audit_logs))
         .routes(routes!(export::export_transactions))
         .routes(routes!(export::export_budget))

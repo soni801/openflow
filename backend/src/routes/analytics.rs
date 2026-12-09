@@ -5,13 +5,15 @@ use axum::{
 use chrono::NaiveDate;
 use serde::Deserialize;
 use utoipa::IntoParams;
+use uuid::Uuid;
 
 use crate::{
     auth::{AppState, AuthContext},
     error::AppError,
     services::analytics::{
-        CashflowTrendsResponse, SpendingBreakdownResponse, get_cashflow_trends,
-        get_spending_breakdown,
+        BalanceHistoryResponse, CashflowTrendsResponse, FinancialHealthResponse,
+        SpendingBreakdownResponse, get_balance_history, get_cashflow_trends,
+        get_financial_health, get_spending_breakdown,
     },
 };
 
@@ -29,6 +31,12 @@ pub struct CashflowTrendsQuery {
     pub months: Option<i16>,
     pub period_date: Option<NaiveDate>,
     pub include_pending: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+pub struct BalanceHistoryQuery {
+    pub days: Option<i64>,
+    pub account_id: Option<Uuid>,
 }
 
 #[utoipa::path(
@@ -97,4 +105,58 @@ pub async fn get_cashflow_trends_handler(
     .await?;
 
     Ok(Json(trends))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/analytics/balance-history",
+    tag = "Analytics",
+    security(("bearer_auth" = []), ("cookie_auth" = [])),
+    params(BalanceHistoryQuery),
+    responses(
+        (status = 200, description = "Daily balance history reconstructed backwards from current booked balances", body = BalanceHistoryResponse),
+        (status = 401, description = "Unauthorized", body = crate::error::ProblemDetails),
+        (status = 403, description = "Insufficient scope", body = crate::error::ProblemDetails),
+        (status = 404, description = "Account not found", body = crate::error::ProblemDetails)
+    )
+)]
+pub async fn get_balance_history_handler(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Query(query): Query<BalanceHistoryQuery>,
+) -> Result<Json<BalanceHistoryResponse>, AppError> {
+    auth.require_any_scope(&["read:accounts", "read:budget"])?;
+
+    let history = get_balance_history(
+        &state.db,
+        auth.user_id,
+        &auth.base_currency,
+        query.days,
+        query.account_id,
+    )
+    .await?;
+
+    Ok(Json(history))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/analytics/financial-health",
+    tag = "Analytics",
+    security(("bearer_auth" = []), ("cookie_auth" = [])),
+    responses(
+        (status = 200, description = "Composite financial health score, weighted metrics, and insights", body = FinancialHealthResponse),
+        (status = 401, description = "Unauthorized", body = crate::error::ProblemDetails),
+        (status = 403, description = "Insufficient scope", body = crate::error::ProblemDetails)
+    )
+)]
+pub async fn get_financial_health_handler(
+    State(state): State<AppState>,
+    auth: AuthContext,
+) -> Result<Json<FinancialHealthResponse>, AppError> {
+    auth.require_scope("read:budget")?;
+
+    let health = get_financial_health(&state.db, auth.user_id, &auth.base_currency).await?;
+
+    Ok(Json(health))
 }

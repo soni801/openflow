@@ -20,6 +20,7 @@ import {
   ListFilter,
   Loader2,
   Lock,
+  Repeat,
   RotateCcw,
   Save,
   Search,
@@ -30,6 +31,7 @@ import {
 import { type FormEvent, useEffect, useMemo, useState } from 'react';
 import {
   type CategoryItem,
+  type RecurringItemResponse,
   type RuleProposal,
   type TransactionItem,
   type UpdateTransactionRequest,
@@ -43,6 +45,8 @@ import {
   formatMinorAmount,
   formatRuleConditionChips,
   getErrorMessage,
+  minorToMajorString,
+  parseMajorAmountToMinor,
 } from '../lib/format';
 import {
   CategorySelect,
@@ -100,6 +104,19 @@ const EDITABLE_KIND_OPTIONS: SelectOption[] = KIND_OPTIONS.filter(
   (opt) => opt.value !== 'all',
 );
 
+const RECURRING_KIND_OPTIONS: SelectOption[] = [
+  { value: 'bill', label: 'Bill' },
+  { value: 'subscription', label: 'Subscription' },
+  { value: 'income', label: 'Income' },
+  { value: 'savings_transfer', label: 'Savings Transfer' },
+];
+
+const RECURRING_FREQUENCY_OPTIONS: SelectOption[] = [
+  { value: 'monthly', label: 'Monthly' },
+  { value: 'quarterly', label: 'Quarterly' },
+  { value: 'yearly', label: 'Yearly' },
+];
+
 type ReviewFilter = 'all' | 'uncategorized' | 'needs_review';
 
 const REVIEW_PILLS: { value: ReviewFilter; label: string }[] = [
@@ -154,6 +171,7 @@ function getTransactionSubtitle(tx: TransactionItem): string | null {
 interface TransactionDetailModalProps {
   transactionId: string;
   categories: CategoryItem[];
+  matchedRecurring?: RecurringItemResponse;
   onClose: () => void;
   onUpdated: (response: UpdateTransactionResponse, txId: string) => void;
 }
@@ -161,6 +179,7 @@ interface TransactionDetailModalProps {
 function TransactionDetailModal({
   transactionId,
   categories,
+  matchedRecurring,
   onClose,
   onUpdated,
 }: TransactionDetailModalProps) {
@@ -172,6 +191,17 @@ function TransactionDetailModal({
   const [isLocked, setIsLocked] = useState(false);
   const [notes, setNotes] = useState('');
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
+
+  const [showRecurringForm, setShowRecurringForm] = useState(false);
+  const [recurringName, setRecurringName] = useState('');
+  const [recurringKind, setRecurringKind] = useState('bill');
+  const [recurringExpectedAmount, setRecurringExpectedAmount] = useState('');
+  const [recurringCurrency, setRecurringCurrency] = useState('NOK');
+  const [recurringFrequency, setRecurringFrequency] = useState('monthly');
+  const [recurringDueDay, setRecurringDueDay] = useState('1');
+  const [recurringCategoryId, setRecurringCategoryId] = useState('');
+  const [recurringError, setRecurringError] = useState<string | null>(null);
+  const [recurringNotice, setRecurringNotice] = useState<string | null>(null);
 
   const detailQuery = useQuery({
     queryKey: ['transaction-detail', transactionId],
@@ -212,6 +242,91 @@ function TransactionDetailModal({
       onUpdated(response, transactionId);
     },
   });
+
+  const createRecurringMutation = useMutation({
+    mutationFn: api.createRecurringItem,
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['recurring-items'] });
+      void queryClient.invalidateQueries({ queryKey: ['budget'] });
+      setShowRecurringForm(false);
+      setRecurringError(null);
+      setRecurringNotice('Added to recurring items');
+    },
+    onError: (error) => {
+      setRecurringError(getErrorMessage(error));
+    },
+  });
+
+  function handleToggleRecurringForm() {
+    if (!tx) return;
+    if (showRecurringForm) {
+      setShowRecurringForm(false);
+      setRecurringError(null);
+      return;
+    }
+    setRecurringName(getTransactionTitle(tx));
+    setRecurringKind(tx.amount_minor > 0 ? 'income' : 'bill');
+    setRecurringExpectedAmount(
+      minorToMajorString(Math.abs(tx.amount_minor), tx.currency),
+    );
+    setRecurringCurrency(tx.currency);
+    setRecurringFrequency('monthly');
+    setRecurringDueDay(
+      String(Math.min(31, Math.max(1, Number(tx.booking_date.slice(8, 10)) || 1))),
+    );
+    setRecurringCategoryId(tx.category_id ?? '');
+    setRecurringError(null);
+    setRecurringNotice(null);
+    setShowRecurringForm(true);
+  }
+
+  function handleCreateRecurring(event: FormEvent) {
+    event.preventDefault();
+    setRecurringError(null);
+
+    const trimmedName = recurringName.trim();
+    if (!trimmedName) {
+      setRecurringError('Name is required.');
+      return;
+    }
+
+    const currency = recurringCurrency.trim().toUpperCase();
+    if (!/^[A-Z]{3}$/.test(currency)) {
+      setRecurringError('Currency must be a 3-letter ISO code (e.g., NOK, EUR).');
+      return;
+    }
+
+    let expectedAmountMinor: number;
+    try {
+      expectedAmountMinor = parseMajorAmountToMinor(
+        recurringExpectedAmount,
+        currency,
+      );
+    } catch (error) {
+      setRecurringError(getErrorMessage(error));
+      return;
+    }
+
+    let dueDay: number | null = null;
+    if (recurringDueDay.trim() !== '') {
+      const parsedDay = Number(recurringDueDay);
+      if (!Number.isInteger(parsedDay) || parsedDay < 1 || parsedDay > 31) {
+        setRecurringError('Due day must be between 1 and 31.');
+        return;
+      }
+      dueDay = parsedDay;
+    }
+
+    createRecurringMutation.mutate({
+      name: trimmedName,
+      kind: recurringKind,
+      expected_amount_minor: expectedAmountMinor,
+      currency,
+      frequency: recurringFrequency,
+      due_day: dueDay,
+      category_id: recurringCategoryId || null,
+    });
+  }
 
   function handleSave(event: FormEvent) {
     event.preventDefault();
@@ -345,8 +460,217 @@ function TransactionDetailModal({
                   >
                     {tx.kind}
                   </span>
+                  {!matchedRecurring && (
+                    <button
+                      type="button"
+                      onClick={handleToggleRecurringForm}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-violet-500/35 bg-violet-500/10 px-2.5 py-1 text-xs font-medium text-violet-200 transition hover:bg-violet-500/20"
+                    >
+                      <Repeat className="h-3.5 w-3.5 text-violet-300" />
+                      <span>Make Recurring</span>
+                    </button>
+                  )}
                 </div>
               </div>
+
+              {recurringNotice && (
+                <div className="flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-xs font-medium text-emerald-300">
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+                  <span>{recurringNotice}</span>
+                </div>
+              )}
+
+              {matchedRecurring && (
+                <div className="flex items-center gap-2.5 rounded-xl border border-violet-500/30 bg-violet-500/10 px-4 py-3 text-xs text-violet-200">
+                  <Repeat className="h-4 w-4 shrink-0 text-violet-300" />
+                  <span>
+                    Matched to recurring item: {matchedRecurring.name} (
+                    {matchedRecurring.frequency})
+                  </span>
+                </div>
+              )}
+
+              {!matchedRecurring && showRecurringForm && (
+                <form
+                  onSubmit={handleCreateRecurring}
+                  className="space-y-3 rounded-xl border border-violet-500/30 bg-slate-950/70 p-4"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-violet-200">
+                      <Repeat className="h-3.5 w-3.5 text-violet-300" />
+                      <span>New Recurring Item</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowRecurringForm(false);
+                        setRecurringError(null);
+                      }}
+                      className="rounded p-1 text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
+                      aria-label="Cancel recurring item form"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+
+                  {recurringError && (
+                    <div className="flex items-start gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 p-2.5 text-xs text-rose-200">
+                      <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" />
+                      <span>{recurringError}</span>
+                    </div>
+                  )}
+
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="sm:col-span-2">
+                      <label
+                        htmlFor="tx-recurring-name"
+                        className="mb-1 block text-xs font-medium text-slate-400"
+                      >
+                        Name
+                      </label>
+                      <input
+                        id="tx-recurring-name"
+                        type="text"
+                        value={recurringName}
+                        onChange={(e) => setRecurringName(e.target.value)}
+                        className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 placeholder-slate-500 focus:border-violet-500 focus:outline-none"
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="tx-recurring-kind"
+                        className="mb-1 block text-xs font-medium text-slate-400"
+                      >
+                        Kind
+                      </label>
+                      <SelectDropdown
+                        id="tx-recurring-kind"
+                        value={recurringKind}
+                        onChange={setRecurringKind}
+                        options={RECURRING_KIND_OPTIONS}
+                        ariaLabel="Recurring item kind"
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="tx-recurring-frequency"
+                        className="mb-1 block text-xs font-medium text-slate-400"
+                      >
+                        Frequency
+                      </label>
+                      <SelectDropdown
+                        id="tx-recurring-frequency"
+                        value={recurringFrequency}
+                        onChange={setRecurringFrequency}
+                        options={RECURRING_FREQUENCY_OPTIONS}
+                        ariaLabel="Recurring item frequency"
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="tx-recurring-amount"
+                        className="mb-1 block text-xs font-medium text-slate-400"
+                      >
+                        Expected Amount ({recurringCurrency})
+                      </label>
+                      <input
+                        id="tx-recurring-amount"
+                        type="text"
+                        inputMode="decimal"
+                        value={recurringExpectedAmount}
+                        onChange={(e) =>
+                          setRecurringExpectedAmount(e.target.value)
+                        }
+                        className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-sm text-slate-100 focus:border-violet-500 focus:outline-none"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label
+                          htmlFor="tx-recurring-currency"
+                          className="mb-1 block text-xs font-medium text-slate-400"
+                        >
+                          Currency
+                        </label>
+                        <input
+                          id="tx-recurring-currency"
+                          type="text"
+                          maxLength={3}
+                          value={recurringCurrency}
+                          onChange={(e) =>
+                            setRecurringCurrency(e.target.value.toUpperCase())
+                          }
+                          className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-sm uppercase text-slate-100 focus:border-violet-500 focus:outline-none"
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="tx-recurring-due-day"
+                          className="mb-1 block text-xs font-medium text-slate-400"
+                        >
+                          Due Day
+                        </label>
+                        <input
+                          id="tx-recurring-due-day"
+                          type="number"
+                          min={1}
+                          max={31}
+                          value={recurringDueDay}
+                          onChange={(e) => setRecurringDueDay(e.target.value)}
+                          className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-sm text-slate-100 focus:border-violet-500 focus:outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="sm:col-span-2">
+                      <label
+                        htmlFor="tx-recurring-category"
+                        className="mb-1 block text-xs font-medium text-slate-400"
+                      >
+                        Category
+                      </label>
+                      <CategorySelect
+                        id="tx-recurring-category"
+                        categories={categoryOptions}
+                        value={recurringCategoryId}
+                        onChange={setRecurringCategoryId}
+                        emptyLabel="Uncategorized"
+                        ariaLabel="Recurring item category"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowRecurringForm(false);
+                        setRecurringError(null);
+                      }}
+                      className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-300 transition hover:bg-slate-800 hover:text-slate-100"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={createRecurringMutation.isPending}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-violet-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-violet-400 disabled:opacity-60"
+                    >
+                      {createRecurringMutation.isPending ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Repeat className="h-3.5 w-3.5" />
+                      )}
+                      <span>Create Recurring Item</span>
+                    </button>
+                  </div>
+                </form>
+              )}
 
               {/* Editable Classification & Notes */}
               <form
@@ -623,6 +947,21 @@ export function TransactionsTab() {
     queryKey: ['categories', false],
     queryFn: () => api.listCategories(false),
   });
+
+  const recurringQuery = useQuery({
+    queryKey: ['recurring-items', 'tx-badges'],
+    queryFn: () => api.listRecurringItems({ include_inactive: false }),
+  });
+
+  const matchedRecurringByTxId = useMemo(() => {
+    const map = new Map<string, RecurringItemResponse>();
+    for (const item of recurringQuery.data?.items ?? []) {
+      if (item.matched_transaction_id) {
+        map.set(item.matched_transaction_id, item);
+      }
+    }
+    return map;
+  }, [recurringQuery.data]);
 
   const categories = categoriesQuery.data?.categories ?? [];
 
@@ -1471,6 +1810,7 @@ export function TransactionsTab() {
                 <tbody className="divide-y divide-slate-800/70">
                   {transactions.map((tx) => {
                     const subtitle = getTransactionSubtitle(tx);
+                    const matchedRecurring = matchedRecurringByTxId.get(tx.id);
                     const hasForeignOriginal =
                       tx.original_amount_minor !== null &&
                       tx.original_currency !== null &&
@@ -1486,8 +1826,19 @@ export function TransactionsTab() {
                           {formatDate(tx.booking_date)}
                         </td>
                         <td className="max-w-xs px-4 py-3 lg:max-w-sm">
-                          <div className="truncate font-medium text-slate-100">
-                            {getTransactionTitle(tx)}
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate font-medium text-slate-100">
+                              {getTransactionTitle(tx)}
+                            </span>
+                            {matchedRecurring && (
+                              <span
+                                title={`Matched recurring: ${matchedRecurring.name}`}
+                                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-violet-500/30 bg-violet-500/10 px-2 py-0.5 text-[10px] font-medium text-violet-300"
+                              >
+                                <Repeat className="h-2.5 w-2.5" />
+                                <span>Recurring</span>
+                              </span>
+                            )}
                           </div>
                           {subtitle && (
                             <div className="mt-0.5 truncate text-xs text-slate-400">
@@ -1541,6 +1892,7 @@ export function TransactionsTab() {
             <div className="divide-y divide-slate-800/70 md:hidden">
               {transactions.map((tx) => {
                 const subtitle = getTransactionSubtitle(tx);
+                const matchedRecurring = matchedRecurringByTxId.get(tx.id);
                 const hasForeignOriginal =
                   tx.original_amount_minor !== null &&
                   tx.original_currency !== null &&
@@ -1578,8 +1930,19 @@ export function TransactionsTab() {
                     className="flex w-full cursor-pointer items-start justify-between gap-3 px-4 py-3.5 text-left transition hover:bg-slate-800/40 focus:bg-slate-800/40 focus:outline-none"
                   >
                     <div className="min-w-0 space-y-1.5">
-                      <div className="truncate text-sm font-medium text-slate-100">
-                        {getTransactionTitle(tx)}
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate text-sm font-medium text-slate-100">
+                          {getTransactionTitle(tx)}
+                        </span>
+                        {matchedRecurring && (
+                          <span
+                            title={`Matched recurring: ${matchedRecurring.name}`}
+                            className="inline-flex shrink-0 items-center gap-1 rounded-full border border-violet-500/30 bg-violet-500/10 px-2 py-0.5 text-[10px] font-medium text-violet-300"
+                          >
+                            <Repeat className="h-2.5 w-2.5" />
+                            <span>Recurring</span>
+                          </span>
+                        )}
                       </div>
                       {subtitle && (
                         <div className="truncate text-xs text-slate-400">
@@ -1710,6 +2073,7 @@ export function TransactionsTab() {
         <TransactionDetailModal
           transactionId={selectedTxId}
           categories={categories}
+          matchedRecurring={matchedRecurringByTxId.get(selectedTxId)}
           onClose={() => setSelectedTxId(null)}
           onUpdated={handleTransactionUpdated}
         />

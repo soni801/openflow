@@ -4,6 +4,7 @@ import {
   ArrowLeftRight,
   CheckCircle2,
   ChevronDown,
+  HeartPulse,
   History,
   Landmark,
   LayoutDashboard,
@@ -24,6 +25,7 @@ import { AdminTab } from './AdminTab';
 import { type BankingBanner, BankingTab } from './BankingTab';
 import { BudgetTab } from './BudgetTab';
 import { ChangelogModal } from './ChangelogModal';
+import { HealthTab } from './HealthTab';
 import { OverviewTab } from './OverviewTab';
 import { RulesTab } from './RulesTab';
 import { SettingsTab } from './SettingsTab';
@@ -36,6 +38,7 @@ type NavTab =
   | 'transactions'
   | 'banking'
   | 'rules'
+  | 'health'
   | 'settings'
   | 'admin';
 
@@ -49,6 +52,7 @@ const NAV_ITEMS: {
   { id: 'transactions', label: 'Transactions', icon: ArrowLeftRight },
   { id: 'banking', label: 'Banking', icon: Landmark },
   { id: 'rules', label: 'Categories & Rules', icon: Tags },
+  { id: 'health', label: 'Health', icon: HeartPulse },
 ];
 
 function parseInitialBankingRoute(): {
@@ -479,6 +483,7 @@ export function DashboardShell({
         )}
         {activeTab === 'transactions' && <TransactionsTab />}
         {activeTab === 'rules' && <RulesTab />}
+        {activeTab === 'health' && <HealthTab />}
         {activeTab === 'settings' && (
           <SettingsTab
             user={user}

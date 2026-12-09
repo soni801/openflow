@@ -20,6 +20,7 @@ import {
   Save,
   Settings2,
   ShieldAlert,
+  Sparkles,
   Trash2,
   TrendingUp,
   X,
@@ -31,6 +32,7 @@ import {
   type CashflowTrendsResponse,
   type CreateRecurringItemRequest,
   type RecurringItemResponse,
+  type RecurringSuggestion,
   type SpendingBreakdownResponse,
   type UpdateBudgetBucketItem,
   type UpdateRecurringItemRequest,
@@ -44,6 +46,7 @@ import {
   minorToMajorString,
   parseMajorAmountToMinor,
 } from '../lib/format';
+import { BudgetArcChart } from './BudgetArcChart';
 import { CategorySelect } from './SelectDropdown';
 
 const BUCKET_COLOR_PRESETS = [
@@ -204,78 +207,6 @@ function recurringItemToForm(item: RecurringItemResponse): RecurringFormState {
     matchRuleId: item.match_rule_id ?? '',
     isActive: item.is_active,
   };
-}
-
-interface BucketStackedBarProps {
-  buckets: BucketOverview[];
-}
-
-function BucketStackedBar({ buckets }: BucketStackedBarProps) {
-  const totalBps = buckets.reduce(
-    (sum, b) => sum + Math.max(0, b.target_percentage_bps),
-    0,
-  );
-  const scaleTotal = totalBps > 0 ? totalBps : 10_000;
-
-  let offset = 0;
-  const segments = buckets.map((bucket) => {
-    const widthPct = (Math.max(0, bucket.target_percentage_bps) / scaleTotal) * 100;
-    const xPct = offset;
-    offset += widthPct;
-    return {
-      id: bucket.id,
-      name: bucket.name,
-      color: bucket.color || '#64748b',
-      bps: bucket.target_percentage_bps,
-      xPct,
-      widthPct,
-    };
-  });
-
-  return (
-    <div className="space-y-2.5">
-      <div className="overflow-hidden rounded-full border border-slate-800 bg-slate-950 p-0.5">
-        <svg
-          viewBox="0 0 1000 18"
-          preserveAspectRatio="none"
-          className="block h-3.5 w-full rounded-full"
-          role="img"
-          aria-label="Target budget bucket allocation"
-        >
-          <rect x="0" y="0" width="1000" height="18" fill="#0f172a" />
-          {segments.map((seg) => (
-            <rect
-              key={seg.id}
-              x={seg.xPct * 10}
-              y="0"
-              width={Math.max(0, seg.widthPct * 10)}
-              height="18"
-              fill={seg.color}
-            >
-              <title>
-                {seg.name}: {formatBpsPercent(seg.bps)}
-              </title>
-            </rect>
-          ))}
-        </svg>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-300">
-        {segments.map((seg) => (
-          <div key={seg.id} className="inline-flex items-center gap-1.5">
-            <span
-              className="h-2.5 w-2.5 rounded-full"
-              style={{ backgroundColor: seg.color }}
-            />
-            <span className="font-medium text-slate-200">{seg.name}</span>
-            <span className="font-mono text-slate-400">
-              {formatBpsPercent(seg.bps)}
-            </span>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
 }
 
 interface BucketCardProps {
@@ -668,7 +599,61 @@ interface SpendingBreakdownListProps {
   data: SpendingBreakdownResponse;
 }
 
+const DONUT_SIZE = 200;
+const DONUT_CENTER = 100;
+const DONUT_RADIUS = 74;
+const DONUT_STROKE_WIDTH = 24;
+const DONUT_CIRCUMFERENCE = 2 * Math.PI * DONUT_RADIUS;
+
 function SpendingBreakdownList({ data }: SpendingBreakdownListProps) {
+  const [viewMode, setViewMode] = useState<'bars' | 'donut'>('bars');
+  const [hoveredKey, setHoveredKey] = useState<string | null>(null);
+
+  const coloredItems = useMemo(
+    () =>
+      data.items.map((item, idx) => ({
+        item,
+        color:
+          item.color || BUCKET_COLOR_PRESETS[idx % BUCKET_COLOR_PRESETS.length],
+      })),
+    [data.items],
+  );
+
+  const donutSlices = useMemo(() => {
+    const positive = coloredItems.filter(
+      ({ item }) => Math.max(0, item.share_bps) > 0,
+    );
+    const totalBps = positive.reduce(
+      (sum, { item }) => sum + Math.max(0, item.share_bps),
+      0,
+    );
+    if (totalBps <= 0) return [];
+
+    const hasMultiple = positive.length > 1;
+    let cumulativeLen = 0;
+
+    return positive.map(({ item, color }) => {
+      const fraction = Math.max(0, item.share_bps) / totalBps;
+      const arcLen = fraction * DONUT_CIRCUMFERENCE;
+      const gap = hasMultiple ? Math.min(2, arcLen * 0.2) : 0;
+      const dashLen = Math.max(0.5, arcLen - gap);
+      const offset = -cumulativeLen;
+      cumulativeLen += arcLen;
+
+      return {
+        item,
+        color,
+        dashLen,
+        offset,
+      };
+    });
+  }, [coloredItems]);
+
+  const hoveredEntry = useMemo(
+    () => coloredItems.find(({ item }) => item.key === hoveredKey) ?? null,
+    [coloredItems, hoveredKey],
+  );
+
   if (data.items.length === 0) {
     return (
       <div className="rounded-xl border border-dashed border-slate-800 bg-slate-950/40 p-6 text-center text-xs text-slate-400">
@@ -680,76 +665,260 @@ function SpendingBreakdownList({ data }: SpendingBreakdownListProps) {
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
-        <span>
-          {formatDate(data.date_from)} – {formatDate(data.date_to)}
-        </span>
-        <span>
-          Total:{' '}
-          <strong className="font-mono text-slate-100">
-            {formatMinorAmount(data.total_spent_minor, data.base_currency)}
-          </strong>{' '}
-          ({data.transaction_count}{' '}
-          {data.transaction_count === 1 ? 'transaction' : 'transactions'})
-        </span>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <span>
+            {formatDate(data.date_from)} – {formatDate(data.date_to)}
+          </span>
+          <span>
+            Total:{' '}
+            <strong className="font-mono text-slate-100">
+              {formatMinorAmount(data.total_spent_minor, data.base_currency)}
+            </strong>{' '}
+            ({data.transaction_count}{' '}
+            {data.transaction_count === 1 ? 'transaction' : 'transactions'})
+          </span>
+        </div>
+
+        <div
+          role="group"
+          aria-label="Spending breakdown display mode"
+          className="inline-flex w-fit rounded-lg border border-slate-800 bg-slate-950/70 p-0.5"
+        >
+          <button
+            type="button"
+            onClick={() => setViewMode('bars')}
+            aria-pressed={viewMode === 'bars'}
+            className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition ${
+              viewMode === 'bars'
+                ? 'bg-slate-800 text-emerald-300'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <BarChart3 className="h-3.5 w-3.5" />
+            <span>Bars</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode('donut')}
+            aria-pressed={viewMode === 'donut'}
+            className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition ${
+              viewMode === 'donut'
+                ? 'bg-slate-800 text-emerald-300'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <PieChart className="h-3.5 w-3.5" />
+            <span>Donut</span>
+          </button>
+        </div>
       </div>
 
-      <div className="max-h-80 space-y-2.5 overflow-y-auto pr-1">
-        {data.items.map((item, idx) => {
-          const barColor =
-            item.color ||
-            BUCKET_COLOR_PRESETS[idx % BUCKET_COLOR_PRESETS.length];
-          const widthPct = Math.min(100, Math.max(0, item.share_bps / 100));
-
-          return (
-            <div
-              key={item.key}
-              className="rounded-lg border border-slate-800/80 bg-slate-950/60 p-3"
+      {viewMode === 'donut' ? (
+        <div className="grid items-center gap-4 rounded-xl border border-slate-800/80 bg-slate-950/60 p-4 sm:grid-cols-[200px_minmax(0,1fr)]">
+          <div className="relative mx-auto h-[200px] w-[200px]">
+            <svg
+              viewBox={`0 0 ${DONUT_SIZE} ${DONUT_SIZE}`}
+              className="block h-full w-full select-none"
+              role="img"
+              aria-label="Spending breakdown donut chart"
+              onMouseLeave={() => setHoveredKey(null)}
             >
-              <div className="flex items-start justify-between gap-3 text-xs">
-                <div className="flex min-w-0 items-center gap-2">
-                  <span
-                    className="h-2.5 w-2.5 shrink-0 rounded-full"
-                    style={{ backgroundColor: barColor }}
-                  />
-                  <span className="truncate font-medium text-slate-100">
-                    {item.label}
-                  </span>
-                  {item.bucket_name && (
-                    <span className="hidden shrink-0 rounded border border-slate-800 bg-slate-900 px-1.5 py-0.5 text-[10px] text-slate-400 sm:inline">
-                      {item.bucket_name}
-                    </span>
-                  )}
-                </div>
+              <circle
+                cx={DONUT_CENTER}
+                cy={DONUT_CENTER}
+                r={DONUT_RADIUS}
+                fill="none"
+                stroke="#1e293b"
+                strokeWidth={DONUT_STROKE_WIDTH}
+              />
+              {donutSlices.map((slice) => {
+                const isSelected = hoveredKey === slice.item.key;
+                const isDimmed = hoveredKey !== null && !isSelected;
 
-                <div className="shrink-0 text-right">
-                  <span className="font-mono font-semibold tabular-nums text-slate-100">
-                    {formatMinorAmount(item.spent_minor, data.base_currency)}
-                  </span>
-                  <span className="ml-2 font-mono text-[11px] text-slate-400">
-                    {formatBpsPercent(item.share_bps)}
-                  </span>
-                </div>
-              </div>
-
-              <div className="mt-2 flex items-center gap-3">
-                <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-900">
-                  <div
-                    className="h-full rounded-full transition-all"
+                return (
+                  <circle
+                    key={slice.item.key}
+                    cx={DONUT_CENTER}
+                    cy={DONUT_CENTER}
+                    r={DONUT_RADIUS}
+                    fill="none"
+                    stroke={slice.color}
+                    strokeWidth={
+                      isSelected ? DONUT_STROKE_WIDTH + 4 : DONUT_STROKE_WIDTH
+                    }
+                    strokeDasharray={`${slice.dashLen.toFixed(3)} ${(DONUT_CIRCUMFERENCE - slice.dashLen).toFixed(3)}`}
+                    strokeDashoffset={slice.offset.toFixed(3)}
+                    transform={`rotate(-90 ${DONUT_CENTER} ${DONUT_CENTER})`}
+                    className="cursor-pointer outline-none"
                     style={{
-                      width: `${widthPct}%`,
-                      backgroundColor: barColor,
+                      opacity: isDimmed ? 0.35 : 1,
+                      filter: isSelected ? 'brightness(1.15)' : undefined,
+                      transition:
+                        'opacity 160ms ease, stroke-width 160ms ease, filter 160ms ease',
                     }}
+                    tabIndex={0}
+                    role="button"
+                    aria-label={`${slice.item.label}: ${formatMinorAmount(slice.item.spent_minor, data.base_currency)} (${formatBpsPercent(slice.item.share_bps)})`}
+                    onMouseEnter={() => setHoveredKey(slice.item.key)}
+                    onMouseLeave={() =>
+                      setHoveredKey((prev) =>
+                        prev === slice.item.key ? null : prev,
+                      )
+                    }
+                    onFocus={() => setHoveredKey(slice.item.key)}
+                    onBlur={() =>
+                      setHoveredKey((prev) =>
+                        prev === slice.item.key ? null : prev,
+                      )
+                    }
                   />
-                </div>
-                <span className="shrink-0 font-mono text-[11px] text-slate-500">
-                  {item.transaction_count}{' '}
-                  {item.transaction_count === 1 ? 'tx' : 'txs'}
-                </span>
-              </div>
+                );
+              })}
+            </svg>
+
+            <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-6 text-center">
+              {hoveredEntry ? (
+                <>
+                  <div className="flex max-w-full items-center justify-center gap-1.5">
+                    <span
+                      className="h-2 w-2 shrink-0 rounded-full"
+                      style={{ backgroundColor: hoveredEntry.color }}
+                    />
+                    <span className="truncate text-[11px] font-medium text-slate-200">
+                      {hoveredEntry.item.label}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 font-mono text-sm font-bold tabular-nums text-slate-100">
+                    {formatMinorAmount(
+                      hoveredEntry.item.spent_minor,
+                      data.base_currency,
+                    )}
+                  </div>
+                  <div className="font-mono text-[11px] text-emerald-300">
+                    {formatBpsPercent(hoveredEntry.item.share_bps)}
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="text-[11px] font-medium text-slate-400">
+                    Total Spent
+                  </div>
+                  <div className="mt-0.5 font-mono text-sm font-bold tabular-nums text-slate-100">
+                    {formatMinorAmount(
+                      data.total_spent_minor,
+                      data.base_currency,
+                    )}
+                  </div>
+                  <div className="text-[11px] text-slate-500">
+                    {data.items.length}{' '}
+                    {data.items.length === 1 ? 'group' : 'groups'}
+                  </div>
+                </>
+              )}
             </div>
-          );
-        })}
-      </div>
+          </div>
+
+          <div className="max-h-64 space-y-1.5 overflow-y-auto pr-1">
+            {coloredItems.map(({ item, color }) => {
+              const isSelected = hoveredKey === item.key;
+
+              return (
+                <div
+                  key={item.key}
+                  role="button"
+                  tabIndex={0}
+                  onMouseEnter={() => setHoveredKey(item.key)}
+                  onMouseLeave={() =>
+                    setHoveredKey((prev) => (prev === item.key ? null : prev))
+                  }
+                  onFocus={() => setHoveredKey(item.key)}
+                  onBlur={() =>
+                    setHoveredKey((prev) => (prev === item.key ? null : prev))
+                  }
+                  className={`flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-xs transition outline-none ${
+                    isSelected
+                      ? 'border-slate-600 bg-slate-800/80'
+                      : 'border-slate-800/80 bg-slate-900/60 hover:border-slate-700 hover:bg-slate-900'
+                  }`}
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span
+                      className="h-2.5 w-2.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: color }}
+                    />
+                    <span className="truncate font-medium text-slate-200">
+                      {item.label}
+                    </span>
+                  </div>
+                  <div className="shrink-0 font-mono tabular-nums">
+                    <span className="text-slate-100">
+                      {formatMinorAmount(item.spent_minor, data.base_currency)}
+                    </span>
+                    <span className="ml-2 text-[11px] text-slate-400">
+                      {formatBpsPercent(item.share_bps)}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : (
+        <div className="max-h-80 space-y-2.5 overflow-y-auto pr-1">
+          {coloredItems.map(({ item, color: barColor }) => {
+            const widthPct = Math.min(100, Math.max(0, item.share_bps / 100));
+
+            return (
+              <div
+                key={item.key}
+                className="rounded-lg border border-slate-800/80 bg-slate-950/60 p-3"
+              >
+                <div className="flex items-start justify-between gap-3 text-xs">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span
+                      className="h-2.5 w-2.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: barColor }}
+                    />
+                    <span className="truncate font-medium text-slate-100">
+                      {item.label}
+                    </span>
+                    {item.bucket_name && (
+                      <span className="hidden shrink-0 rounded border border-slate-800 bg-slate-900 px-1.5 py-0.5 text-[10px] text-slate-400 sm:inline">
+                        {item.bucket_name}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="shrink-0 text-right">
+                    <span className="font-mono font-semibold tabular-nums text-slate-100">
+                      {formatMinorAmount(item.spent_minor, data.base_currency)}
+                    </span>
+                    <span className="ml-2 font-mono text-[11px] text-slate-400">
+                      {formatBpsPercent(item.share_bps)}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="mt-2 flex items-center gap-3">
+                  <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-900">
+                    <div
+                      className="h-full rounded-full transition-all"
+                      style={{
+                        width: `${widthPct}%`,
+                        backgroundColor: barColor,
+                      }}
+                    />
+                  </div>
+                  <span className="shrink-0 font-mono text-[11px] text-slate-500">
+                    {item.transaction_count}{' '}
+                    {item.transaction_count === 1 ? 'tx' : 'txs'}
+                  </span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }
@@ -800,6 +969,12 @@ export function BudgetTab() {
     null,
   );
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [dismissedSuggestionKeys, setDismissedSuggestionKeys] = useState<
+    string[]
+  >([]);
+  const [addingSuggestionKey, setAddingSuggestionKey] = useState<string | null>(
+    null,
+  );
   const [spendingGroupBy, setSpendingGroupBy] =
     useState<SpendingGroupBy>('category');
   const [exportingFormat, setExportingFormat] = useState<'csv' | 'json' | null>(
@@ -829,6 +1004,11 @@ export function BudgetTab() {
         include_inactive: includeInactiveRecurring,
         period_date: selectedPeriodDate,
       }),
+  });
+
+  const recurringSuggestionsQuery = useQuery({
+    queryKey: ['recurring-items', 'suggestions'],
+    queryFn: api.listRecurringSuggestions,
   });
 
   const categoriesQuery = useQuery({
@@ -978,6 +1158,8 @@ export function BudgetTab() {
       setRecurringFormOpen(false);
       setEditingRecurringId(null);
       setRecurringFormError(null);
+      setAddingSuggestionKey(null);
+      void queryClient.invalidateQueries({ queryKey: ['recurring-items'] });
       invalidateBudgetQueries();
       setBanner({
         type: 'success',
@@ -985,7 +1167,13 @@ export function BudgetTab() {
       });
     },
     onError: (err) => {
-      setRecurringFormError(getErrorMessage(err));
+      const message = getErrorMessage(err);
+      setAddingSuggestionKey(null);
+      if (recurringFormOpen) {
+        setRecurringFormError(message);
+      } else {
+        setBanner({ type: 'error', message });
+      }
     },
   });
 
@@ -996,6 +1184,7 @@ export function BudgetTab() {
       setRecurringFormOpen(false);
       setEditingRecurringId(null);
       setRecurringFormError(null);
+      void queryClient.invalidateQueries({ queryKey: ['recurring-items'] });
       invalidateBudgetQueries();
       setBanner({
         type: 'success',
@@ -1011,6 +1200,7 @@ export function BudgetTab() {
     mutationFn: api.deleteRecurringItem,
     onSuccess: () => {
       setConfirmDeleteId(null);
+      void queryClient.invalidateQueries({ queryKey: ['recurring-items'] });
       invalidateBudgetQueries();
       setBanner({
         type: 'success',
@@ -1021,6 +1211,13 @@ export function BudgetTab() {
       setBanner({ type: 'error', message: getErrorMessage(err) });
     },
   });
+
+  const visibleSuggestions = useMemo(() => {
+    const dismissed = new Set(dismissedSuggestionKeys);
+    return (recurringSuggestionsQuery.data ?? []).filter(
+      (s) => !dismissed.has(s.key),
+    );
+  }, [recurringSuggestionsQuery.data, dismissedSuggestionKeys]);
 
   const totalEditableBps = useMemo(() => {
     let total = 0;
@@ -1173,6 +1370,47 @@ export function BudgetTab() {
     setRecurringForm(recurringItemToForm(item));
     setRecurringFormError(null);
     setRecurringFormOpen(true);
+  }
+
+  function openCustomizeSuggestion(suggestion: RecurringSuggestion) {
+    setEditingRecurringId(null);
+    setRecurringForm({
+      name: suggestion.name,
+      kind: suggestion.kind,
+      amountMajor: minorToMajorString(
+        suggestion.expected_amount_minor,
+        suggestion.currency,
+      ),
+      currency: suggestion.currency,
+      frequency: suggestion.frequency,
+      dueDay: suggestion.due_day !== null ? String(suggestion.due_day) : '',
+      nextDueDate: '',
+      categoryId: suggestion.category_id ?? '',
+      matchRuleId: '',
+      isActive: true,
+    });
+    setRecurringFormError(null);
+    setRecurringFormOpen(true);
+  }
+
+  function handleAddSuggestion(suggestion: RecurringSuggestion) {
+    setAddingSuggestionKey(suggestion.key);
+    createRecurringMutation.mutate({
+      name: suggestion.name,
+      kind: suggestion.kind,
+      expected_amount_minor: suggestion.expected_amount_minor,
+      currency: suggestion.currency,
+      frequency: suggestion.frequency,
+      due_day: suggestion.due_day,
+      category_id: suggestion.category_id,
+      is_active: true,
+    });
+  }
+
+  function handleDismissSuggestion(key: string) {
+    setDismissedSuggestionKeys((prev) =>
+      prev.includes(key) ? prev : [...prev, key],
+    );
   }
 
   function handleSubmitRecurring(e: FormEvent) {
@@ -2120,7 +2358,12 @@ export function BudgetTab() {
           </span>
         </div>
 
-        <BucketStackedBar buckets={buckets} />
+        <BudgetArcChart
+          buckets={buckets}
+          effectiveIncomeMinor={income.effective_income_minor}
+          totalSpentMinor={overview.total_spent_minor}
+          baseCurrency={overview.base_currency}
+        />
 
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           {buckets.map((bucket) => (
@@ -2276,6 +2519,101 @@ export function BudgetTab() {
             </button>
           </div>
         </div>
+
+        {/* Detected Recurring Patterns */}
+        {visibleSuggestions.length > 0 && (
+          <div className="space-y-3 rounded-xl border border-emerald-500/25 bg-emerald-950/20 p-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Sparkles className="h-4 w-4 text-emerald-400" />
+                <h3 className="text-sm font-semibold text-slate-100">
+                  Detected Recurring Patterns
+                </h3>
+                <span className="rounded-md border border-emerald-500/30 bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[11px] font-medium text-emerald-300">
+                  {visibleSuggestions.length}
+                </span>
+              </div>
+              <span className="text-xs text-slate-400">
+                Suggested from recent transaction history
+              </span>
+            </div>
+
+            <div className="divide-y divide-slate-800/80 overflow-hidden rounded-lg border border-slate-800/90 bg-slate-950/60">
+              {visibleSuggestions.map((suggestion) => {
+                const isAddingThis =
+                  createRecurringMutation.isPending &&
+                  addingSuggestionKey === suggestion.key;
+
+                return (
+                  <div
+                    key={suggestion.key}
+                    className="flex flex-col gap-3 p-3 sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-medium text-slate-100">
+                          {suggestion.name}
+                        </span>
+                        <span className="rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[11px] font-medium text-emerald-300">
+                          {suggestion.occurrence_count}x
+                        </span>
+                        <span className="rounded border border-slate-800 bg-slate-900 px-1.5 py-0.5 text-[11px] text-slate-300">
+                          {formatRecurringFrequencyLabel(suggestion.frequency)}
+                        </span>
+                        {suggestion.category_name && (
+                          <span className="rounded border border-slate-800 bg-slate-900 px-1.5 py-0.5 text-[11px] text-slate-400">
+                            {suggestion.category_name}
+                          </span>
+                        )}
+                      </div>
+                      <div className="font-mono text-xs font-semibold tabular-nums text-slate-200">
+                        {formatMinorAmount(
+                          suggestion.expected_amount_minor,
+                          suggestion.currency,
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleAddSuggestion(suggestion)}
+                        disabled={createRecurringMutation.isPending}
+                        className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-60"
+                      >
+                        {isAddingThis ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Plus className="h-3.5 w-3.5" />
+                        )}
+                        <span>{isAddingThis ? 'Adding…' : 'Add'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => openCustomizeSuggestion(suggestion)}
+                        disabled={createRecurringMutation.isPending}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-medium text-slate-200 transition hover:bg-slate-800 disabled:opacity-60"
+                      >
+                        <Pencil className="h-3 w-3" />
+                        <span>Customize</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleDismissSuggestion(suggestion.key)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-800 px-2 py-1 text-xs text-slate-400 transition hover:bg-slate-800 hover:text-slate-200"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                        <span>Dismiss</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* Create / Edit Recurring Item Form */}
         {recurringFormOpen && (
@@ -2629,6 +2967,15 @@ export function BudgetTab() {
                       >
                         {statusBadge.label}
                       </span>
+                      {item.matched_transaction_id && (
+                        <span
+                          title="Matched to transaction in this cycle"
+                          className="inline-flex items-center gap-1 rounded border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-0.5 text-[11px] font-medium text-emerald-300"
+                        >
+                          <CheckCircle2 className="h-3 w-3" />
+                          <span>Matched</span>
+                        </span>
+                      )}
                       {!item.is_active && (
                         <span className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[11px] text-slate-400">
                           Inactive

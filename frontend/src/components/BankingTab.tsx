@@ -37,6 +37,7 @@ import {
   getErrorMessage,
   maskAccountIdentifier,
 } from '../lib/format';
+import { BalanceHistoryChart } from './BalanceHistoryChart';
 
 export interface BankingBanner {
   type: 'success' | 'error';
@@ -1285,6 +1286,9 @@ export function BankingTab({
           </div>
         )}
       </section>
+
+      {/* Balance Over Time */}
+      <BalanceHistoryChart title="Account Balance History" />
 
       {/* Synced Accounts List */}
       <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">

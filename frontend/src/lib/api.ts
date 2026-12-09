@@ -63,6 +63,67 @@ export interface AdminUserSummary {
   created_at: string;
 }
 
+export interface RecurringSuggestion {
+  key: string;
+  name: string;
+  kind: 'bill' | 'subscription' | 'income' | string;
+  expected_amount_minor: number;
+  currency: string;
+  frequency: 'monthly' | 'quarterly' | 'yearly' | string;
+  due_day: number | null;
+  category_id: string | null;
+  category_name: string | null;
+  occurrence_count: number;
+  last_booking_date: string;
+  confidence: number;
+}
+
+export interface BalanceHistoryAccount {
+  id: string;
+  name: string;
+  account_type: string;
+  currency: string;
+  current_balance_minor: number;
+}
+
+export interface BalanceHistoryPoint {
+  date: string;
+  balance_minor: number;
+}
+
+export interface BalanceHistoryResponse {
+  base_currency: string;
+  date_from: string;
+  date_to: string;
+  current_balance_minor: number;
+  start_balance_minor: number;
+  change_minor: number;
+  change_bps: number | null;
+  accounts: BalanceHistoryAccount[];
+  points: BalanceHistoryPoint[];
+}
+
+export interface HealthMetric {
+  key: string;
+  label: string;
+  score: number;
+  weight_pct: number;
+  status: 'healthy' | 'caution' | 'warning' | string;
+  value_label: string;
+  target_label: string;
+  description: string;
+}
+
+export interface FinancialHealthResponse {
+  base_currency: string;
+  period_start: string;
+  period_end: string;
+  overall_score: number;
+  grade: string;
+  metrics: HealthMetric[];
+  insights: string[];
+}
+
 export interface AuthConfigResponse {
   allow_registration: boolean;
   email_enabled: boolean;
@@ -1441,6 +1502,29 @@ export const api = {
       `openflow-budget.${format}`,
     );
   },
+
+  listRecurringSuggestions: (): Promise<RecurringSuggestion[]> =>
+    request<RecurringSuggestion[]>('/api/v1/recurring-items/suggestions'),
+
+  getBalanceHistory: (params?: {
+    days?: number;
+    account_id?: string;
+  }): Promise<BalanceHistoryResponse> => {
+    const searchParams = new URLSearchParams();
+    if (params?.days !== undefined) {
+      searchParams.set('days', String(params.days));
+    }
+    if (params?.account_id) {
+      searchParams.set('account_id', params.account_id);
+    }
+    const qs = searchParams.toString();
+    return request<BalanceHistoryResponse>(
+      `/api/v1/analytics/balance-history${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  getFinancialHealth: (): Promise<FinancialHealthResponse> =>
+    request<FinancialHealthResponse>('/api/v1/analytics/financial-health'),
 
   getChangelog: (): Promise<ChangelogResponse> =>
     request<ChangelogResponse>('/api/v1/changelog'),

@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use chrono::{NaiveDate, Utc};
+use chrono::{Duration, NaiveDate, Utc};
 use serde::Serialize;
 use sqlx::PgPool;
 use utoipa::ToSchema;
@@ -8,7 +8,10 @@ use uuid::Uuid;
 
 use crate::{
     error::AppError,
-    services::budget::{compute_budget_cycle, ensure_active_plan},
+    services::{
+        budget::{compute_budget_cycle, ensure_active_plan, get_budget_overview},
+        fx::{convert_minor_amount, get_fx_rate},
+    },
 };
 
 #[derive(Debug, Clone, Serialize, ToSchema, PartialEq, Eq)]
@@ -54,6 +57,74 @@ pub struct CashflowTrendsResponse {
     pub average_income_minor: i64,
     pub average_expense_minor: i64,
     pub average_net_cashflow_minor: i64,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema, PartialEq, Eq)]
+pub struct BalanceHistoryPoint {
+    pub date: NaiveDate,
+    pub balance_minor: i64,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema, PartialEq, Eq)]
+pub struct BalanceHistoryAccount {
+    pub id: Uuid,
+    pub name: String,
+    pub account_type: String,
+    pub currency: String,
+    pub current_balance_minor: i64,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema, PartialEq, Eq)]
+pub struct BalanceHistoryResponse {
+    pub base_currency: String,
+    pub date_from: NaiveDate,
+    pub date_to: NaiveDate,
+    pub current_balance_minor: i64,
+    pub start_balance_minor: i64,
+    pub change_minor: i64,
+    pub change_bps: i32,
+    pub accounts: Vec<BalanceHistoryAccount>,
+    pub points: Vec<BalanceHistoryPoint>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema, PartialEq, Eq)]
+pub struct HealthMetric {
+    pub key: String,
+    pub label: String,
+    pub score: i32,
+    pub weight_pct: i32,
+    pub status: String,
+    pub value_label: String,
+    pub target_label: String,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema, PartialEq, Eq)]
+pub struct FinancialHealthResponse {
+    pub base_currency: String,
+    pub period_start: NaiveDate,
+    pub period_end: NaiveDate,
+    pub overall_score: i32,
+    pub grade: String,
+    pub metrics: Vec<HealthMetric>,
+    pub insights: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct FinancialHealthInput {
+    pub base_currency: String,
+    pub period_start: NaiveDate,
+    pub period_end: NaiveDate,
+    pub avg_income_minor: i64,
+    pub avg_expense_minor: i64,
+    pub avg_net_cashflow_minor: i64,
+    pub liquid_cash_minor: i64,
+    pub unpaid_credit_card_minor: i64,
+    pub effective_monthly_income_minor: i64,
+    pub monthly_recurring_bills_minor: i64,
+    pub total_spent_minor: i64,
+    pub uncategorized_spent_minor: i64,
+    pub bucket_utilizations_bps: Vec<(String, i32)>,
 }
 
 #[derive(Debug, Clone)]
@@ -486,12 +557,554 @@ pub async fn get_cashflow_trends(
     ))
 }
 
+#[derive(sqlx::FromRow)]
+struct BalanceAccountRow {
+    id: Uuid,
+    name: String,
+    account_type: String,
+    currency: String,
+    booked_balance_minor: i64,
+}
+
+#[derive(sqlx::FromRow)]
+struct BalanceTxRow {
+    booking_date: NaiveDate,
+    base_amount_minor: i64,
+}
+
+#[derive(sqlx::FromRow)]
+struct HealthAccountRow {
+    account_type: String,
+    currency: String,
+    booked_balance_minor: i64,
+}
+
+#[derive(sqlx::FromRow)]
+struct HealthRecurringRow {
+    kind: String,
+    expected_amount_minor: i64,
+    currency: String,
+    frequency: String,
+}
+
+/// Reconstructs daily balance points in chronological order by walking backwards from `date_to`
+/// down to `date_from` using `daily_net_changes`.
+pub fn compute_balance_series(
+    current_balance_minor: i64,
+    daily_net_changes: &HashMap<NaiveDate, i64>,
+    date_from: NaiveDate,
+    date_to: NaiveDate,
+) -> Vec<BalanceHistoryPoint> {
+    if date_from > date_to {
+        return Vec::new();
+    }
+
+    let total_days = (date_to - date_from).num_days() as usize + 1;
+    let mut points = Vec::with_capacity(total_days);
+    let mut running_balance = current_balance_minor;
+    let mut day = date_to;
+
+    loop {
+        points.push(BalanceHistoryPoint {
+            date: day,
+            balance_minor: running_balance,
+        });
+        if day == date_from {
+            break;
+        }
+        let net_change = daily_net_changes.get(&day).copied().unwrap_or(0);
+        running_balance -= net_change;
+        day -= Duration::days(1);
+    }
+
+    points.reverse();
+    points
+}
+
+pub async fn get_balance_history(
+    db: &PgPool,
+    user_id: Uuid,
+    base_currency: &str,
+    days: Option<i64>,
+    account_id: Option<Uuid>,
+) -> Result<BalanceHistoryResponse, AppError> {
+    let clamped_days = days.unwrap_or(90).clamp(7, 365);
+    let today = Utc::now().date_naive();
+    let date_from = today - Duration::days(clamped_days);
+
+    let account_rows = sqlx::query_as::<_, BalanceAccountRow>(
+        r#"
+        SELECT id,
+               COALESCE(NULLIF(TRIM(display_name), ''), name) AS name,
+               account_type,
+               TRIM(currency) AS currency,
+               booked_balance_minor
+        FROM accounts
+        WHERE user_id = $1
+          AND is_archived = false
+          AND ($2::UUID IS NULL OR id = $2)
+        ORDER BY created_at ASC, name ASC
+        "#,
+    )
+    .bind(user_id)
+    .bind(account_id)
+    .fetch_all(db)
+    .await?;
+
+    if account_id.is_some() && account_rows.is_empty() {
+        return Err(AppError::NotFound("Account not found.".to_string()));
+    }
+
+    let mut accounts = Vec::with_capacity(account_rows.len());
+    let mut account_ids = Vec::with_capacity(account_rows.len());
+    let mut current_balance_minor = 0_i64;
+
+    for acct in account_rows {
+        let fx = get_fx_rate(db, today, &acct.currency, base_currency).await?;
+        let converted = convert_minor_amount(
+            acct.booked_balance_minor,
+            &acct.currency,
+            base_currency,
+            fx.rate,
+        );
+        current_balance_minor += converted;
+        account_ids.push(acct.id);
+        accounts.push(BalanceHistoryAccount {
+            id: acct.id,
+            name: acct.name,
+            account_type: acct.account_type,
+            currency: acct.currency,
+            current_balance_minor: converted,
+        });
+    }
+
+    let mut daily_net_changes: HashMap<NaiveDate, i64> = HashMap::new();
+    if !account_ids.is_empty() {
+        let tx_rows = sqlx::query_as::<_, BalanceTxRow>(
+            r#"
+            SELECT booking_date, base_amount_minor
+            FROM transactions
+            WHERE user_id = $1
+              AND account_id = ANY($2)
+              AND status = 'booked'
+              AND booking_date > $3
+              AND booking_date <= $4
+            "#,
+        )
+        .bind(user_id)
+        .bind(&account_ids)
+        .bind(date_from)
+        .bind(today)
+        .fetch_all(db)
+        .await?;
+
+        for row in tx_rows {
+            *daily_net_changes.entry(row.booking_date).or_insert(0) += row.base_amount_minor;
+        }
+    }
+
+    let points =
+        compute_balance_series(current_balance_minor, &daily_net_changes, date_from, today);
+    let start_balance_minor = points
+        .first()
+        .map(|p| p.balance_minor)
+        .unwrap_or(current_balance_minor);
+    let change_minor = current_balance_minor - start_balance_minor;
+    let change_bps = if start_balance_minor != 0 {
+        ((change_minor as i128 * 10_000) / start_balance_minor.abs() as i128)
+            .clamp(i32::MIN as i128, i32::MAX as i128) as i32
+    } else {
+        0
+    };
+
+    Ok(BalanceHistoryResponse {
+        base_currency: base_currency.to_string(),
+        date_from,
+        date_to: today,
+        current_balance_minor,
+        start_balance_minor,
+        change_minor,
+        change_bps,
+        accounts,
+        points,
+    })
+}
+
+fn metric_status(score: i32) -> String {
+    if score >= 70 {
+        "healthy".to_string()
+    } else if score >= 45 {
+        "caution".to_string()
+    } else {
+        "warning".to_string()
+    }
+}
+
+/// Pure scorer computing the 5 financial health metrics, weighted overall score, grade, and insights.
+pub fn compute_financial_health(input: &FinancialHealthInput) -> FinancialHealthResponse {
+    // 1. Savings rate (weight 25)
+    let (savings_score, savings_value_label, savings_pct_opt) = if input.avg_income_minor <= 0 {
+        (0, "No income".to_string(), None)
+    } else {
+        let rate = input.avg_net_cashflow_minor as f64 / input.avg_income_minor as f64;
+        let score = if rate >= 0.20 {
+            100
+        } else if rate >= 0.0 {
+            (20.0 + (rate / 0.20) * 80.0).round() as i32
+        } else {
+            0
+        }
+        .clamp(0, 100);
+        let pct = rate * 100.0;
+        (score, format!("{pct:.1}%"), Some(pct))
+    };
+
+    // 2. Emergency runway (weight 25)
+    let (runway_score, runway_value_label, runway_months_opt) = if input.liquid_cash_minor <= 0 {
+        (0, "0.0 mo".to_string(), Some(0.0))
+    } else if input.avg_expense_minor <= 0 {
+        (100, "6.0+ mo".to_string(), None)
+    } else {
+        let months = input.liquid_cash_minor as f64 / input.avg_expense_minor as f64;
+        let score = if months >= 6.0 {
+            100.0
+        } else if months >= 3.0 {
+            70.0 + ((months - 3.0) / 3.0) * 30.0
+        } else if months >= 1.0 {
+            40.0 + ((months - 1.0) / 2.0) * 30.0
+        } else {
+            months * 40.0
+        }
+        .round()
+        .clamp(0.0, 100.0) as i32;
+        (score, format!("{months:.1} mo"), Some(months))
+    };
+
+    // 3. Budget discipline (weight 20)
+    let mut overrun_names = Vec::new();
+    let mut overrun_penalty = 0.0_f64;
+    for (name, util_bps) in &input.bucket_utilizations_bps {
+        if *util_bps > 10_000 {
+            overrun_names.push(name.clone());
+            let excess_ratio = (*util_bps - 10_000) as f64 / 10_000.0;
+            overrun_penalty += 10.0 + excess_ratio * 30.0;
+        }
+    }
+    let uncat_ratio = if input.total_spent_minor > 0 {
+        (input.uncategorized_spent_minor.max(0) as f64 / input.total_spent_minor as f64)
+            .clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let uncat_penalty = uncat_ratio * 60.0;
+    let discipline_score = (100.0 - overrun_penalty - uncat_penalty)
+        .round()
+        .clamp(0.0, 100.0) as i32;
+    let uncat_pct = uncat_ratio * 100.0;
+    let discipline_value_label = format!(
+        "{} overrun(s), {:.0}% uncat.",
+        overrun_names.len(),
+        uncat_pct
+    );
+
+    // 4. Credit coverage (weight 15)
+    let (credit_score, credit_value_label, credit_ratio_opt) = if input.unpaid_credit_card_minor
+        <= 0
+    {
+        (100, "Debt-free".to_string(), None)
+    } else {
+        let ratio =
+            input.liquid_cash_minor.max(0) as f64 / input.unpaid_credit_card_minor as f64;
+        let score = if ratio >= 3.0 {
+            95
+        } else if ratio >= 1.0 {
+            (60.0 + ((ratio - 1.0) / 2.0) * 35.0).round() as i32
+        } else {
+            15
+        };
+        (score, format!("{ratio:.1}x"), Some(ratio))
+    };
+
+    // 5. Fixed costs ratio (weight 15)
+    let (fixed_score, fixed_value_label, fixed_pct_opt) =
+        if input.effective_monthly_income_minor <= 0 {
+            if input.monthly_recurring_bills_minor <= 0 {
+                (100, "0.0%".to_string(), Some(0.0))
+            } else {
+                (15, "No income set".to_string(), None)
+            }
+        } else {
+            let ratio = input.monthly_recurring_bills_minor.max(0) as f64
+                / input.effective_monthly_income_minor as f64;
+            let score = if ratio <= 0.50 {
+                100.0
+            } else if ratio <= 0.70 {
+                100.0 - ((ratio - 0.50) / 0.20) * 50.0
+            } else if ratio <= 0.80 {
+                50.0 - ((ratio - 0.70) / 0.10) * 35.0
+            } else {
+                15.0
+            }
+            .round()
+            .clamp(0.0, 100.0) as i32;
+            let pct = ratio * 100.0;
+            (score, format!("{pct:.1}%"), Some(pct))
+        };
+
+    let metrics = vec![
+        HealthMetric {
+            key: "savings_rate".to_string(),
+            label: "Savings Rate".to_string(),
+            score: savings_score,
+            weight_pct: 25,
+            status: metric_status(savings_score),
+            value_label: savings_value_label,
+            target_label: ">= 20%".to_string(),
+            description: "Average net cashflow relative to income over the last 3 budget periods."
+                .to_string(),
+        },
+        HealthMetric {
+            key: "emergency_runway".to_string(),
+            label: "Emergency Runway".to_string(),
+            score: runway_score,
+            weight_pct: 25,
+            status: metric_status(runway_score),
+            value_label: runway_value_label,
+            target_label: ">= 6.0 mo".to_string(),
+            description:
+                "Months of average monthly expenses covered by checking and savings balances."
+                    .to_string(),
+        },
+        HealthMetric {
+            key: "budget_discipline".to_string(),
+            label: "Budget Discipline".to_string(),
+            score: discipline_score,
+            weight_pct: 20,
+            status: metric_status(discipline_score),
+            value_label: discipline_value_label,
+            target_label: "0 overruns, <10% uncat.".to_string(),
+            description:
+                "Adherence to bucket allocations and share of categorized expenses this period."
+                    .to_string(),
+        },
+        HealthMetric {
+            key: "credit_coverage".to_string(),
+            label: "Credit Coverage".to_string(),
+            score: credit_score,
+            weight_pct: 15,
+            status: metric_status(credit_score),
+            value_label: credit_value_label,
+            target_label: "Debt-free or >= 3.0x".to_string(),
+            description:
+                "Liquid checking and savings cash relative to unpaid credit card balances."
+                    .to_string(),
+        },
+        HealthMetric {
+            key: "fixed_costs_ratio".to_string(),
+            label: "Fixed Costs Ratio".to_string(),
+            score: fixed_score,
+            weight_pct: 15,
+            status: metric_status(fixed_score),
+            value_label: fixed_value_label,
+            target_label: "<= 50%".to_string(),
+            description:
+                "Monthly equivalent of active recurring bills and subscriptions versus effective income."
+                    .to_string(),
+        },
+    ];
+
+    let weighted_sum: i32 = metrics.iter().map(|m| m.score * m.weight_pct).sum();
+    let overall_score = ((weighted_sum + 50) / 100).clamp(0, 100);
+    let grade = if overall_score >= 80 {
+        "Excellent".to_string()
+    } else if overall_score >= 65 {
+        "Good".to_string()
+    } else if overall_score >= 45 {
+        "Fair".to_string()
+    } else {
+        "Needs Attention".to_string()
+    };
+
+    let mut insights = Vec::new();
+    match savings_pct_opt {
+        None => insights.push(
+            "No income recorded across the last 3 periods; categorize income transactions to track your savings rate.".to_string(),
+        ),
+        Some(pct) if savings_score < 70 => insights.push(format!(
+            "Your 3-period average savings rate is {pct:.1}%, below the 20.0% target."
+        )),
+        Some(pct) => insights.push(format!(
+            "Strong savings rate: you saved {pct:.1}% of income on average over the last 3 periods."
+        )),
+    }
+
+    if let Some(months) = runway_months_opt {
+        if months < 3.0 {
+            insights.push(format!(
+                "Liquid reserves cover {months:.1} months of average expenses; aim for 3–6 months."
+            ));
+        } else if months >= 6.0 {
+            insights.push(format!(
+                "Emergency reserves cover {months:.1} months of expenses, exceeding the 6.0-month benchmark."
+            ));
+        }
+    }
+
+    if !overrun_names.is_empty() {
+        insights.push(format!(
+            "{} budget bucket(s) exceeded 100% utilization ({}); review spending in those categories.",
+            overrun_names.len(),
+            overrun_names.join(", ")
+        ));
+    } else if uncat_pct >= 15.0 {
+        insights.push(format!(
+            "{uncat_pct:.0}% of current-period expenses are uncategorized; categorizing them sharpens budget tracking."
+        ));
+    }
+
+    if let Some(ratio) = credit_ratio_opt {
+        if ratio < 1.0 {
+            insights.push(format!(
+                "Liquid cash covers only {ratio:.1}x of your unpaid credit card debt; prioritize paying down card balances."
+            ));
+        }
+    }
+
+    if let Some(pct) = fixed_pct_opt {
+        if pct > 50.0 {
+            insights.push(format!(
+                "Recurring bills and subscriptions consume {pct:.1}% of effective monthly income (target <= 50%)."
+            ));
+        }
+    } else {
+        insights.push(
+            "Active recurring bills exist without an effective monthly income configured in your budget plan.".to_string(),
+        );
+    }
+
+    if insights.len() < 2 {
+        insights.push(format!(
+            "Overall financial health score is {overall_score}/100 ({grade}) with {uncat_pct:.0}% uncategorized spending."
+        ));
+    }
+    insights.truncate(4);
+
+    FinancialHealthResponse {
+        base_currency: input.base_currency.clone(),
+        period_start: input.period_start,
+        period_end: input.period_end,
+        overall_score,
+        grade,
+        metrics,
+        insights,
+    }
+}
+
+pub async fn get_financial_health(
+    db: &PgPool,
+    user_id: Uuid,
+    base_currency: &str,
+) -> Result<FinancialHealthResponse, AppError> {
+    let today = Utc::now().date_naive();
+    let overview = get_budget_overview(db, user_id, base_currency, None).await?;
+    let trends = get_cashflow_trends(db, user_id, base_currency, Some(3), None, true).await?;
+
+    let account_rows = sqlx::query_as::<_, HealthAccountRow>(
+        r#"
+        SELECT account_type, TRIM(currency) AS currency, booked_balance_minor
+        FROM accounts
+        WHERE user_id = $1
+          AND is_archived = false
+        "#,
+    )
+    .bind(user_id)
+    .fetch_all(db)
+    .await?;
+
+    let mut liquid_cash_minor = 0_i64;
+    let mut unpaid_credit_card_minor = 0_i64;
+    for acct in account_rows {
+        let fx = get_fx_rate(db, today, &acct.currency, base_currency).await?;
+        let balance_base = convert_minor_amount(
+            acct.booked_balance_minor,
+            &acct.currency,
+            base_currency,
+            fx.rate,
+        );
+        match acct.account_type.as_str() {
+            "checking" | "savings" => liquid_cash_minor += balance_base,
+            "credit_card" => unpaid_credit_card_minor += (-balance_base).max(0),
+            _ => {}
+        }
+    }
+
+    let recurring_rows = sqlx::query_as::<_, HealthRecurringRow>(
+        r#"
+        SELECT kind, expected_amount_minor, TRIM(currency) AS currency, frequency
+        FROM recurring_items
+        WHERE user_id = $1
+          AND is_active = true
+        "#,
+    )
+    .bind(user_id)
+    .fetch_all(db)
+    .await?;
+
+    let mut monthly_recurring_bills_minor = 0_i64;
+    for item in recurring_rows {
+        if !matches!(item.kind.as_str(), "bill" | "subscription") {
+            continue;
+        }
+        let fx = get_fx_rate(db, today, &item.currency, base_currency).await?;
+        let converted = convert_minor_amount(
+            item.expected_amount_minor,
+            &item.currency,
+            base_currency,
+            fx.rate,
+        )
+        .max(0);
+        let monthly_equiv = match item.frequency.trim().to_ascii_lowercase().as_str() {
+            "quarterly" => converted / 3,
+            "yearly" => converted / 12,
+            _ => converted,
+        };
+        monthly_recurring_bills_minor += monthly_equiv;
+    }
+
+    let bucket_utilizations_bps = overview
+        .buckets
+        .iter()
+        .map(|b| (b.name.clone(), b.utilization_bps))
+        .collect();
+
+    Ok(compute_financial_health(&FinancialHealthInput {
+        base_currency: base_currency.to_string(),
+        period_start: overview.period.period_start,
+        period_end: overview.period.period_end,
+        avg_income_minor: trends.average_income_minor,
+        avg_expense_minor: trends.average_expense_minor,
+        avg_net_cashflow_minor: trends.average_net_cashflow_minor,
+        liquid_cash_minor,
+        unpaid_credit_card_minor,
+        effective_monthly_income_minor: overview.income.effective_income_minor,
+        monthly_recurring_bills_minor,
+        total_spent_minor: overview.total_spent_minor,
+        uncategorized_spent_minor: overview.uncategorized_spent_minor,
+        bucket_utilizations_bps,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use chrono::NaiveDate;
     use uuid::Uuid;
 
-    use super::{AnalyticsTxRow, aggregate_cashflow_trends, aggregate_spending_breakdown};
+    use super::{
+        AnalyticsTxRow, FinancialHealthInput, aggregate_cashflow_trends,
+        aggregate_spending_breakdown, compute_balance_series, compute_financial_health,
+    };
 
     fn sample_tx(
         date: NaiveDate,
@@ -573,5 +1186,184 @@ mod tests {
         assert_eq!(trends.average_income_minor, 4_500_00);
         assert_eq!(trends.average_expense_minor, 1_750_00);
         assert_eq!(trends.average_net_cashflow_minor, 2_750_00);
+    }
+
+    #[test]
+    fn balance_series_walks_backwards_chronologically() {
+        let d1 = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+        let d2 = NaiveDate::from_ymd_opt(2026, 12, 2).unwrap();
+        let d3 = NaiveDate::from_ymd_opt(2026, 12, 3).unwrap();
+        let d4 = NaiveDate::from_ymd_opt(2026, 12, 4).unwrap();
+
+        let mut net = HashMap::new();
+        net.insert(d1, 9_999_00); // outside (date_from + 1..=date_to), should not be subtracted
+        net.insert(d2, 2_000_00);
+        net.insert(d4, -500_00);
+
+        let points = compute_balance_series(10_000_00, &net, d1, d4);
+        assert_eq!(points.len(), 4);
+        assert_eq!(points[0].date, d1);
+        assert_eq!(points[0].balance_minor, 8_500_00);
+        assert_eq!(points[1].date, d2);
+        assert_eq!(points[1].balance_minor, 10_500_00);
+        assert_eq!(points[2].date, d3);
+        assert_eq!(points[2].balance_minor, 10_500_00);
+        assert_eq!(points[3].date, d4);
+        assert_eq!(points[3].balance_minor, 10_000_00);
+    }
+
+    #[test]
+    fn financial_health_scores_healthy_and_edge_cases() {
+        let start = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+        let end = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+
+        let healthy = compute_financial_health(&FinancialHealthInput {
+            base_currency: "NOK".to_string(),
+            period_start: start,
+            period_end: end,
+            avg_income_minor: 50_000_00,
+            avg_expense_minor: 30_000_00,
+            avg_net_cashflow_minor: 20_000_00, // 40% savings
+            liquid_cash_minor: 240_000_00,     // 8m runway
+            unpaid_credit_card_minor: 0,
+            effective_monthly_income_minor: 50_000_00,
+            monthly_recurring_bills_minor: 15_000_00, // 30% fixed
+            total_spent_minor: 20_000_00,
+            uncategorized_spent_minor: 0,
+            bucket_utilizations_bps: vec![("Needs".to_string(), 8_000), ("Wants".to_string(), 6_000)],
+        });
+        assert_eq!(healthy.overall_score, 100);
+        assert_eq!(healthy.grade, "Excellent");
+        assert_eq!(healthy.metrics.len(), 5);
+        assert!(healthy.metrics.iter().all(|m| m.status == "healthy"));
+        assert!((2..=4).contains(&healthy.insights.len()));
+
+        // Zero expenses with positive liquid cash => 100 runway; negative savings => 0;
+        // >80% fixed costs => 15; <1x CC coverage => 15; bucket overrun + uncategorized penalty.
+        let stressed = compute_financial_health(&FinancialHealthInput {
+            base_currency: "NOK".to_string(),
+            period_start: start,
+            period_end: end,
+            avg_income_minor: 20_000_00,
+            avg_expense_minor: 0,
+            avg_net_cashflow_minor: -5_000_00,
+            liquid_cash_minor: 5_000_00,
+            unpaid_credit_card_minor: 10_000_00, // 0.5x -> 15
+            effective_monthly_income_minor: 20_000_00,
+            monthly_recurring_bills_minor: 18_000_00, // 90% -> 15
+            total_spent_minor: 10_000_00,
+            uncategorized_spent_minor: 5_000_00, // 50% uncat (-30)
+            bucket_utilizations_bps: vec![("Needs".to_string(), 15_000)], // -25
+        });
+        let map: HashMap<&str, i32> = stressed
+            .metrics
+            .iter()
+            .map(|m| (m.key.as_str(), m.score))
+            .collect();
+        assert_eq!(map["savings_rate"], 0);
+        assert_eq!(map["emergency_runway"], 100);
+        assert_eq!(map["budget_discipline"], 45);
+        assert_eq!(map["credit_coverage"], 15);
+        assert_eq!(map["fixed_costs_ratio"], 15);
+        assert_eq!(stressed.grade, "Needs Attention");
+        assert!((2..=4).contains(&stressed.insights.len()));
+
+        // Zero income & zero bills edge case
+        let empty = compute_financial_health(&FinancialHealthInput {
+            base_currency: "NOK".to_string(),
+            period_start: start,
+            period_end: end,
+            avg_income_minor: 0,
+            avg_expense_minor: 0,
+            avg_net_cashflow_minor: 0,
+            liquid_cash_minor: 0,
+            unpaid_credit_card_minor: 0,
+            effective_monthly_income_minor: 0,
+            monthly_recurring_bills_minor: 0,
+            total_spent_minor: 0,
+            uncategorized_spent_minor: 0,
+            bucket_utilizations_bps: vec![],
+        });
+        let empty_map: HashMap<&str, i32> = empty
+            .metrics
+            .iter()
+            .map(|m| (m.key.as_str(), m.score))
+            .collect();
+        assert_eq!(empty_map["savings_rate"], 0);
+        assert_eq!(empty_map["emergency_runway"], 0);
+        assert_eq!(empty_map["budget_discipline"], 100);
+        assert_eq!(empty_map["credit_coverage"], 100);
+        assert_eq!(empty_map["fixed_costs_ratio"], 100);
+        assert!((2..=4).contains(&empty.insights.len()));
+    }
+
+    #[test]
+    fn financial_health_anchor_points_and_grades() {
+        let start = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+        let end = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+
+        // Check mid-range anchor points:
+        // savings_rate = 0% -> 20
+        // emergency_runway = 3.0m -> 70
+        // budget_discipline = 100
+        // credit_coverage = 1.0x -> 60
+        // fixed_costs_ratio = 70% -> 50
+        let mid = compute_financial_health(&FinancialHealthInput {
+            base_currency: "NOK".to_string(),
+            period_start: start,
+            period_end: end,
+            avg_income_minor: 40_000_00,
+            avg_expense_minor: 40_000_00,
+            avg_net_cashflow_minor: 0,
+            liquid_cash_minor: 120_000_00,
+            unpaid_credit_card_minor: 120_000_00,
+            effective_monthly_income_minor: 40_000_00,
+            monthly_recurring_bills_minor: 28_000_00,
+            total_spent_minor: 30_000_00,
+            uncategorized_spent_minor: 0,
+            bucket_utilizations_bps: vec![("Needs".to_string(), 9_000)],
+        });
+        let mid_map: HashMap<&str, i32> = mid
+            .metrics
+            .iter()
+            .map(|m| (m.key.as_str(), m.score))
+            .collect();
+        assert_eq!(mid_map["savings_rate"], 20);
+        assert_eq!(mid_map["emergency_runway"], 70);
+        assert_eq!(mid_map["budget_discipline"], 100);
+        assert_eq!(mid_map["credit_coverage"], 60);
+        assert_eq!(mid_map["fixed_costs_ratio"], 50);
+        // Weighted: (20*25 + 70*25 + 100*20 + 60*15 + 50*15) / 100 = 5900 / 100 = 59 ("Fair")
+        assert_eq!(mid.overall_score, 59);
+        assert_eq!(mid.grade, "Fair");
+
+        // 1m runway -> 40, 3x CC coverage -> 95, 60% fixed costs -> 75, 20% savings -> 100
+        let good = compute_financial_health(&FinancialHealthInput {
+            base_currency: "NOK".to_string(),
+            period_start: start,
+            period_end: end,
+            avg_income_minor: 50_000_00,
+            avg_expense_minor: 40_000_00,
+            avg_net_cashflow_minor: 10_000_00,
+            liquid_cash_minor: 40_000_00,
+            unpaid_credit_card_minor: 10_000_00, // 4x >= 3x -> 95
+            effective_monthly_income_minor: 50_000_00,
+            monthly_recurring_bills_minor: 30_000_00, // 60% -> 75
+            total_spent_minor: 40_000_00,
+            uncategorized_spent_minor: 0,
+            bucket_utilizations_bps: vec![],
+        });
+        let good_map: HashMap<&str, i32> = good
+            .metrics
+            .iter()
+            .map(|m| (m.key.as_str(), m.score))
+            .collect();
+        assert_eq!(good_map["savings_rate"], 100);
+        assert_eq!(good_map["emergency_runway"], 40);
+        assert_eq!(good_map["credit_coverage"], 95);
+        assert_eq!(good_map["fixed_costs_ratio"], 75);
+        // Weighted: (100*25 + 40*25 + 100*20 + 95*15 + 75*15) / 100 = 8050 / 100 = 81 -> Excellent
+        assert_eq!(good.overall_score, 81);
+        assert_eq!(good.grade, "Excellent");
     }
 }
