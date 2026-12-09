@@ -14,7 +14,6 @@ import {
   X,
 } from 'lucide-react';
 import { type FormEvent, useEffect, useState } from 'react';
-import { createPortal } from 'react-dom';
 import {
   type ApiTokenSummary,
   type CreateApiTokenResponse,
@@ -24,6 +23,7 @@ import {
 } from '../lib/api';
 import { formatDate, getErrorMessage } from '../lib/format';
 import { AuditLogsPanel } from './AuditLogsPanel';
+import { Modal } from './Modal';
 
 type TokensSubTab = 'tokens' | 'audit';
 
@@ -679,46 +679,41 @@ export function TokensTab() {
       )}
 
       {/* Create Token Modal */}
-      {isCreateOpen &&
-        createPortal(
-          <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
-          onClick={() => {
-            if (!createMutation.isPending) setIsCreateOpen(false);
-          }}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="create-token-title"
-            className="w-full max-w-lg rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
+      <Modal
+        open={isCreateOpen}
+        onClose={() => {
+          if (!createMutation.isPending) setIsCreateOpen(false);
+        }}
+        closeDisabled={createMutation.isPending}
+        labelledBy="create-token-title"
+        alignBottomOnMobile={false}
+        panelClassName="w-full max-w-lg rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-2xl"
+      >
+        <div className="flex items-start justify-between gap-4">
+          <div>
+            <h2
+              id="create-token-title"
+              className="text-lg font-semibold text-slate-50"
+            >
+              Create API Token
+            </h2>
+            <p className="mt-1 text-xs text-slate-400">
+              Grant least-privilege scopes for external scripts or MCP
+              clients.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={createMutation.isPending}
+            onClick={() => setIsCreateOpen(false)}
+            aria-label="Close modal"
+            className="rounded-md p-1 text-slate-400 transition hover:bg-slate-800 hover:text-slate-200"
           >
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <h2
-                  id="create-token-title"
-                  className="text-lg font-semibold text-slate-50"
-                >
-                  Create API Token
-                </h2>
-                <p className="mt-1 text-xs text-slate-400">
-                  Grant least-privilege scopes for external scripts or MCP
-                  clients.
-                </p>
-              </div>
-              <button
-                type="button"
-                disabled={createMutation.isPending}
-                onClick={() => setIsCreateOpen(false)}
-                aria-label="Close modal"
-                className="rounded-md p-1 text-slate-400 transition hover:bg-slate-800 hover:text-slate-200"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
+            <X className="h-5 w-5" />
+          </button>
+        </div>
 
-            {(formError || createMutation.error) && (
+        {(formError || createMutation.error) && (
               <div
                 role="alert"
                 className="mt-4 flex items-start gap-2.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200"
@@ -871,10 +866,7 @@ export function TokensTab() {
                 </button>
               </div>
             </form>
-          </div>
-        </div>,
-          document.body,
-        )}
+      </Modal>
     </div>
   );
 }

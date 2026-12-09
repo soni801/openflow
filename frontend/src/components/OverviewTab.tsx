@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   Activity,
@@ -314,6 +315,30 @@ export function OverviewTab({
     retry: 1,
   });
 
+  const [ringAnimated, setRingAnimated] = useState(false);
+
+  useEffect(() => {
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    ) {
+      setRingAnimated(true);
+      return;
+    }
+    let f1 = 0;
+    let f2 = 0;
+    f1 = window.requestAnimationFrame(() => {
+      f2 = window.requestAnimationFrame(() => {
+        setRingAnimated(true);
+      });
+    });
+    return () => {
+      window.cancelAnimationFrame(f1);
+      window.cancelAnimationFrame(f2);
+    };
+  }, []);
+
   const budget = budgetQuery.data;
   const health = healthQuery.data;
   const balanceHistory = balanceHistoryQuery.data;
@@ -363,7 +388,10 @@ export function OverviewTab({
   return (
     <div className="space-y-6">
       {/* 1. Greeting Header */}
-      <header className="flex flex-col gap-4 rounded-xl border border-slate-800 bg-slate-900/70 p-5 sm:flex-row sm:items-center sm:justify-between">
+      <header
+        className="animate-stagger-in flex flex-col gap-4 rounded-xl border border-slate-800 bg-slate-900/70 p-5 sm:flex-row sm:items-center sm:justify-between"
+        style={{ animationDelay: '0ms' }}
+      >
         <div className="flex items-center gap-3.5">
           <UserAvatar
             name={user.display_name}
@@ -417,7 +445,8 @@ export function OverviewTab({
       {/* 2. 4 KPI Summary Cards */}
       <section
         aria-label="Key financial metrics"
-        className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4"
+        className="animate-stagger-in grid gap-4 sm:grid-cols-2 xl:grid-cols-4"
+        style={{ animationDelay: '60ms' }}
       >
         {/* Safe-to-Spend */}
         <div className="flex flex-col justify-between rounded-xl border border-slate-800 bg-gradient-to-br from-slate-900 via-slate-900 to-emerald-950/20 p-4">
@@ -646,10 +675,15 @@ export function OverviewTab({
       </section>
 
       {/* Balance Over Time */}
-      <BalanceHistoryChart compact title="Balance Over Time" />
+      <div className="animate-stagger-in" style={{ animationDelay: '120ms' }}>
+        <BalanceHistoryChart compact title="Balance Over Time" />
+      </div>
 
       {/* Budget Snapshot & Financial Health */}
-      <div className="grid gap-6 lg:grid-cols-2">
+      <div
+        className="animate-stagger-in grid gap-6 lg:grid-cols-2"
+        style={{ animationDelay: '180ms' }}
+      >
         {/* Left Card: Budget Snapshot */}
         <section className="flex flex-col rounded-xl border border-slate-800 bg-slate-900/70 p-5">
           <div className="mb-4 flex items-center justify-between gap-3">
@@ -757,8 +791,9 @@ export function OverviewTab({
               const ringStroke = 5.5;
               const ringRadius = (ringSize - ringStroke) / 2;
               const ringCircumference = 2 * Math.PI * ringRadius;
-              const ringDashOffset =
-                ringCircumference * (1 - clampedScore / 100);
+              const ringDashOffset = ringAnimated
+                ? ringCircumference * (1 - clampedScore / 100)
+                : ringCircumference;
               const topInsight = health.insights[0];
 
               return (
@@ -795,7 +830,7 @@ export function OverviewTab({
                             strokeDasharray={ringCircumference}
                             strokeDashoffset={ringDashOffset}
                             transform={`rotate(-90 ${ringSize / 2} ${ringSize / 2})`}
-                            className={scoreTheme.strokeClass}
+                            className={`${scoreTheme.strokeClass} transition-[stroke-dashoffset] duration-700 ease-out`}
                           />
                         </svg>
                         <span

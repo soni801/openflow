@@ -15,7 +15,6 @@ import {
   X,
 } from 'lucide-react';
 import { type FormEvent, useEffect, useMemo, useState } from 'react';
-import { createPortal } from 'react-dom';
 import {
   type CategorizationRule,
   type CategorizationRunSummary,
@@ -33,6 +32,7 @@ import {
   inferCategoryIconKey,
 } from '../lib/categoryIcons';
 import { formatRuleConditionChips, getErrorMessage } from '../lib/format';
+import { Modal } from './Modal';
 import {
   CategorySelect,
   SelectDropdown,
@@ -1673,60 +1673,54 @@ export function RulesTab({ canWrite = true }: { canWrite?: boolean }) {
       </section>
 
       {/* Edit Category Modal */}
-      {canWrite &&
-        editingCategory &&
-        createPortal(
-          <div
-            className="animate-fade-in fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="edit-category-modal-title"
-          onClick={closeEditCategoryModal}
-        >
-          <div
-            className="animate-modal-enter max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-800 bg-slate-900 p-5 shadow-2xl sm:p-6"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <span className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-800 bg-slate-950">
-                  <CategoryIcon
-                    icon={editCatIcon || null}
-                    name={editCatName}
-                    kind={editCatKind}
-                    color={editCatColor}
-                    className="h-4.5 w-4.5"
-                  />
-                </span>
-                <div>
-                  <h2
-                    id="edit-category-modal-title"
-                    className="text-base font-semibold text-slate-100"
-                  >
-                    Edit Category
-                  </h2>
-                  <p className="text-xs text-slate-400">
-                    Update name, kind, bucket assignment, color, and icon.
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={closeEditCategoryModal}
-                aria-label="Close edit category modal"
-                className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
+      <Modal
+        open={Boolean(canWrite && editingCategory)}
+        onClose={closeEditCategoryModal}
+        closeDisabled={updateCategoryMutation.isPending}
+        labelledBy="edit-category-modal-title"
+        alignBottomOnMobile={false}
+        panelClassName="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-800 bg-slate-900 p-5 shadow-2xl sm:p-6"
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-800 bg-slate-950">
+              <CategoryIcon
+                icon={editCatIcon || null}
+                name={editCatName}
+                kind={editCatKind}
+                color={editCatColor}
+                className="h-4.5 w-4.5"
+              />
+            </span>
+            <div>
+              <h2
+                id="edit-category-modal-title"
+                className="text-base font-semibold text-slate-100"
               >
-                <X className="h-4 w-4" />
-              </button>
+                Edit Category
+              </h2>
+              <p className="text-xs text-slate-400">
+                Update name, kind, bucket assignment, color, and icon.
+              </p>
             </div>
+          </div>
+          <button
+            type="button"
+            onClick={closeEditCategoryModal}
+            aria-label="Close edit category modal"
+            className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
 
-            <form onSubmit={handleSaveCategoryEdit} className="mt-5 space-y-4">
-              {editCatError && (
-                <div className="flex items-start gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-200">
-                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" />
-                  <span>{editCatError}</span>
-                </div>
-              )}
+        <form onSubmit={handleSaveCategoryEdit} className="mt-5 space-y-4">
+          {editCatError && (
+            <div className="flex items-start gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-200">
+              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" />
+              <span>{editCatError}</span>
+            </div>
+          )}
 
               <div>
                 <label
@@ -1845,10 +1839,7 @@ export function RulesTab({ canWrite = true }: { canWrite?: boolean }) {
                 </button>
               </div>
             </form>
-          </div>
-        </div>,
-          document.body,
-        )}
+      </Modal>
     </div>
   );
 }

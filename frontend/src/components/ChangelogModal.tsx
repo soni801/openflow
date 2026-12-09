@@ -7,12 +7,14 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { useState } from 'react';
 import { api, type ChangelogRelease } from '../lib/api';
 import { formatDate, getErrorMessage } from '../lib/format';
+import { Collapsible } from './Collapsible';
+import { Modal } from './Modal';
 
 interface ChangelogModalProps {
+  open: boolean;
   onClose: () => void;
 }
 
@@ -142,17 +144,19 @@ function LatestReleaseCard({ release }: { release: ChangelogRelease }) {
         ))}
       </ul>
 
-      {hasMore && showAll && (
-        <ul className="animate-expand-in mt-2.5 space-y-2.5">
-          {hiddenItems.map((item) => (
-            <ChangelogItemRow
-              key={`${item.sectionTitle}:${item.raw}`}
-              raw={item.raw}
-              sectionTitle={item.sectionTitle}
-              showSectionBadge
-            />
-          ))}
-        </ul>
+      {hasMore && (
+        <Collapsible open={showAll}>
+          <ul className="mt-2.5 space-y-2.5">
+            {hiddenItems.map((item) => (
+              <ChangelogItemRow
+                key={`${item.sectionTitle}:${item.raw}`}
+                raw={item.raw}
+                sectionTitle={item.sectionTitle}
+                showSectionBadge
+              />
+            ))}
+          </ul>
+        </Collapsible>
       )}
 
       {hasMore && (
@@ -220,8 +224,8 @@ function OlderReleaseRow({
         </div>
       </button>
 
-      {isExpanded && (
-        <div className="animate-expand-in space-y-4 border-t border-slate-800/80 px-5 py-4">
+      <Collapsible open={isExpanded}>
+        <div className="space-y-4 border-t border-slate-800/80 px-5 py-4">
           {release.sections.map((section) => (
             <div key={section.title}>
               <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
@@ -239,12 +243,12 @@ function OlderReleaseRow({
             </div>
           ))}
         </div>
-      )}
+      </Collapsible>
     </section>
   );
 }
 
-export function ChangelogModal({ onClose }: ChangelogModalProps) {
+export function ChangelogModal({ open, onClose }: ChangelogModalProps) {
   const [expandedVersions, setExpandedVersions] = useState<
     Record<string, boolean>
   >({});
@@ -253,101 +257,80 @@ export function ChangelogModal({ onClose }: ChangelogModalProps) {
     queryKey: ['changelog'],
     queryFn: api.getChangelog,
     staleTime: 300_000,
+    enabled: open,
   });
 
-  useEffect(() => {
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape') {
-        onClose();
-      }
-    }
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
-
-  if (typeof document === 'undefined') {
-    return null;
-  }
-
-  return createPortal(
-    <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/80 p-0 backdrop-blur-sm sm:items-center sm:p-4"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      labelledBy="changelog-modal-title"
+      panelClassName="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-slate-800 bg-slate-900 shadow-2xl sm:rounded-2xl"
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="changelog-modal-title"
-        className="animate-modal-enter flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-slate-800 bg-slate-900 shadow-2xl sm:rounded-2xl"
-      >
-        <div className="flex items-center justify-between gap-4 border-b border-slate-800 px-6 py-4">
-          <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-emerald-400">
-              <History className="h-4 w-4" />
-            </div>
-            <div>
-              <h2
-                id="changelog-modal-title"
-                className="text-base font-semibold text-slate-50"
-              >
-                What&apos;s New in OpenFlow
-              </h2>
-              <p className="text-xs text-slate-400">
-                Current version:{' '}
-                <span className="font-mono text-emerald-300">
-                  v{changelogQuery.data?.version ?? '0.3.0'}
-                </span>
-              </p>
-            </div>
+      <div className="flex items-center justify-between gap-4 border-b border-slate-800 px-6 py-4">
+        <div className="flex items-center gap-3">
+          <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-emerald-400">
+            <History className="h-4 w-4" />
           </div>
-
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close changelog"
-            className="cursor-pointer rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div>
+            <h2
+              id="changelog-modal-title"
+              className="text-base font-semibold text-slate-50"
+            >
+              What&apos;s New in OpenFlow
+            </h2>
+            <p className="text-xs text-slate-400">
+              Current version:{' '}
+              <span className="font-mono text-emerald-300">
+                v{changelogQuery.data?.version ?? '0.3.0'}
+              </span>
+            </p>
+          </div>
         </div>
 
-        <div className="overflow-y-auto p-6">
-          {changelogQuery.isLoading ? (
-            <div className="flex items-center justify-center gap-2 py-12 text-sm text-slate-400">
-              <Loader2 className="h-4 w-4 animate-spin text-emerald-400" />
-              <span>Loading release history…</span>
-            </div>
-          ) : changelogQuery.isError ? (
-            <div className="flex items-start gap-2.5 rounded-lg border border-rose-500/30 bg-rose-500/10 p-4 text-sm text-rose-200">
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
-              <span>{getErrorMessage(changelogQuery.error)}</span>
-            </div>
-          ) : (
-            <div className="space-y-4">
-              {(changelogQuery.data?.releases ?? []).map((release, idx) =>
-                idx === 0 ? (
-                  <LatestReleaseCard key={release.version} release={release} />
-                ) : (
-                  <OlderReleaseRow
-                    key={release.version}
-                    release={release}
-                    isExpanded={Boolean(expandedVersions[release.version])}
-                    onToggle={() =>
-                      setExpandedVersions((prev) => ({
-                        ...prev,
-                        [release.version]: !prev[release.version],
-                      }))
-                    }
-                  />
-                ),
-              )}
-            </div>
-          )}
-        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close changelog"
+          className="cursor-pointer rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
+        >
+          <X className="h-4 w-4" />
+        </button>
       </div>
-    </div>,
-    document.body,
+
+      <div className="overflow-y-auto p-6">
+        {changelogQuery.isLoading ? (
+          <div className="flex items-center justify-center gap-2 py-12 text-sm text-slate-400">
+            <Loader2 className="h-4 w-4 animate-spin text-emerald-400" />
+            <span>Loading release history…</span>
+          </div>
+        ) : changelogQuery.isError ? (
+          <div className="flex items-start gap-2.5 rounded-lg border border-rose-500/30 bg-rose-500/10 p-4 text-sm text-rose-200">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+            <span>{getErrorMessage(changelogQuery.error)}</span>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            {(changelogQuery.data?.releases ?? []).map((release, idx) =>
+              idx === 0 ? (
+                <LatestReleaseCard key={release.version} release={release} />
+              ) : (
+                <OlderReleaseRow
+                  key={release.version}
+                  release={release}
+                  isExpanded={Boolean(expandedVersions[release.version])}
+                  onToggle={() =>
+                    setExpandedVersions((prev) => ({
+                      ...prev,
+                      [release.version]: !prev[release.version],
+                    }))
+                  }
+                />
+              ),
+            )}
+          </div>
+        )}
+      </div>
+    </Modal>
   );
 }

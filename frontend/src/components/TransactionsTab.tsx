@@ -41,6 +41,8 @@ import {
   api,
 } from '../lib/api';
 import { CategoryIcon } from '../lib/categoryIcons';
+import { Collapsible } from './Collapsible';
+import { Modal } from './Modal';
 import {
   formatDate,
   formatDateTime,
@@ -171,6 +173,7 @@ function getTransactionSubtitle(tx: TransactionItem): string | null {
 }
 
 interface TransactionDetailModalProps {
+  open: boolean;
   transactionId: string;
   categories: CategoryItem[];
   matchedRecurring?: RecurringItemResponse;
@@ -180,6 +183,7 @@ interface TransactionDetailModalProps {
 }
 
 function TransactionDetailModal({
+  open,
   transactionId,
   categories,
   matchedRecurring,
@@ -207,9 +211,18 @@ function TransactionDetailModal({
   const [recurringError, setRecurringError] = useState<string | null>(null);
   const [recurringNotice, setRecurringNotice] = useState<string | null>(null);
 
+  useEffect(() => {
+    setShowRecurringForm(false);
+    setShowRawPayload(false);
+    setSaveNotice(null);
+    setRecurringNotice(null);
+    setRecurringError(null);
+  }, [transactionId]);
+
   const detailQuery = useQuery({
     queryKey: ['transaction-detail', transactionId],
     queryFn: () => api.getTransaction(transactionId),
+    enabled: Boolean(transactionId),
   });
 
   const tx = detailQuery.data;
@@ -221,16 +234,6 @@ function TransactionDetailModal({
     setIsLocked(tx.is_category_locked);
     setNotes(tx.notes ?? '');
   }, [tx]);
-
-  useEffect(() => {
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape') {
-        onClose();
-      }
-    }
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onClose]);
 
   const updateMutation = useMutation({
     mutationFn: (payload: UpdateTransactionRequest) =>
@@ -373,20 +376,14 @@ function TransactionDetailModal({
     return categories;
   }, [categories, tx]);
 
-  return createPortal(
-    <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/80 p-0 backdrop-blur-sm sm:items-center sm:p-4"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      labelledBy="tx-detail-title"
+      panelClassName="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-slate-800 bg-slate-900 shadow-2xl sm:rounded-2xl"
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="tx-detail-title"
-        className="animate-modal-enter flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-slate-800 bg-slate-900 shadow-2xl sm:rounded-2xl"
-      >
-        <div className="flex items-start justify-between gap-4 border-b border-slate-800 px-5 py-4 sm:px-6">
+      <div className="flex items-start justify-between gap-4 border-b border-slate-800 px-5 py-4 sm:px-6">
           <div className="min-w-0">
             <h2
               id="tx-detail-title"
@@ -496,10 +493,10 @@ function TransactionDetailModal({
                 </div>
               )}
 
-              {canWrite && !matchedRecurring && showRecurringForm && (
+              <Collapsible open={Boolean(canWrite && !matchedRecurring && showRecurringForm)}>
                 <form
                   onSubmit={handleCreateRecurring}
-                  className="animate-expand-in space-y-3 rounded-xl border border-violet-500/30 bg-slate-950/70 p-4"
+                  className="space-y-3 rounded-xl border border-violet-500/30 bg-slate-950/70 p-4"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-violet-200">
@@ -676,7 +673,7 @@ function TransactionDetailModal({
                     </button>
                   </div>
                 </form>
-              )}
+              </Collapsible>
 
               {/* Editable Classification & Notes */}
               <form
@@ -914,18 +911,16 @@ function TransactionDetailModal({
                     <ChevronDown className="h-4 w-4 text-slate-400" />
                   )}
                 </button>
-                {showRawPayload && (
-                  <pre className="animate-expand-in max-h-72 overflow-auto border-t border-slate-800 p-3.5 font-mono text-[11px] leading-relaxed text-slate-300">
+                <Collapsible open={showRawPayload}>
+                  <pre className="max-h-72 overflow-auto border-t border-slate-800 p-3.5 font-mono text-[11px] leading-relaxed text-slate-300">
                     {JSON.stringify(tx.raw_payload, null, 2)}
                   </pre>
-                )}
+                </Collapsible>
               </div>
             </div>
           ) : null}
         </div>
-      </div>
-    </div>,
-    document.body,
+    </Modal>
   );
 }
 
@@ -947,6 +942,7 @@ export function TransactionsTab({ canWrite = true }: { canWrite?: boolean }) {
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [selectedTxId, setSelectedTxId] = useState<string | null>(null);
+  const [renderedTxId, setRenderedTxId] = useState<string | null>(null);
   const [pendingProposals, setPendingProposals] = useState<
     PendingRuleProposal[]
   >([]);
@@ -957,6 +953,20 @@ export function TransactionsTab({ canWrite = true }: { canWrite?: boolean }) {
   const [exportingFormat, setExportingFormat] = useState<'csv' | 'json' | null>(
     null,
   );
+
+  useEffect(() => {
+    if (selectedTxId) {
+      setRenderedTxId(selectedTxId);
+    }
+  }, [selectedTxId]);
+
+  useEffect(() => {
+    if (!ruleBannerNotice) return;
+    const timer = window.setTimeout(() => {
+      setRuleBannerNotice(null);
+    }, 5000);
+    return () => window.clearTimeout(timer);
+  }, [ruleBannerNotice]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -1420,7 +1430,7 @@ export function TransactionsTab({ canWrite = true }: { canWrite?: boolean }) {
       </div>
 
       {/* Dismissible Rule Proposal Queue Banner */}
-      {canWrite && pendingProposals.length > 0 && (
+      <Collapsible open={canWrite && pendingProposals.length > 0}>
         <section className="space-y-3 rounded-xl border border-emerald-500/35 bg-emerald-950/25 p-4">
           {pendingProposals.length > 1 && (
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-emerald-500/20 pb-3">
@@ -1579,41 +1589,7 @@ export function TransactionsTab({ canWrite = true }: { canWrite?: boolean }) {
             })}
           </div>
         </section>
-      )}
-
-      {ruleBannerNotice && (
-        <div className="flex items-center justify-between gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-200">
-          <div className="flex items-center gap-2">
-            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
-            <span>{ruleBannerNotice}</span>
-          </div>
-          <button
-            type="button"
-            aria-label="Dismiss notification"
-            onClick={() => setRuleBannerNotice(null)}
-            className="rounded p-1 text-emerald-300/80 transition hover:bg-emerald-500/15 hover:text-emerald-100"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      )}
-
-      {inlineError && (
-        <div className="flex items-center justify-between gap-3 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-200">
-          <div className="flex items-center gap-2">
-            <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
-            <span>{inlineError}</span>
-          </div>
-          <button
-            type="button"
-            aria-label="Dismiss error"
-            onClick={() => setInlineError(null)}
-            className="rounded p-1 text-rose-300/80 transition hover:bg-rose-500/15 hover:text-rose-100"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      )}
+      </Collapsible>
 
       {/* Filter Bar */}
       <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-4 sm:p-5">
@@ -2102,16 +2078,63 @@ export function TransactionsTab({ canWrite = true }: { canWrite?: boolean }) {
         )}
       </section>
 
-      {selectedTxId && (
+      {renderedTxId && (
         <TransactionDetailModal
-          transactionId={selectedTxId}
+          open={Boolean(selectedTxId)}
+          transactionId={renderedTxId}
           categories={categories}
-          matchedRecurring={matchedRecurringByTxId.get(selectedTxId)}
+          matchedRecurring={matchedRecurringByTxId.get(renderedTxId)}
           canWrite={canWrite}
           onClose={() => setSelectedTxId(null)}
           onUpdated={handleTransactionUpdated}
         />
       )}
+
+      {(ruleBannerNotice || inlineError) &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div className="fixed right-5 bottom-5 z-40 flex max-w-sm flex-col gap-2">
+            {ruleBannerNotice && (
+              <div
+                role="status"
+                className="animate-toast-enter flex items-center justify-between gap-3 rounded-xl border border-emerald-500/40 bg-slate-900/95 px-4 py-3 text-xs text-emerald-200 shadow-2xl backdrop-blur-md"
+              >
+                <div className="flex items-center gap-2">
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+                  <span>{ruleBannerNotice}</span>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Dismiss notification"
+                  onClick={() => setRuleBannerNotice(null)}
+                  className="rounded p-1 text-emerald-300/80 transition hover:bg-emerald-500/15 hover:text-emerald-100"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+            {inlineError && (
+              <div
+                role="alert"
+                className="animate-toast-enter flex items-center justify-between gap-3 rounded-xl border border-rose-500/40 bg-slate-900/95 px-4 py-3 text-xs text-rose-200 shadow-2xl backdrop-blur-md"
+              >
+                <div className="flex items-center gap-2">
+                  <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
+                  <span>{inlineError}</span>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Dismiss error"
+                  onClick={() => setInlineError(null)}
+                  className="rounded p-1 text-rose-300/80 transition hover:bg-rose-500/15 hover:text-rose-100"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }
