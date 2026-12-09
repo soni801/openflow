@@ -15,6 +15,7 @@ pub mod security;
 pub mod shares;
 pub mod tokens;
 pub mod transactions;
+pub mod webhooks;
 
 use axum::{
     Router,
@@ -61,7 +62,7 @@ impl Modify for SecurityAddon {
 #[openapi(
     info(
         title = "OpenFlow API",
-        version = "0.2.0",
+        version = "0.3.0",
         description = "Self-hosted, multi-user personal budgeting API."
     ),
     modifiers(&SecurityAddon)
@@ -83,6 +84,10 @@ pub fn build_router(state: AppState) -> Router {
         .routes(routes!(profile::delete_avatar))
         .routes(routes!(shares::list_shares, shares::create_share))
         .routes(routes!(shares::update_share, shares::delete_share))
+        .routes(routes!(webhooks::list_webhooks, webhooks::create_webhook))
+        .routes(routes!(webhooks::update_webhook, webhooks::delete_webhook))
+        .routes(routes!(webhooks::test_webhook))
+        .routes(routes!(webhooks::list_webhook_deliveries))
         .routes(routes!(auth::verify_email))
         .routes(routes!(auth::resend_verification))
         .routes(routes!(auth::forgot_password))

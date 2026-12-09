@@ -17,6 +17,7 @@ import {
   User,
   UserPlus,
   Users,
+  Webhook,
 } from 'lucide-react';
 import { type ChangeEvent, type FormEvent, useEffect, useRef, useState } from 'react';
 import { type AuthUserResponse, type CurrencyMigrationSummary, type SharePermission, api } from '../lib/api';
@@ -26,12 +27,14 @@ import { SecurityTab } from './SecurityTab';
 import { SelectDropdown, type SelectOption } from './SelectDropdown';
 import { TokensTab } from './TokensTab';
 import { UserAvatar } from './UserAvatar';
+import { WebhooksPanel } from './WebhooksPanel';
 
 export type SettingsSection =
   | 'profile'
   | 'sharing'
   | 'security'
   | 'api'
+  | 'webhooks'
   | 'activity'
   | 'about';
 
@@ -70,6 +73,12 @@ const SECTIONS: {
     label: 'API & MCP',
     description: 'Tokens, MCP, and docs',
     icon: KeyRound,
+  },
+  {
+    id: 'webhooks',
+    label: 'Webhooks',
+    description: 'Event notifications & HMAC',
+    icon: Webhook,
   },
   {
     id: 'activity',
@@ -1293,6 +1302,8 @@ export function SettingsTab({
             <TokensTab />
           </div>
         )}
+
+        {activeSection === 'webhooks' && <WebhooksPanel />}
 
         {activeSection === 'activity' && (
           <div className="space-y-4">

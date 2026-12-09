@@ -353,6 +353,18 @@ pub async fn create_rule(
 ) -> Result<(StatusCode, Json<CreateRuleResponse>), AppError> {
     auth.require_scope("write:transactions")?;
     let res = create_rule_for_user(&state.db, &auth, req).await?;
+    crate::services::webhooks::dispatch_webhook_event(
+        state,
+        auth.user_id,
+        "rule.created",
+        serde_json::json!({
+            "rule_id": res.rule.id,
+            "name": res.rule.name,
+            "target_category_id": res.rule.target_category_id,
+            "target_kind": res.rule.target_kind,
+            "matched_count": res.backfill.as_ref().map(|b| b.rule_matched_count).unwrap_or(0),
+        }),
+    );
     Ok((StatusCode::CREATED, Json(res)))
 }
 

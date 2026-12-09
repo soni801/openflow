@@ -285,7 +285,7 @@ export function DashboardShell({
     },
   });
 
-  const appVersion = healthQuery.data?.version ?? '0.2.0';
+  const appVersion = healthQuery.data?.version ?? '0.3.0';
 
   return (
     <div className="flex min-h-screen flex-col bg-slate-950 text-slate-100">

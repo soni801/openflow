@@ -1092,6 +1092,41 @@ export interface ListAdminAuditLogsResponse {
   next_cursor: string | null;
 }
 
+export interface WebhookItem {
+  id: string;
+  name: string;
+  url: string;
+  events: string[];
+  is_active: boolean;
+  last_triggered_at: string | null;
+  last_status_code: number | null;
+  last_error: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ListWebhooksResponse {
+  webhooks: WebhookItem[];
+  supported_events: string[];
+  allow_private_ips: boolean;
+}
+
+export interface CreateWebhookResponse {
+  webhook: WebhookItem;
+  signing_secret: string;
+}
+
+export interface WebhookDeliveryItem {
+  id: string;
+  webhook_id: string;
+  event: string;
+  status_code: number | null;
+  success: boolean;
+  duration_ms: number;
+  error_message: string | null;
+  created_at: string;
+}
+
 export interface ListAuditLogsResponse {
   items: AuditLogItem[];
   next_cursor: string | null;
@@ -1715,4 +1750,47 @@ export const api = {
     request<void>(`/api/v1/shares/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }),
+
+  listWebhooks: (): Promise<ListWebhooksResponse> =>
+    request<ListWebhooksResponse>('/api/v1/webhooks'),
+
+  createWebhook: (body: {
+    name: string;
+    url: string;
+    events: string[];
+  }): Promise<CreateWebhookResponse> =>
+    request<CreateWebhookResponse>('/api/v1/webhooks', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  updateWebhook: (
+    id: string,
+    body: {
+      name?: string;
+      url?: string;
+      events?: string[];
+      is_active?: boolean;
+    },
+  ): Promise<WebhookItem> =>
+    request<WebhookItem>(`/api/v1/webhooks/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+
+  deleteWebhook: (id: string): Promise<void> =>
+    request<void>(`/api/v1/webhooks/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  testWebhook: (id: string): Promise<WebhookDeliveryItem> =>
+    request<WebhookDeliveryItem>(
+      `/api/v1/webhooks/${encodeURIComponent(id)}/test`,
+      { method: 'POST' },
+    ),
+
+  listWebhookDeliveries: (id: string): Promise<WebhookDeliveryItem[]> =>
+    request<WebhookDeliveryItem[]>(
+      `/api/v1/webhooks/${encodeURIComponent(id)}/deliveries`,
+    ),
 };

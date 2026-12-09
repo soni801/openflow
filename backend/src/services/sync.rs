@@ -575,6 +575,84 @@ pub async fn sync_connection(
             .fetch_one(&state.db)
             .await?;
 
+            crate::services::webhooks::dispatch_webhook_event(
+                state.clone(),
+                user_id,
+                "sync.completed",
+                serde_json::json!({
+                    "connection_id": connection_id,
+                    "run_id": summary.id,
+                    "trigger": summary.trigger,
+                    "fetched_count": summary.fetched_count,
+                    "inserted_count": summary.inserted_count,
+                    "updated_count": summary.updated_count,
+                }),
+            );
+
+            let state_for_alerts = state.clone();
+            let base_currency_for_alerts = user_base_currency.clone();
+            tokio::spawn(async move {
+                if let Ok(uncat_count) = sqlx::query_scalar::<_, i64>(
+                    r#"
+                    SELECT COUNT(*)
+                    FROM transactions
+                    WHERE user_id = $1
+                      AND category_id IS NULL
+                      AND kind NOT IN ('transfer', 'ignored')
+                    "#,
+                )
+                .bind(user_id)
+                .fetch_one(&state_for_alerts.db)
+                .await
+                    && uncat_count > 0
+                {
+                    crate::services::webhooks::dispatch_webhook_event(
+                        state_for_alerts.clone(),
+                        user_id,
+                        "transaction.uncategorized",
+                        serde_json::json!({
+                            "connection_id": connection_id,
+                            "uncategorized_count": uncat_count,
+                        }),
+                    );
+                }
+
+                if let Ok(overview) = crate::services::budget::get_budget_overview(
+                    &state_for_alerts.db,
+                    user_id,
+                    &base_currency_for_alerts,
+                    None,
+                )
+                .await
+                {
+                    let exceeded: Vec<_> = overview
+                        .buckets
+                        .iter()
+                        .filter(|b| b.utilization_bps >= 8_500)
+                        .map(|b| {
+                            serde_json::json!({
+                                "bucket_id": b.id,
+                                "name": b.name,
+                                "utilization_bps": b.utilization_bps,
+                                "spent_total_minor": b.spent_total_minor,
+                                "target_amount_minor": b.target_amount_minor,
+                            })
+                        })
+                        .collect();
+                    if !exceeded.is_empty() {
+                        crate::services::webhooks::dispatch_webhook_event(
+                            state_for_alerts,
+                            user_id,
+                            "budget.threshold_exceeded",
+                            serde_json::json!({
+                                "base_currency": overview.base_currency,
+                                "buckets": exceeded,
+                            }),
+                        );
+                    }
+                }
+            });
+
             Ok(summary)
         }
         Err((err_code, app_err)) => {
@@ -628,6 +706,19 @@ pub async fn sync_connection(
             .bind(run_id)
             .execute(&state.db)
             .await;
+
+            crate::services::webhooks::dispatch_webhook_event(
+                state.clone(),
+                user_id,
+                "sync.failed",
+                serde_json::json!({
+                    "connection_id": connection_id,
+                    "run_id": run_id,
+                    "trigger": trigger,
+                    "error_code": err_code.as_deref().unwrap_or("SYNC_FAILED"),
+                    "error_message": err_msg,
+                }),
+            );
 
             Err(app_err)
         }

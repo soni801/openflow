@@ -56,6 +56,7 @@ pub struct Config {
     pub trust_proxy: bool,
     pub smtp: Option<SmtpConfig>,
     pub require_email_verification: bool,
+    pub webhook_allow_private_ips: bool,
 }
 
 fn optional_non_empty_env(name: &str) -> Option<String> {
@@ -197,6 +198,10 @@ impl Config {
             None => smtp.is_some(),
         };
 
+        let webhook_allow_private_ips = env::var("WEBHOOK_ALLOW_PRIVATE_IPS")
+            .map(|v| v.eq_ignore_ascii_case("true") || v == "1")
+            .unwrap_or(false);
+
         let config = Self {
             host,
             port,
@@ -217,6 +222,7 @@ impl Config {
             trust_proxy,
             smtp,
             require_email_verification,
+            webhook_allow_private_ips,
         };
         config.validate_security()?;
         Ok(config)
@@ -341,6 +347,7 @@ impl fmt::Debug for Config {
                 "require_email_verification",
                 &self.require_email_verification,
             )
+            .field("webhook_allow_private_ips", &self.webhook_allow_private_ips)
             .finish()
     }
 }
@@ -373,6 +380,7 @@ mod tests {
             trust_proxy: false,
             smtp: None,
             require_email_verification: false,
+            webhook_allow_private_ips: false,
         }
     }
 

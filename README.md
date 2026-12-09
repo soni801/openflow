@@ -144,6 +144,7 @@ SQLx database migrations in `backend/migrations/` run automatically on container
 | `ALLOW_REGISTRATION` | `true` | Set `false` after creating your accounts to block new registrations. |
 | `TRUST_PROXY` | `false` | Set `true` behind a trusted reverse proxy so `X-Forwarded-For` / `X-Real-IP` are used for rate limiting and session IPs. |
 | `ENABLE_API_DOCS` | `true` | Set `false` in production to disable `/api/docs` and `/api/openapi.json`. |
+| `WEBHOOK_ALLOW_PRIVATE_IPS` | `false` | Set `true` to allow outbound webhooks to target private/LAN/loopback hosts (e.g., Home Assistant or n8n). |
 | `CORS_ALLOWED_ORIGINS` | *(empty)* | Optional comma-separated extra origins (e.g., `tauri://localhost,http://tauri.localhost`). |
 | `RUST_LOG` | `openflow=info,tower_http=info` | Tracing log filter. |
 | `ENABLE_BANKING_APP_ID` | *(empty)* | Enable Banking application ID (optional at boot; required for bank sync). |
