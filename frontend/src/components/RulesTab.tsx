@@ -13,7 +13,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { type FormEvent, useMemo, useState } from 'react';
+import { type FormEvent, useEffect, useMemo, useState } from 'react';
 import {
   type CategorizationRule,
   type CategorizationRunSummary,
@@ -25,21 +25,37 @@ import {
   type UpdateRuleRequest,
   api,
 } from '../lib/api';
+import {
+  CATEGORY_ICON_OPTIONS,
+  CategoryIcon,
+  inferCategoryIconKey,
+} from '../lib/categoryIcons';
 import { formatRuleConditionChips, getErrorMessage } from '../lib/format';
+import {
+  CategorySelect,
+  SelectDropdown,
+  type SelectOption,
+} from './SelectDropdown';
 
-const CATEGORY_KINDS = [
+const CATEGORY_KINDS: SelectOption[] = [
   { value: 'expense', label: 'Expense' },
   { value: 'income', label: 'Income' },
   { value: 'transfer', label: 'Transfer' },
-] as const;
+];
 
-const TARGET_KINDS = [
+const TARGET_KINDS: SelectOption[] = [
   { value: '', label: 'Keep existing kind' },
   { value: 'expense', label: 'Expense' },
   { value: 'income', label: 'Income' },
   { value: 'transfer', label: 'Transfer' },
   { value: 'ignored', label: 'Ignored' },
-] as const;
+];
+
+const DIRECTION_OPTIONS: SelectOption[] = [
+  { value: '', label: 'Any direction' },
+  { value: 'debit', label: 'Debit (outgoing)' },
+  { value: 'credit', label: 'Credit (incoming)' },
+];
 
 const COLOR_PRESETS = [
   '#10b981',
@@ -51,6 +67,78 @@ const COLOR_PRESETS = [
   '#2dd4bf',
   '#94a3b8',
 ];
+
+interface CategoryIconPickerProps {
+  value: string;
+  onChange: (iconKey: string) => void;
+  color: string;
+  inferredKey: string;
+}
+
+function CategoryIconPicker({
+  value,
+  onChange,
+  color,
+  inferredKey,
+}: CategoryIconPickerProps) {
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-1.5 text-[11px] text-slate-400">
+          <CategoryIcon
+            icon={value || null}
+            color={color}
+            className="h-3.5 w-3.5"
+          />
+          <span>
+            {value
+              ? CATEGORY_ICON_OPTIONS.find((o) => o.key === value)?.label ?? value
+              : `Auto (${CATEGORY_ICON_OPTIONS.find((o) => o.key === inferredKey)?.label ?? 'Tag'})`}
+          </span>
+        </span>
+        {value && (
+          <button
+            type="button"
+            onClick={() => onChange('')}
+            className="text-[11px] font-medium text-slate-400 transition hover:text-slate-200"
+          >
+            Reset to auto
+          </button>
+        )}
+      </div>
+
+      <div className="flex flex-wrap gap-1.5">
+        {CATEGORY_ICON_OPTIONS.map((opt) => {
+          const Icon = opt.icon;
+          const isExplicit = value === opt.key;
+          const isAutoActive = !value && inferredKey === opt.key;
+          return (
+            <button
+              key={opt.key}
+              type="button"
+              title={opt.label}
+              aria-label={`Select ${opt.label} icon`}
+              aria-pressed={isExplicit}
+              onClick={() => onChange(isExplicit ? '' : opt.key)}
+              className={`flex h-8 w-8 items-center justify-center rounded-lg border transition ${
+                isExplicit
+                  ? 'border-emerald-500/60 bg-emerald-500/15 text-slate-100'
+                  : isAutoActive
+                    ? 'border-slate-600 border-dashed bg-slate-800/70 text-slate-200'
+                    : 'border-slate-800 bg-slate-950/70 text-slate-400 hover:border-slate-700 hover:bg-slate-900 hover:text-slate-200'
+              }`}
+            >
+              <Icon
+                className="h-4 w-4"
+                style={isExplicit || isAutoActive ? { color } : undefined}
+              />
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
 
 interface RuleFormState {
   name: string;
@@ -184,7 +272,18 @@ export function RulesTab() {
   const [catKind, setCatKind] = useState('expense');
   const [catBucketId, setCatBucketId] = useState('');
   const [catColor, setCatColor] = useState('#10b981');
+  const [catIcon, setCatIcon] = useState('');
   const [catError, setCatError] = useState<string | null>(null);
+
+  const [editingCategory, setEditingCategory] = useState<CategoryItem | null>(
+    null,
+  );
+  const [editCatName, setEditCatName] = useState('');
+  const [editCatKind, setEditCatKind] = useState('expense');
+  const [editCatBucketId, setEditCatBucketId] = useState('');
+  const [editCatColor, setEditCatColor] = useState('#10b981');
+  const [editCatIcon, setEditCatIcon] = useState('');
+  const [editCatError, setEditCatError] = useState<string | null>(null);
 
   const categoriesQuery = useQuery({
     queryKey: ['categories', true],
@@ -210,6 +309,37 @@ export function RulesTab() {
   const bucketsById = useMemo(
     () => new Map(buckets.map((b) => [b.id, b])),
     [buckets],
+  );
+  const categoriesById = useMemo(
+    () => new Map(categories.map((c) => [c.id, c])),
+    [categories],
+  );
+  const bucketSelectOptions = useMemo<SelectOption[]>(
+    () => [
+      { value: '', label: 'No bucket' },
+      ...buckets.map((bucket) => ({
+        value: bucket.id,
+        label: bucket.name,
+        subtitle: `${Math.round(bucket.target_percentage_bps / 100)}% target`,
+        icon: (
+          <span
+            className="h-2.5 w-2.5 rounded-full"
+            style={{ backgroundColor: bucket.color }}
+          />
+        ),
+      })),
+    ],
+    [buckets],
+  );
+  const accountSelectOptions = useMemo<SelectOption[]>(
+    () => [
+      { value: '', label: 'Any account' },
+      ...(accountsQuery.data ?? []).map((acct) => ({
+        value: acct.id,
+        label: `${acct.display_name || acct.name} (${acct.currency})`,
+      })),
+    ],
+    [accountsQuery.data],
   );
   const accountNamesById = useMemo(
     () =>
@@ -298,6 +428,7 @@ export function RulesTab() {
     onSuccess: () => {
       setCatName('');
       setCatBucketId('');
+      setCatIcon('');
       setCatError(null);
       void queryClient.invalidateQueries({ queryKey: ['categories'] });
     },
@@ -314,14 +445,26 @@ export function RulesTab() {
       id: string;
       payload: UpdateCategoryRequest;
     }) => api.updateCategory(id, payload),
-    onMutate: () => setCatError(null),
-    onSuccess: () => {
+    onMutate: () => {
+      setCatError(null);
+      setEditCatError(null);
+    },
+    onSuccess: (_updated, variables) => {
+      if (editingCategory && editingCategory.id === variables.id) {
+        setEditingCategory(null);
+        setEditCatError(null);
+      }
       void queryClient.invalidateQueries({ queryKey: ['categories'] });
       void queryClient.invalidateQueries({ queryKey: ['transactions'] });
       void queryClient.invalidateQueries({ queryKey: ['categorization-rules'] });
     },
-    onError: (error) => {
-      setCatError(getErrorMessage(error));
+    onError: (error, variables) => {
+      const msg = getErrorMessage(error);
+      if (editingCategory && editingCategory.id === variables.id) {
+        setEditCatError(msg);
+      } else {
+        setCatError(msg);
+      }
     },
   });
 
@@ -433,32 +576,95 @@ export function RulesTab() {
       kind: catKind,
       bucket_id: catBucketId || null,
       color: catColor || null,
+      icon: catIcon || null,
     });
   }
 
-  const ruleCategoryOptions = useMemo(() => {
+  function openEditCategoryModal(cat: CategoryItem) {
+    setEditingCategory(cat);
+    setEditCatName(cat.name);
+    setEditCatKind(cat.kind);
+    setEditCatBucketId(cat.bucket_id ?? '');
+    setEditCatColor(cat.color || '#10b981');
+    setEditCatIcon(cat.icon ?? '');
+    setEditCatError(null);
+  }
+
+  function closeEditCategoryModal() {
+    setEditingCategory(null);
+    setEditCatError(null);
+  }
+
+  function handleSaveCategoryEdit(event: FormEvent) {
+    event.preventDefault();
+    if (!editingCategory) return;
+    setEditCatError(null);
+
+    const trimmedName = editCatName.trim();
+    if (!trimmedName) {
+      setEditCatError('Category name is required.');
+      return;
+    }
+
+    const payload: UpdateCategoryRequest = {
+      name: trimmedName,
+      kind: editCatKind,
+      ...(editCatBucketId
+        ? { bucket_id: editCatBucketId }
+        : { clear_bucket: true, bucket_id: null }),
+      color: editCatColor || null,
+      icon: editCatIcon || null,
+    };
+
+    updateCategoryMutation.mutate({
+      id: editingCategory.id,
+      payload,
+    });
+  }
+
+  useEffect(() => {
+    if (!editingCategory) return;
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        closeEditCategoryModal();
+      }
+    }
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [editingCategory]);
+
+  const ruleCategoryOptions = useMemo<CategoryItem[]>(() => {
     if (!editingRuleId) return activeCategories;
     const editingRule = rulesQuery.data?.find((r) => r.id === editingRuleId);
     if (
       editingRule?.target_category_id &&
       !activeCategories.some((c) => c.id === editingRule.target_category_id)
     ) {
+      const archivedMatch = categoriesById.get(editingRule.target_category_id);
       return [
-        {
+        archivedMatch ?? {
           id: editingRule.target_category_id,
+          bucket_id: null,
+          bucket_name: null,
           name: editingRule.target_category_name ?? 'Archived category',
+          kind: 'expense',
+          icon: null,
+          color: editingRule.target_category_color ?? null,
+          is_system: false,
+          is_archived: true,
+          created_at: '',
         },
         ...activeCategories,
       ];
     }
     return activeCategories;
-  }, [activeCategories, editingRuleId, rulesQuery.data]);
+  }, [activeCategories, categoriesById, editingRuleId, rulesQuery.data]);
 
   const isRuleMutating =
     createRuleMutation.isPending || updateRuleMutation.isPending;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-7">
       {/* Header */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
@@ -495,7 +701,7 @@ export function RulesTab() {
 
       {/* Dismissible Categorization Run Summary Banner */}
       {runSummary && (
-        <section className="rounded-xl border border-emerald-500/30 bg-emerald-950/20 p-4">
+        <section className="rounded-xl border border-emerald-500/30 bg-emerald-950/20 p-5 sm:p-6">
           <div className="flex items-start justify-between gap-3">
             <div className="flex items-start gap-2.5">
               <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
@@ -551,7 +757,7 @@ export function RulesTab() {
       )}
 
       {/* Categorization Rules Section */}
-      <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-5">
+      <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-semibold text-slate-100">
@@ -663,23 +869,19 @@ export function RulesTab() {
                 >
                   Target Kind (Optional)
                 </label>
-                <select
+                <SelectDropdown
                   id="rule-target-kind"
+                  ariaLabel="Target Kind"
                   value={ruleForm.targetKind}
-                  onChange={(e) =>
+                  onChange={(value) =>
                     setRuleForm((prev) => ({
                       ...prev,
-                      targetKind: e.target.value,
+                      targetKind: value,
                     }))
                   }
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
-                >
-                  {TARGET_KINDS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
+                  options={TARGET_KINDS}
+                  placeholder="Keep existing kind"
+                />
               </div>
             </div>
 
@@ -691,24 +893,19 @@ export function RulesTab() {
                 >
                   Target Category
                 </label>
-                <select
+                <CategorySelect
                   id="rule-target-category"
+                  ariaLabel="Target Category"
+                  categories={ruleCategoryOptions}
                   value={ruleForm.targetCategoryId}
-                  onChange={(e) =>
+                  onChange={(value) =>
                     setRuleForm((prev) => ({
                       ...prev,
-                      targetCategoryId: e.target.value,
+                      targetCategoryId: value,
                     }))
                   }
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
-                >
-                  <option value="">No category change</option>
-                  {ruleCategoryOptions.map((cat) => (
-                    <option key={cat.id} value={cat.id}>
-                      {cat.name}
-                    </option>
-                  ))}
-                </select>
+                  emptyLabel="No category change"
+                />
               </div>
 
               <div>
@@ -847,21 +1044,19 @@ export function RulesTab() {
                 >
                   Direction
                 </label>
-                <select
+                <SelectDropdown
                   id="rule-direction"
+                  ariaLabel="Direction"
                   value={ruleForm.direction}
-                  onChange={(e) =>
+                  onChange={(value) =>
                     setRuleForm((prev) => ({
                       ...prev,
-                      direction: e.target.value,
+                      direction: value,
                     }))
                   }
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
-                >
-                  <option value="">Any direction</option>
-                  <option value="debit">Debit (outgoing)</option>
-                  <option value="credit">Credit (incoming)</option>
-                </select>
+                  options={DIRECTION_OPTIONS}
+                  placeholder="Any direction"
+                />
               </div>
 
               <div>
@@ -871,24 +1066,21 @@ export function RulesTab() {
                 >
                   Account
                 </label>
-                <select
+                <SelectDropdown
                   id="rule-account"
+                  ariaLabel="Account"
                   value={ruleForm.accountId}
-                  onChange={(e) =>
+                  onChange={(value) =>
                     setRuleForm((prev) => ({
                       ...prev,
-                      accountId: e.target.value,
+                      accountId: value,
                     }))
                   }
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
-                >
-                  <option value="">Any account</option>
-                  {(accountsQuery.data ?? []).map((acct) => (
-                    <option key={acct.id} value={acct.id}>
-                      {acct.display_name || acct.name} ({acct.currency})
-                    </option>
-                  ))}
-                </select>
+                  options={accountSelectOptions}
+                  placeholder="Any account"
+                  searchable={(accountsQuery.data ?? []).length > 6}
+                  searchPlaceholder="Search accounts…"
+                />
               </div>
 
               <div>
@@ -1015,12 +1207,15 @@ export function RulesTab() {
               </p>
             </div>
           ) : (
-            <div className="space-y-2.5">
+            <div className="space-y-3">
               {(rulesQuery.data ?? []).map((rule) => {
                 const conditionChips = formatRuleConditionChips(
                   rule.conditions,
                   accountNamesById,
                 );
+                const targetCategory = rule.target_category_id
+                  ? categoriesById.get(rule.target_category_id)
+                  : undefined;
                 const isToggling =
                   updateRuleMutation.isPending &&
                   updateRuleMutation.variables?.id === rule.id;
@@ -1031,7 +1226,7 @@ export function RulesTab() {
                 return (
                   <div
                     key={rule.id}
-                    className={`flex flex-col gap-3 rounded-xl border p-4 transition sm:flex-row sm:items-start sm:justify-between ${
+                    className={`card-interactive flex flex-col gap-3 rounded-xl border p-4 sm:flex-row sm:items-start sm:justify-between ${
                       rule.is_active
                         ? 'border-slate-800 bg-slate-950/60'
                         : 'border-slate-800/60 bg-slate-950/30 opacity-70'
@@ -1047,12 +1242,12 @@ export function RulesTab() {
                         </span>
                         {rule.target_category_name && (
                           <span className="inline-flex items-center gap-1.5 rounded-md border border-slate-700/80 bg-slate-900 px-2 py-0.5 text-xs font-medium text-slate-200">
-                            <span
-                              className="h-2 w-2 rounded-full"
-                              style={{
-                                backgroundColor:
-                                  rule.target_category_color || '#10b981',
-                              }}
+                            <CategoryIcon
+                              icon={targetCategory?.icon}
+                              name={rule.target_category_name}
+                              kind={targetCategory?.kind}
+                              color={rule.target_category_color || '#10b981'}
+                              className="h-3.5 w-3.5"
                             />
                             {rule.target_category_name}
                           </span>
@@ -1153,7 +1348,7 @@ export function RulesTab() {
       </section>
 
       {/* Categories & Budget Buckets Section */}
-      <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-5">
+      <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 sm:p-6">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h2 className="text-base font-semibold text-slate-100">
@@ -1189,7 +1384,7 @@ export function RulesTab() {
         {/* Create Category Form */}
         <form
           onSubmit={handleCreateCategory}
-          className="mt-4 grid gap-3 rounded-xl border border-slate-800 bg-slate-950/60 p-4 sm:grid-cols-2 lg:grid-cols-5"
+          className="mt-5 grid gap-4 rounded-xl border border-slate-800 bg-slate-950/60 p-4 sm:grid-cols-2 lg:grid-cols-5 sm:p-5"
         >
           <div className="lg:col-span-2">
             <label
@@ -1204,7 +1399,7 @@ export function RulesTab() {
               value={catName}
               onChange={(e) => setCatName(e.target.value)}
               placeholder="e.g. Coffee & Snacks"
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
             />
           </div>
 
@@ -1215,18 +1410,13 @@ export function RulesTab() {
             >
               Kind
             </label>
-            <select
+            <SelectDropdown
               id="cat-kind"
+              ariaLabel="Category Kind"
               value={catKind}
-              onChange={(e) => setCatKind(e.target.value)}
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
-            >
-              {CATEGORY_KINDS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
+              onChange={setCatKind}
+              options={CATEGORY_KINDS}
+            />
           </div>
 
           <div>
@@ -1236,19 +1426,14 @@ export function RulesTab() {
             >
               Budget Bucket
             </label>
-            <select
+            <SelectDropdown
               id="cat-bucket"
+              ariaLabel="Budget Bucket"
               value={catBucketId}
-              onChange={(e) => setCatBucketId(e.target.value)}
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
-            >
-              <option value="">No bucket</option>
-              {buckets.map((bucket) => (
-                <option key={bucket.id} value={bucket.id}>
-                  {bucket.name}
-                </option>
-              ))}
-            </select>
+              onChange={setCatBucketId}
+              options={bucketSelectOptions}
+              placeholder="No bucket"
+            />
           </div>
 
           <div className="flex flex-col justify-between gap-2 sm:col-span-2 lg:col-span-1">
@@ -1276,7 +1461,7 @@ export function RulesTab() {
                       onClick={() => setCatColor(hex)}
                       className={`h-4 w-4 rounded-full border ${
                         catColor.toLowerCase() === hex.toLowerCase()
-                          ? 'border-white scale-110'
+                          ? 'scale-110 border-white'
                           : 'border-slate-700'
                       }`}
                       style={{ backgroundColor: hex }}
@@ -1285,6 +1470,18 @@ export function RulesTab() {
                 </div>
               </div>
             </div>
+          </div>
+
+          <div className="sm:col-span-2 lg:col-span-5">
+            <label className="mb-1.5 block text-xs font-medium text-slate-400">
+              Icon
+            </label>
+            <CategoryIconPicker
+              value={catIcon}
+              onChange={setCatIcon}
+              color={catColor}
+              inferredKey={inferCategoryIconKey(catName, catKind)}
+            />
           </div>
 
           <div className="flex items-center justify-between gap-3 sm:col-span-2 lg:col-span-5">
@@ -1296,7 +1493,7 @@ export function RulesTab() {
             <button
               type="submit"
               disabled={createCategoryMutation.isPending}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-60"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-60"
             >
               {createCategoryMutation.isPending ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1309,7 +1506,7 @@ export function RulesTab() {
         </form>
 
         {/* Categories List */}
-        <div className="mt-4">
+        <div className="mt-5">
           {categoriesQuery.isLoading ? (
             <div className="flex items-center justify-center gap-2 py-10 text-sm text-slate-400">
               <Loader2 className="h-4 w-4 animate-spin text-emerald-400" />
@@ -1321,14 +1518,16 @@ export function RulesTab() {
               <span>{getErrorMessage(categoriesQuery.error)}</span>
             </div>
           ) : (
-            <div className="grid gap-2.5 sm:grid-cols-2">
+            <div className="grid gap-3 sm:grid-cols-2">
               {categories.map((cat: CategoryItem) => {
                 const bucket = cat.bucket_id
                   ? bucketsById.get(cat.bucket_id)
                   : undefined;
                 const isArchiving =
                   updateCategoryMutation.isPending &&
-                  updateCategoryMutation.variables?.id === cat.id;
+                  updateCategoryMutation.variables?.id === cat.id &&
+                  updateCategoryMutation.variables?.payload.is_archived !==
+                    undefined;
                 const isDeleting =
                   deleteCategoryMutation.isPending &&
                   deleteCategoryMutation.variables === cat.id;
@@ -1336,7 +1535,7 @@ export function RulesTab() {
                 return (
                   <div
                     key={cat.id}
-                    className={`flex items-center justify-between gap-3 rounded-xl border px-3.5 py-3 transition ${
+                    className={`card-interactive flex items-center justify-between gap-3 rounded-xl border px-4 py-3.5 ${
                       cat.is_archived
                         ? 'border-slate-800/60 bg-slate-950/30 opacity-65'
                         : 'border-slate-800 bg-slate-950/60'
@@ -1347,6 +1546,13 @@ export function RulesTab() {
                         <span
                           className="h-2.5 w-2.5 shrink-0 rounded-full"
                           style={{ backgroundColor: cat.color || '#64748b' }}
+                        />
+                        <CategoryIcon
+                          icon={cat.icon}
+                          name={cat.name}
+                          kind={cat.kind}
+                          color={cat.color || '#94a3b8'}
+                          className="h-4 w-4"
                         />
                         <span className="truncate text-sm font-medium text-slate-100">
                           {cat.name}
@@ -1383,6 +1589,16 @@ export function RulesTab() {
                     </div>
 
                     <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => openEditCategoryModal(cat)}
+                        title="Edit category"
+                        aria-label={`Edit category ${cat.name}`}
+                        className="rounded-lg border border-slate-700/80 bg-slate-900 p-1.5 text-slate-300 transition hover:border-slate-600 hover:bg-slate-800 hover:text-slate-100"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+
                       <button
                         type="button"
                         disabled={isArchiving}
@@ -1436,6 +1652,181 @@ export function RulesTab() {
           )}
         </div>
       </section>
+
+      {/* Edit Category Modal */}
+      {editingCategory && (
+        <div
+          className="animate-fade-in fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="edit-category-modal-title"
+          onClick={closeEditCategoryModal}
+        >
+          <div
+            className="animate-modal-enter max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-800 bg-slate-900 p-5 shadow-2xl sm:p-6"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <span className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-800 bg-slate-950">
+                  <CategoryIcon
+                    icon={editCatIcon || null}
+                    name={editCatName}
+                    kind={editCatKind}
+                    color={editCatColor}
+                    className="h-4.5 w-4.5"
+                  />
+                </span>
+                <div>
+                  <h2
+                    id="edit-category-modal-title"
+                    className="text-base font-semibold text-slate-100"
+                  >
+                    Edit Category
+                  </h2>
+                  <p className="text-xs text-slate-400">
+                    Update name, kind, bucket assignment, color, and icon.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={closeEditCategoryModal}
+                aria-label="Close edit category modal"
+                className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveCategoryEdit} className="mt-5 space-y-4">
+              {editCatError && (
+                <div className="flex items-start gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-200">
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" />
+                  <span>{editCatError}</span>
+                </div>
+              )}
+
+              <div>
+                <label
+                  htmlFor="edit-cat-name"
+                  className="mb-1 block text-xs font-medium text-slate-400"
+                >
+                  Category Name
+                </label>
+                <input
+                  id="edit-cat-name"
+                  type="text"
+                  value={editCatName}
+                  onChange={(e) => setEditCatName(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label
+                    htmlFor="edit-cat-kind"
+                    className="mb-1 block text-xs font-medium text-slate-400"
+                  >
+                    Kind
+                  </label>
+                  <SelectDropdown
+                    id="edit-cat-kind"
+                    ariaLabel="Edit Category Kind"
+                    value={editCatKind}
+                    onChange={setEditCatKind}
+                    options={CATEGORY_KINDS}
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="edit-cat-bucket"
+                    className="mb-1 block text-xs font-medium text-slate-400"
+                  >
+                    Budget Bucket
+                  </label>
+                  <SelectDropdown
+                    id="edit-cat-bucket"
+                    ariaLabel="Edit Budget Bucket"
+                    value={editCatBucketId}
+                    onChange={setEditCatBucketId}
+                    options={bucketSelectOptions}
+                    placeholder="No bucket"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="edit-cat-color"
+                  className="mb-1.5 block text-xs font-medium text-slate-400"
+                >
+                  Color
+                </label>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <input
+                    id="edit-cat-color"
+                    type="color"
+                    value={editCatColor}
+                    onChange={(e) => setEditCatColor(e.target.value)}
+                    className="h-8 w-10 cursor-pointer rounded border border-slate-700 bg-slate-950 p-0.5"
+                  />
+                  <div className="flex flex-wrap gap-1.5">
+                    {COLOR_PRESETS.map((hex) => (
+                      <button
+                        key={hex}
+                        type="button"
+                        aria-label={`Select color ${hex}`}
+                        onClick={() => setEditCatColor(hex)}
+                        className={`h-5 w-5 rounded-full border transition ${
+                          editCatColor.toLowerCase() === hex.toLowerCase()
+                            ? 'scale-110 border-white'
+                            : 'border-slate-700 hover:border-slate-500'
+                        }`}
+                        style={{ backgroundColor: hex }}
+                      />
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-slate-400">
+                  Icon
+                </label>
+                <CategoryIconPicker
+                  value={editCatIcon}
+                  onChange={setEditCatIcon}
+                  color={editCatColor}
+                  inferredKey={inferCategoryIconKey(editCatName, editCatKind)}
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={closeEditCategoryModal}
+                  className="rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2 text-xs font-medium text-slate-300 transition hover:bg-slate-800"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={updateCategoryMutation.isPending}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-60"
+                >
+                  {updateCategoryMutation.isPending && (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  )}
+                  <span>Save Changes</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

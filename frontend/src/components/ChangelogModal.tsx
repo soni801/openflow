@@ -36,7 +36,7 @@ export function ChangelogModal({ onClose }: ChangelogModalProps) {
         role="dialog"
         aria-modal="true"
         aria-labelledby="changelog-modal-title"
-        className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-slate-800 bg-slate-900 shadow-2xl sm:rounded-2xl"
+        className="animate-modal-enter flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-slate-800 bg-slate-900 shadow-2xl sm:rounded-2xl"
       >
         <div className="flex items-center justify-between gap-4 border-b border-slate-800 px-6 py-4">
           <div className="flex items-center gap-3">

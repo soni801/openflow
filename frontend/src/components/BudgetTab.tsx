@@ -44,6 +44,7 @@ import {
   minorToMajorString,
   parseMajorAmountToMinor,
 } from '../lib/format';
+import { CategorySelect } from './SelectDropdown';
 
 const BUCKET_COLOR_PRESETS = [
   '#10b981',
@@ -2470,28 +2471,23 @@ export function BudgetTab() {
               <div>
                 <label
                   htmlFor="rec-category"
-                  className="block text-xs font-medium text-slate-300"
+                  className="mb-1 block text-xs font-medium text-slate-300"
                 >
                   Category (optional)
                 </label>
-                <select
+                <CategorySelect
                   id="rec-category"
+                  categories={categoriesQuery.data?.categories ?? []}
                   value={recurringForm.categoryId}
-                  onChange={(e) =>
+                  onChange={(val) =>
                     setRecurringForm((f) => ({
                       ...f,
-                      categoryId: e.target.value,
+                      categoryId: val,
                     }))
                   }
-                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
-                >
-                  <option value="">None</option>
-                  {(categoriesQuery.data?.categories ?? []).map((cat) => (
-                    <option key={cat.id} value={cat.id}>
-                      {cat.name}
-                    </option>
-                  ))}
-                </select>
+                  emptyLabel="None"
+                  ariaLabel="Recurring item category"
+                />
               </div>
 
               <div>

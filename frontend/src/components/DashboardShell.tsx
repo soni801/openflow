@@ -181,7 +181,7 @@ export function DashboardShell({
   return (
     <div className="flex min-h-screen flex-col bg-slate-950 text-slate-100">
       <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-slate-950/90 backdrop-blur-md">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3 sm:px-6">
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-5 py-3.5 sm:px-8">
           <div className="flex items-center gap-6">
             <button
               type="button"
@@ -249,7 +249,7 @@ export function DashboardShell({
               {userMenuOpen && (
                 <div
                   role="menu"
-                  className="absolute right-0 mt-2 w-64 origin-top-right overflow-hidden rounded-xl border border-slate-800 bg-slate-900 shadow-2xl"
+                  className="animate-dropdown-enter absolute right-0 mt-2 w-64 origin-top-right overflow-hidden rounded-xl border border-slate-800 bg-slate-900 shadow-2xl"
                 >
                   <div className="border-b border-slate-800 px-4 py-3">
                     <div className="flex items-center gap-2.5">
@@ -460,7 +460,8 @@ export function DashboardShell({
         </div>
       )}
 
-      <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6 sm:py-8">
+      <main className="mx-auto w-full max-w-7xl flex-1 px-5 py-7 sm:px-8 sm:py-10">
+        <div key={activeTab} className="animate-tab-enter">
         {activeTab === 'overview' && (
           <OverviewTab
             user={user}
@@ -492,10 +493,11 @@ export function DashboardShell({
         {activeTab === 'admin' && user.is_admin && (
           <AdminTab currentUserEmail={user.email} />
         )}
+        </div>
       </main>
 
-      <footer className="border-t border-slate-900 bg-slate-950/80 px-4 py-4 sm:px-6">
-        <div className="mx-auto flex max-w-6xl items-center justify-between text-xs text-slate-500">
+      <footer className="border-t border-slate-900 bg-slate-950/80 px-5 py-5 sm:px-8">
+        <div className="mx-auto flex max-w-7xl items-center justify-between text-xs text-slate-500">
           <span>OpenFlow Personal Finance</span>
           <button
             type="button"

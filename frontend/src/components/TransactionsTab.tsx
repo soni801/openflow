@@ -6,12 +6,18 @@ import {
 } from '@tanstack/react-query';
 import {
   AlertCircle,
+  ArrowDownRight,
   ArrowLeftRight,
+  ArrowUpRight,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Clock,
   Download,
+  EyeOff,
+  Landmark,
+  ListFilter,
   Loader2,
   Lock,
   RotateCcw,
@@ -30,6 +36,7 @@ import {
   type UpdateTransactionResponse,
   api,
 } from '../lib/api';
+import { CategoryIcon } from '../lib/categoryIcons';
 import {
   formatDate,
   formatDateTime,
@@ -37,22 +44,61 @@ import {
   formatRuleConditionChips,
   getErrorMessage,
 } from '../lib/format';
+import {
+  CategorySelect,
+  SelectDropdown,
+  type SelectOption,
+} from './SelectDropdown';
 
-const STATUS_OPTIONS = [
-  { value: 'all', label: 'All statuses' },
-  { value: 'booked', label: 'Booked' },
-  { value: 'pending', label: 'Pending' },
-] as const;
+const STATUS_OPTIONS: SelectOption[] = [
+  {
+    value: 'all',
+    label: 'All statuses',
+    icon: <ListFilter className="h-3.5 w-3.5 text-slate-400" />,
+  },
+  {
+    value: 'booked',
+    label: 'Booked',
+    icon: <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />,
+  },
+  {
+    value: 'pending',
+    label: 'Pending',
+    icon: <Clock className="h-3.5 w-3.5 text-amber-400" />,
+  },
+];
 
-const KIND_OPTIONS = [
-  { value: 'all', label: 'All kinds' },
-  { value: 'expense', label: 'Expense' },
-  { value: 'income', label: 'Income' },
-  { value: 'transfer', label: 'Transfer' },
-  { value: 'ignored', label: 'Ignored' },
-] as const;
+const KIND_OPTIONS: SelectOption[] = [
+  {
+    value: 'all',
+    label: 'All kinds',
+    icon: <ListFilter className="h-3.5 w-3.5 text-slate-400" />,
+  },
+  {
+    value: 'expense',
+    label: 'Expense',
+    icon: <ArrowDownRight className="h-3.5 w-3.5 text-rose-400" />,
+  },
+  {
+    value: 'income',
+    label: 'Income',
+    icon: <ArrowUpRight className="h-3.5 w-3.5 text-emerald-400" />,
+  },
+  {
+    value: 'transfer',
+    label: 'Transfer',
+    icon: <ArrowLeftRight className="h-3.5 w-3.5 text-sky-400" />,
+  },
+  {
+    value: 'ignored',
+    label: 'Ignored',
+    icon: <EyeOff className="h-3.5 w-3.5 text-slate-400" />,
+  },
+];
 
-const EDITABLE_KINDS = ['expense', 'income', 'transfer', 'ignored'] as const;
+const EDITABLE_KIND_OPTIONS: SelectOption[] = KIND_OPTIONS.filter(
+  (opt) => opt.value !== 'all',
+);
 
 type ReviewFilter = 'all' | 'uncategorized' | 'needs_review';
 
@@ -182,7 +228,7 @@ function TransactionDetailModal({
     updateMutation.mutate(payload);
   }
 
-  const categoryOptions = useMemo(() => {
+  const categoryOptions = useMemo<CategoryItem[]>(() => {
     if (
       tx?.category_id &&
       !categories.some((cat) => cat.id === tx.category_id)
@@ -190,8 +236,15 @@ function TransactionDetailModal({
       return [
         {
           id: tx.category_id,
+          bucket_id: null,
+          bucket_name: null,
           name: tx.category_name ?? 'Current category (archived)',
           kind: tx.kind,
+          icon: null,
+          color: tx.category_color ?? null,
+          is_system: false,
+          is_archived: true,
+          created_at: '',
         },
         ...categories,
       ];
@@ -210,9 +263,9 @@ function TransactionDetailModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="tx-detail-title"
-        className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-slate-800 bg-slate-900 shadow-2xl sm:rounded-2xl"
+        className="animate-modal-enter flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-slate-800 bg-slate-900 shadow-2xl sm:rounded-2xl"
       >
-        <div className="flex items-start justify-between gap-4 border-b border-slate-800 px-5 py-4">
+        <div className="flex items-start justify-between gap-4 border-b border-slate-800 px-5 py-4 sm:px-6">
           <div className="min-w-0">
             <h2
               id="tx-detail-title"
@@ -236,7 +289,7 @@ function TransactionDetailModal({
           </button>
         </div>
 
-        <div className="overflow-y-auto p-5">
+        <div className="overflow-y-auto p-5 sm:p-6">
           {detailQuery.isLoading ? (
             <div className="flex items-center justify-center gap-2 py-12 text-sm text-slate-400">
               <Loader2 className="h-4 w-4 animate-spin text-emerald-400" />
@@ -248,7 +301,7 @@ function TransactionDetailModal({
               <span>{getErrorMessage(detailQuery.error)}</span>
             </div>
           ) : tx ? (
-            <div className="space-y-5">
+            <div className="space-y-6">
               {/* Amount Summary */}
               <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-800 bg-slate-950/70 p-4">
                 <div>
@@ -323,50 +376,40 @@ function TransactionDetailModal({
                   <div>
                     <label
                       htmlFor="tx-detail-category"
-                      className="mb-1 block text-xs font-medium text-slate-400"
+                      className="mb-1.5 block text-xs font-medium text-slate-400"
                     >
                       Category
                     </label>
-                    <select
+                    <CategorySelect
                       id="tx-detail-category"
+                      categories={categoryOptions}
                       value={categoryId}
-                      onChange={(e) => {
-                        setCategoryId(e.target.value);
+                      onChange={(nextId) => {
+                        setCategoryId(nextId);
                         setSaveNotice(null);
                       }}
-                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
-                    >
-                      <option value="">Uncategorized</option>
-                      {categoryOptions.map((cat) => (
-                        <option key={cat.id} value={cat.id}>
-                          {cat.name}
-                        </option>
-                      ))}
-                    </select>
+                      emptyLabel="Uncategorized"
+                      ariaLabel="Transaction category"
+                    />
                   </div>
 
                   <div>
                     <label
                       htmlFor="tx-detail-kind"
-                      className="mb-1 block text-xs font-medium text-slate-400"
+                      className="mb-1.5 block text-xs font-medium text-slate-400"
                     >
                       Kind
                     </label>
-                    <select
+                    <SelectDropdown
                       id="tx-detail-kind"
                       value={kind}
-                      onChange={(e) => {
-                        setKind(e.target.value);
+                      onChange={(nextKind) => {
+                        setKind(nextKind);
                         setSaveNotice(null);
                       }}
-                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm capitalize text-slate-100 focus:border-emerald-500 focus:outline-none"
-                    >
-                      {EDITABLE_KINDS.map((option) => (
-                        <option key={option} value={option}>
-                          {option.charAt(0).toUpperCase() + option.slice(1)}
-                        </option>
-                      ))}
-                    </select>
+                      options={EDITABLE_KIND_OPTIONS}
+                      ariaLabel="Transaction kind"
+                    />
                   </div>
                 </div>
 
@@ -553,8 +596,11 @@ export function TransactionsTab() {
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [selectedTxId, setSelectedTxId] = useState<string | null>(null);
-  const [pendingProposal, setPendingProposal] =
-    useState<PendingRuleProposal | null>(null);
+  const [pendingProposals, setPendingProposals] = useState<
+    PendingRuleProposal[]
+  >([]);
+  const [proposalError, setProposalError] = useState<string | null>(null);
+  const [isApprovingAll, setIsApprovingAll] = useState(false);
   const [ruleBannerNotice, setRuleBannerNotice] = useState<string | null>(null);
   const [inlineError, setInlineError] = useState<string | null>(null);
   const [exportingFormat, setExportingFormat] = useState<'csv' | 'json' | null>(
@@ -593,6 +639,23 @@ export function TransactionsTab() {
           acct.display_name || acct.name,
         ]),
       ),
+    [accountsQuery.data],
+  );
+
+  const accountOptions = useMemo<SelectOption[]>(
+    () => [
+      {
+        value: '',
+        label: 'All accounts',
+        icon: <Landmark className="h-3.5 w-3.5 text-slate-400" />,
+      },
+      ...(accountsQuery.data ?? []).map((acct) => ({
+        value: acct.id,
+        label: acct.display_name || acct.name,
+        subtitle: acct.currency,
+        icon: <Landmark className="h-3.5 w-3.5 text-slate-400" />,
+      })),
+    ],
     [accountsQuery.data],
   );
 
@@ -642,10 +705,34 @@ export function TransactionsTab() {
     txId: string,
   ) {
     if (response.rule_proposal) {
-      setRuleBannerNotice(null);
-      setPendingProposal({
+      const incoming: PendingRuleProposal = {
         proposal: response.rule_proposal,
         sourceTxId: txId,
+      };
+      setRuleBannerNotice(null);
+      setProposalError(null);
+      setPendingProposals((prev) => {
+        const existingIdx = prev.findIndex((item) => item.sourceTxId === txId);
+        if (existingIdx !== -1) {
+          const next = [...prev];
+          next[existingIdx] = incoming;
+          return next;
+        }
+        const incomingConditionsJson = JSON.stringify(
+          incoming.proposal.conditions,
+        );
+        const hasDuplicate = prev.some(
+          (item) =>
+            JSON.stringify(item.proposal.conditions) ===
+              incomingConditionsJson &&
+            item.proposal.target_category_id ===
+              incoming.proposal.target_category_id &&
+            item.proposal.target_kind === incoming.proposal.target_kind,
+        );
+        if (hasDuplicate) {
+          return prev;
+        }
+        return [...prev, incoming];
       });
     }
   }
@@ -684,9 +771,14 @@ export function TransactionsTab() {
         apply_to_existing: true,
         source_transaction_id: sourceTxId,
       }),
-    onSuccess: (response) => {
+    onMutate: () => {
+      setProposalError(null);
+    },
+    onSuccess: (response, variables) => {
       const matched = response.backfill?.rule_matched_count ?? 0;
-      setPendingProposal(null);
+      setPendingProposals((prev) =>
+        prev.filter((item) => item.sourceTxId !== variables.sourceTxId),
+      );
       setRuleBannerNotice(
         `Created rule "${response.rule.name}" and matched ${matched} existing ${
           matched === 1 ? 'transaction' : 'transactions'
@@ -695,7 +787,66 @@ export function TransactionsTab() {
       void queryClient.invalidateQueries({ queryKey: ['transactions'] });
       void queryClient.invalidateQueries({ queryKey: ['categorization-rules'] });
     },
+    onError: (error) => {
+      setProposalError(getErrorMessage(error));
+    },
   });
+
+  async function handleApproveAllProposals() {
+    if (pendingProposals.length === 0 || isApprovingAll) return;
+    setProposalError(null);
+    setIsApprovingAll(true);
+    const snapshot = [...pendingProposals];
+    let createdCount = 0;
+    let totalMatched = 0;
+
+    try {
+      for (const item of snapshot) {
+        const response = await api.createRule({
+          name: item.proposal.suggested_name,
+          conditions: item.proposal.conditions,
+          target_category_id: item.proposal.target_category_id,
+          target_kind: item.proposal.target_kind,
+          apply_to_existing: true,
+          source_transaction_id: item.sourceTxId,
+        });
+        createdCount += 1;
+        totalMatched += response.backfill?.rule_matched_count ?? 0;
+        setPendingProposals((prev) =>
+          prev.filter((p) => p.sourceTxId !== item.sourceTxId),
+        );
+      }
+    } catch (error) {
+      setProposalError(getErrorMessage(error));
+    } finally {
+      setIsApprovingAll(false);
+      if (createdCount > 0) {
+        setRuleBannerNotice(
+          `Created ${createdCount} ${
+            createdCount === 1 ? 'rule' : 'rules'
+          } and matched ${totalMatched} existing ${
+            totalMatched === 1 ? 'transaction' : 'transactions'
+          }.`,
+        );
+        void queryClient.invalidateQueries({ queryKey: ['transactions'] });
+        void queryClient.invalidateQueries({
+          queryKey: ['categorization-rules'],
+        });
+      }
+    }
+  }
+
+  function dismissProposal(sourceTxId: string) {
+    setProposalError(null);
+    setPendingProposals((prev) =>
+      prev.filter((item) => item.sourceTxId !== sourceTxId),
+    );
+  }
+
+  function dismissAllProposals() {
+    setProposalError(null);
+    setPendingProposals([]);
+  }
 
   const hasActiveFilters =
     Boolean(accountId) ||
@@ -746,26 +897,48 @@ export function TransactionsTab() {
     const isRowUpdating =
       quickUpdateMutation.isPending &&
       quickUpdateMutation.variables?.txId === tx.id;
-    const categoryName =
-      tx.category_name ??
-      (tx.category_id ? categoriesById.get(tx.category_id)?.name : null);
-    const categoryColor =
-      tx.category_color ??
-      (tx.category_id ? categoriesById.get(tx.category_id)?.color : null);
+    const categoryObj = tx.category_id
+      ? categoriesById.get(tx.category_id)
+      : undefined;
+    const categoryName = tx.category_name ?? categoryObj?.name ?? null;
+    const categoryColor = tx.category_color ?? categoryObj?.color ?? null;
+    const categoryIcon = categoryObj?.icon ?? null;
+    const categoryKind = categoryObj?.kind ?? tx.kind;
     const suggestedName =
       tx.suggested_category_name ??
       (tx.suggested_category_id
         ? categoriesById.get(tx.suggested_category_id)?.name
         : null);
+    const rowCategories: CategoryItem[] =
+      tx.category_id && !categoriesById.has(tx.category_id)
+        ? [
+            {
+              id: tx.category_id,
+              bucket_id: null,
+              bucket_name: null,
+              name: tx.category_name ?? 'Archived category',
+              kind: tx.kind,
+              icon: null,
+              color: tx.category_color ?? null,
+              is_system: false,
+              is_archived: true,
+              created_at: '',
+            },
+            ...categories,
+          ]
+        : categories;
 
     return (
       <div className="space-y-1.5">
         {tx.category_id && categoryName ? (
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="inline-flex items-center gap-1.5 rounded-md border border-slate-700/80 bg-slate-950/70 px-2 py-0.5 text-xs font-medium text-slate-200">
-              <span
-                className="h-2 w-2 shrink-0 rounded-full"
-                style={{ backgroundColor: categoryColor || '#64748b' }}
+              <CategoryIcon
+                icon={categoryIcon}
+                name={categoryName}
+                kind={categoryKind}
+                color={categoryColor || '#94a3b8'}
+                className="h-3.5 w-3.5"
               />
               <span className="max-w-32 truncate">{categoryName}</span>
             </span>
@@ -814,14 +987,16 @@ export function TransactionsTab() {
         )}
 
         <div className="flex items-center gap-1.5">
-          <select
-            aria-label={`Assign category for ${getTransactionTitle(tx)}`}
+          <CategorySelect
+            categories={rowCategories}
             value={tx.category_id ?? ''}
             disabled={isRowUpdating}
-            onClick={(e) => e.stopPropagation()}
-            onKeyDown={(e) => e.stopPropagation()}
-            onChange={(e) => {
-              const nextCategoryId = e.target.value;
+            compact
+            stopPropagation={true}
+            emptyLabel="Uncategorized"
+            ariaLabel={`Assign category for ${getTransactionTitle(tx)}`}
+            className="w-40"
+            onChange={(nextCategoryId) => {
               quickUpdateMutation.mutate({
                 txId: tx.id,
                 payload: nextCategoryId
@@ -829,20 +1004,7 @@ export function TransactionsTab() {
                   : { clear_category: true, category_id: null },
               });
             }}
-            className="w-36 rounded-md border border-slate-700/80 bg-slate-950 px-2 py-0.5 text-[11px] text-slate-300 focus:border-emerald-500 focus:outline-none disabled:opacity-50"
-          >
-            <option value="">Uncategorized</option>
-            {tx.category_id && !categoriesById.has(tx.category_id) && (
-              <option value={tx.category_id}>
-                {tx.category_name ?? 'Archived category'}
-              </option>
-            )}
-            {categories.map((cat) => (
-              <option key={cat.id} value={cat.id}>
-                {cat.name}
-              </option>
-            ))}
-          </select>
+          />
           {isRowUpdating && (
             <Loader2 className="h-3 w-3 animate-spin text-emerald-400" />
           )}
@@ -850,16 +1012,6 @@ export function TransactionsTab() {
       </div>
     );
   }
-
-  const proposalTargetCategory = pendingProposal
-    ? categoriesById.get(pendingProposal.proposal.target_category_id)
-    : undefined;
-  const proposalChips = pendingProposal
-    ? formatRuleConditionChips(
-        pendingProposal.proposal.conditions,
-        accountNamesById,
-      )
-    : [];
 
   return (
     <div className="space-y-6">
@@ -897,78 +1049,164 @@ export function TransactionsTab() {
         </div>
       </div>
 
-      {/* Dismissible Rule Proposal Banner */}
-      {pendingProposal && (
-        <section className="rounded-xl border border-emerald-500/35 bg-emerald-950/25 p-4">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-            <div className="flex items-start gap-3">
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-emerald-500/30 bg-emerald-500/15 text-emerald-400">
-                <Sparkles className="h-4 w-4" />
-              </div>
-              <div className="space-y-1.5">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="text-sm font-semibold text-slate-100">
-                    Rule Proposal: {pendingProposal.proposal.suggested_name}
-                  </h2>
-                  {proposalTargetCategory && (
-                    <span className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-900 px-2 py-0.5 text-xs font-medium text-slate-200">
-                      <span
-                        className="h-2 w-2 rounded-full"
-                        style={{
-                          backgroundColor:
-                            proposalTargetCategory.color || '#10b981',
-                        }}
-                      />
-                      {proposalTargetCategory.name}
-                    </span>
-                  )}
+      {/* Dismissible Rule Proposal Queue Banner */}
+      {pendingProposals.length > 0 && (
+        <section className="space-y-3 rounded-xl border border-emerald-500/35 bg-emerald-950/25 p-4">
+          {pendingProposals.length > 1 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-emerald-500/20 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-emerald-500/30 bg-emerald-500/15 text-emerald-400">
+                  <Sparkles className="h-4 w-4" />
                 </div>
-
-                {proposalChips.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5">
-                    {proposalChips.map((chip) => (
-                      <span
-                        key={chip}
-                        className="rounded border border-slate-700/80 bg-slate-950/70 px-2 py-0.5 font-mono text-[11px] text-slate-300"
-                      >
-                        {chip}
-                      </span>
-                    ))}
-                  </div>
-                )}
-
-                {createProposalRuleMutation.isError && (
-                  <p className="text-xs text-rose-300">
-                    {getErrorMessage(createProposalRuleMutation.error)}
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-100">
+                    {pendingProposals.length} Rule Proposals
+                  </h2>
+                  <p className="text-xs text-slate-400">
+                    Review each suggested auto-categorization rule or approve
+                    all at once.
                   </p>
-                )}
+                </div>
+              </div>
+
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  disabled={
+                    isApprovingAll || createProposalRuleMutation.isPending
+                  }
+                  onClick={() => void handleApproveAllProposals()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-60"
+                >
+                  {isApprovingAll ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Check className="h-3.5 w-3.5" />
+                  )}
+                  <span>Approve All</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isApprovingAll}
+                  onClick={dismissAllProposals}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700/80 bg-slate-900/80 px-2.5 py-1.5 text-xs font-medium text-slate-300 transition hover:border-slate-600 hover:bg-slate-800 hover:text-slate-100 disabled:opacity-60"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  <span>Dismiss All</span>
+                </button>
               </div>
             </div>
+          )}
 
-            <div className="flex shrink-0 items-center gap-2">
-              <button
-                type="button"
-                disabled={createProposalRuleMutation.isPending}
-                onClick={() => createProposalRuleMutation.mutate(pendingProposal)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-60"
-              >
-                {createProposalRuleMutation.isPending && (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                )}
-                <span>
-                  Create Rule &amp; Apply to{' '}
-                  {pendingProposal.proposal.matching_unlocked_count} Similar
-                </span>
-              </button>
-              <button
-                type="button"
-                aria-label="Dismiss rule proposal"
-                onClick={() => setPendingProposal(null)}
-                className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
-              >
-                <X className="h-4 w-4" />
-              </button>
+          {proposalError && (
+            <div className="flex items-start gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" />
+              <span>{proposalError}</span>
             </div>
+          )}
+
+          <div
+            className={
+              pendingProposals.length > 1
+                ? 'divide-y divide-emerald-500/20'
+                : ''
+            }
+          >
+            {pendingProposals.map((item) => {
+              const targetCategory = categoriesById.get(
+                item.proposal.target_category_id,
+              );
+              const chips = formatRuleConditionChips(
+                item.proposal.conditions,
+                accountNamesById,
+              );
+              const isCreatingThis =
+                createProposalRuleMutation.isPending &&
+                createProposalRuleMutation.variables?.sourceTxId ===
+                  item.sourceTxId;
+              const isBusy =
+                isApprovingAll || createProposalRuleMutation.isPending;
+
+              return (
+                <div
+                  key={item.sourceTxId}
+                  className={`flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between ${
+                    pendingProposals.length > 1
+                      ? 'py-3 first:pt-0 last:pb-0'
+                      : ''
+                  }`}
+                >
+                  <div className="flex items-start gap-3">
+                    {pendingProposals.length === 1 && (
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-emerald-500/30 bg-emerald-500/15 text-emerald-400">
+                        <Sparkles className="h-4 w-4" />
+                      </div>
+                    )}
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="text-sm font-semibold text-slate-100">
+                          {pendingProposals.length === 1
+                            ? `Rule Proposal: ${item.proposal.suggested_name}`
+                            : item.proposal.suggested_name}
+                        </h3>
+                        {targetCategory && (
+                          <span className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-900 px-2 py-0.5 text-xs font-medium text-slate-200">
+                            <CategoryIcon
+                              icon={targetCategory.icon}
+                              name={targetCategory.name}
+                              kind={targetCategory.kind}
+                              color={targetCategory.color || '#10b981'}
+                              className="h-3.5 w-3.5"
+                            />
+                            {targetCategory.name}
+                          </span>
+                        )}
+                        <span className="rounded-md border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
+                          {item.proposal.matching_unlocked_count} matching
+                        </span>
+                      </div>
+
+                      {chips.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {chips.map((chip) => (
+                            <span
+                              key={chip}
+                              className="rounded border border-slate-700/80 bg-slate-950/70 px-2 py-0.5 font-mono text-[11px] text-slate-300"
+                            >
+                              {chip}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => createProposalRuleMutation.mutate(item)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-60"
+                    >
+                      {isCreatingThis && (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      )}
+                      <span>Create Rule</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isApprovingAll || isCreatingThis}
+                      aria-label="Dismiss rule proposal"
+                      onClick={() => dismissProposal(item.sourceTxId)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-700/80 bg-slate-900/70 px-2.5 py-1.5 text-xs font-medium text-slate-300 transition hover:border-slate-600 hover:bg-slate-800 hover:text-slate-100 disabled:opacity-60"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                      <span>Dismiss</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </section>
       )}
@@ -1051,7 +1289,7 @@ export function TransactionsTab() {
                 value={searchInput}
                 onChange={(e) => setSearchInput(e.target.value)}
                 placeholder="Merchant, remittance, IBAN…"
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 py-1.5 pl-9 pr-3 text-sm text-slate-100 placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+                className="w-full rounded-lg border border-slate-700/80 bg-slate-950 py-2 pl-9 pr-3 text-sm text-slate-100 placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
               />
             </div>
           </div>
@@ -1063,19 +1301,16 @@ export function TransactionsTab() {
             >
               Account
             </label>
-            <select
+            <SelectDropdown
               id="tx-account"
               value={accountId}
-              onChange={(e) => setAccountId(e.target.value)}
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
-            >
-              <option value="">All accounts</option>
-              {(accountsQuery.data ?? []).map((acct) => (
-                <option key={acct.id} value={acct.id}>
-                  {acct.display_name || acct.name} ({acct.currency})
-                </option>
-              ))}
-            </select>
+              onChange={setAccountId}
+              options={accountOptions}
+              placeholder="All accounts"
+              searchable={accountOptions.length > 7}
+              searchPlaceholder="Search accounts…"
+              ariaLabel="Filter by account"
+            />
           </div>
 
           <div>
@@ -1085,25 +1320,19 @@ export function TransactionsTab() {
             >
               Category
             </label>
-            <select
+            <CategorySelect
               id="tx-category"
+              categories={categories}
               value={categoryId}
-              onChange={(e) => {
-                const nextId = e.target.value;
+              onChange={(nextId) => {
                 setCategoryId(nextId);
                 if (nextId && reviewFilter === 'uncategorized') {
                   setReviewFilter('all');
                 }
               }}
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
-            >
-              <option value="">All categories</option>
-              {categories.map((cat) => (
-                <option key={cat.id} value={cat.id}>
-                  {cat.name}
-                </option>
-              ))}
-            </select>
+              emptyLabel="All categories"
+              ariaLabel="Filter by category"
+            />
           </div>
 
           <div>
@@ -1113,18 +1342,13 @@ export function TransactionsTab() {
             >
               Status
             </label>
-            <select
+            <SelectDropdown
               id="tx-status"
               value={status}
-              onChange={(e) => setStatus(e.target.value)}
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
-            >
-              {STATUS_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
+              onChange={setStatus}
+              options={STATUS_OPTIONS}
+              ariaLabel="Filter by status"
+            />
           </div>
 
           <div>
@@ -1134,18 +1358,13 @@ export function TransactionsTab() {
             >
               Kind
             </label>
-            <select
+            <SelectDropdown
               id="tx-kind"
               value={kind}
-              onChange={(e) => setKind(e.target.value)}
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
-            >
-              {KIND_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
+              onChange={setKind}
+              options={KIND_OPTIONS}
+              ariaLabel="Filter by kind"
+            />
           </div>
         </div>
 
@@ -1329,16 +1548,15 @@ export function TransactionsTab() {
                 const isRowUpdating =
                   quickUpdateMutation.isPending &&
                   quickUpdateMutation.variables?.txId === tx.id;
+                const categoryObj = tx.category_id
+                  ? categoriesById.get(tx.category_id)
+                  : undefined;
                 const categoryName =
-                  tx.category_name ??
-                  (tx.category_id
-                    ? categoriesById.get(tx.category_id)?.name
-                    : null);
+                  tx.category_name ?? categoryObj?.name ?? null;
                 const categoryColor =
-                  tx.category_color ??
-                  (tx.category_id
-                    ? categoriesById.get(tx.category_id)?.color
-                    : null);
+                  tx.category_color ?? categoryObj?.color ?? null;
+                const categoryIcon = categoryObj?.icon ?? null;
+                const categoryKind = categoryObj?.kind ?? tx.kind;
                 const suggestedName =
                   tx.suggested_category_name ??
                   (tx.suggested_category_id
@@ -1372,11 +1590,12 @@ export function TransactionsTab() {
                       <div className="flex flex-wrap items-center gap-1.5">
                         {tx.category_id && categoryName ? (
                           <span className="inline-flex items-center gap-1.5 rounded-md border border-slate-700/80 bg-slate-950/70 px-2 py-0.5 text-[11px] font-medium text-slate-200">
-                            <span
-                              className="h-2 w-2 rounded-full"
-                              style={{
-                                backgroundColor: categoryColor || '#64748b',
-                              }}
+                            <CategoryIcon
+                              icon={categoryIcon}
+                              name={categoryName}
+                              kind={categoryKind}
+                              color={categoryColor || '#94a3b8'}
+                              className="h-3 w-3"
                             />
                             <span>{categoryName}</span>
                             {tx.is_category_locked && (
