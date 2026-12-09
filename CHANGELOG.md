@@ -4,12 +4,28 @@ All notable changes to OpenFlow are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.0] - 2026-12-09
+
+### Added
+- **Overview Budget Arc & Financial Health Snapshot**: Compact dual-arc budget breakdown and live financial health score right on the home dashboard.
+- **Activity & Access Log**: Unified workspace audit trail tracking API, MCP, and shared workspace read activity.
+- **Admin Audit Log**: System-wide audit log view in the Admin Console for monitoring security and administrative events.
+- **Outbound Webhooks**: Configurable webhook endpoints with HMAC-SHA256 payload signing, delivery tracking, and SSRF protection.
+- **Footer Quick Links**: Direct footer links to the GitHub repository, bug report template, and interactive API Docs.
+- **Currency Switching Overhaul**: Automatic FX rate refresh and proportional budget income conversion when changing your base currency.
+
+### Fixed
+- **2-Rule Categorization Preservation**: Preserves both matching rules when categorizing transactions instead of dropping the second rule.
+- **Viewport-Anchored Modals & Dropdown Portals**: Portaled modals and dropdown menus to `document.body` so overlays never clip inside scroll or transform containers.
+- **Full-Width Responsive Balance Chart**: Balance history chart now stretches cleanly across the full container width on all screen sizes.
+- **Pointer Cursors & Uniform Header Controls**: Added consistent pointer cursors on interactive controls and unified header button sizing.
+
 ## [0.2.0] - 2026-12-09
 
 ### Added
 - **Economy-First Overview**: Redesigned home dashboard with Safe-to-Spend, liquid balance, cycle spending, budget bucket snapshot, upcoming recurring bills, and recent transactions.
 - **Balance History Chart**: Interactive line and area chart showing total or per-account balance over time (`30D`, `90D`, `6M`, `1Y`).
-- **DollarWise-Inspired Budget Arc**: Dual-arc semi-donut chart displaying budgeted allocation alongside actual spending per bucket, plus donut/bar toggle for spending breakdown.
+- **Dual-Arc Budget Chart**: Dual-arc semi-donut chart displaying budgeted allocation alongside actual spending per bucket, plus donut/bar toggle for spending breakdown.
 - **Financial Health View**: Transparent 0–100 financial health score covering savings rate, emergency runway, budget discipline, credit coverage, and fixed cost ratio.
 - **Smart Recurring**: One-click *Make Recurring* from transaction details, automatic recurring pattern detection from transaction history, and two-way recurring badges.
 - **Dedicated Settings & Profile Avatars**: New Settings page with display name, base currency management (with historical revaluation), profile picture upload/removal, security, API/MCP tokens, and changelog.

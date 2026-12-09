@@ -2,8 +2,10 @@ import { useQuery } from '@tanstack/react-query';
 import { AlertCircle, Landmark, RefreshCw, TrendingUp } from 'lucide-react';
 import {
   type PointerEvent as ReactPointerEvent,
+  useEffect,
   useId,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import { type BalanceHistoryPoint, api } from '../lib/api';
@@ -30,14 +32,13 @@ const RANGE_OPTIONS: readonly { value: RangeDays; label: string }[] = [
   { value: 365, label: '1Y' },
 ];
 
-const SVG_WIDTH = 720;
-const SVG_HEIGHT = 220;
-const PAD_LEFT = 104;
-const PAD_RIGHT = 18;
-const PAD_TOP = 18;
-const PAD_BOTTOM = 30;
-const PLOT_WIDTH = SVG_WIDTH - PAD_LEFT - PAD_RIGHT;
-const PLOT_HEIGHT = SVG_HEIGHT - PAD_TOP - PAD_BOTTOM;
+interface ChartBounds {
+  svgWidth: number;
+  padLeft: number;
+  padRight: number;
+  padTop: number;
+  plotHeight: number;
+}
 
 interface ChartCoordinate {
   x: number;
@@ -58,11 +59,14 @@ function formatShortAxisDate(iso: string): string {
  * Builds a smooth monotone cubic spline SVG path through the given coordinates
  * so the curve never overshoots flat segments or sharp inflection points.
  */
-function buildSmoothLinePath(coords: ChartCoordinate[]): string {
+function buildSmoothLinePath(
+  coords: ChartCoordinate[],
+  bounds: ChartBounds,
+): string {
   if (coords.length === 0) return '';
   if (coords.length === 1) {
     const p = coords[0];
-    return `M ${PAD_LEFT} ${p.y.toFixed(2)} L ${SVG_WIDTH - PAD_RIGHT} ${p.y.toFixed(2)}`;
+    return `M ${bounds.padLeft} ${p.y.toFixed(2)} L ${bounds.svgWidth - bounds.padRight} ${p.y.toFixed(2)}`;
   }
   if (coords.length === 2) {
     return `M ${coords[0].x.toFixed(2)} ${coords[0].y.toFixed(2)} L ${coords[1].x.toFixed(2)} ${coords[1].y.toFixed(2)}`;
@@ -118,12 +122,18 @@ function buildSmoothLinePath(coords: ChartCoordinate[]): string {
   return path;
 }
 
-function buildAreaPath(linePath: string, coords: ChartCoordinate[]): string {
+function buildAreaPath(
+  linePath: string,
+  coords: ChartCoordinate[],
+  bounds: ChartBounds,
+): string {
   if (!linePath || coords.length === 0) return '';
-  const baselineY = (PAD_TOP + PLOT_HEIGHT).toFixed(2);
-  const startX = coords.length === 1 ? PAD_LEFT : coords[0].x;
+  const baselineY = (bounds.padTop + bounds.plotHeight).toFixed(2);
+  const startX = coords.length === 1 ? bounds.padLeft : coords[0].x;
   const endX =
-    coords.length === 1 ? SVG_WIDTH - PAD_RIGHT : coords[coords.length - 1].x;
+    coords.length === 1
+      ? bounds.svgWidth - bounds.padRight
+      : coords[coords.length - 1].x;
   return `${linePath} L ${endX.toFixed(2)} ${baselineY} L ${startX.toFixed(2)} ${baselineY} Z`;
 }
 
@@ -138,6 +148,8 @@ export function BalanceHistoryChart({
   const [days, setDays] = useState<RangeDays>(90);
   const [accountId, setAccountId] = useState<string>('');
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
+  const chartContainerRef = useRef<HTMLDivElement>(null);
+  const [containerWidth, setContainerWidth] = useState(920);
 
   const historyQuery = useQuery({
     queryKey: ['analytics', 'balance-history', days, accountId],
@@ -152,6 +164,48 @@ export function BalanceHistoryChart({
   const data = historyQuery.data;
   const currency = data?.base_currency ?? 'NOK';
   const points = data?.points ?? [];
+  const hasChartData =
+    !historyQuery.isLoading && !historyQuery.isError && points.length > 0;
+
+  useEffect(() => {
+    const el = chartContainerRef.current;
+    if (!el) return;
+
+    const updateWidth = (rawWidth: number) => {
+      if (rawWidth > 0) {
+        setContainerWidth(Math.max(320, Math.floor(rawWidth)));
+      }
+    };
+
+    updateWidth(el.getBoundingClientRect().width);
+
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver((entries) => {
+        for (const entry of entries) {
+          updateWidth(
+            entry.contentRect.width > 0
+              ? entry.contentRect.width
+              : el.getBoundingClientRect().width,
+          );
+        }
+      });
+      observer.observe(el);
+      return () => observer.disconnect();
+    }
+
+    const handleResize = () => updateWidth(el.getBoundingClientRect().width);
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, [hasChartData]);
+
+  const svgWidth = containerWidth;
+  const svgHeight = compact ? 176 : 224;
+  const padLeft = svgWidth < 460 ? 76 : 104;
+  const padRight = 18;
+  const padTop = 18;
+  const padBottom = 30;
+  const plotWidth = Math.max(120, svgWidth - padLeft - padRight);
+  const plotHeight = svgHeight - padTop - padBottom;
 
   const accountOptions = useMemo<SelectOption[]>(() => {
     const allOption: SelectOption = {
@@ -202,25 +256,32 @@ export function BalanceHistoryChart({
     const coords: ChartCoordinate[] = points.map((point, index) => {
       const x =
         points.length === 1
-          ? PAD_LEFT + PLOT_WIDTH / 2
-          : PAD_LEFT + (index / (points.length - 1)) * PLOT_WIDTH;
+          ? padLeft + plotWidth / 2
+          : padLeft + (index / (points.length - 1)) * plotWidth;
       const y =
-        PAD_TOP + (1 - (point.balance_minor - yMin) / yRange) * PLOT_HEIGHT;
+        padTop + (1 - (point.balance_minor - yMin) / yRange) * plotHeight;
       return { x, y, point };
     });
 
-    const linePath = buildSmoothLinePath(coords);
-    const areaPath = buildAreaPath(linePath, coords);
+    const bounds: ChartBounds = {
+      svgWidth,
+      padLeft,
+      padRight,
+      padTop,
+      plotHeight,
+    };
+    const linePath = buildSmoothLinePath(coords, bounds);
+    const areaPath = buildAreaPath(linePath, coords, bounds);
 
     const yTicks = [
-      { value: yMax, y: PAD_TOP },
-      { value: yMid, y: PAD_TOP + PLOT_HEIGHT / 2 },
-      { value: yMin, y: PAD_TOP + PLOT_HEIGHT },
+      { value: yMax, y: padTop },
+      { value: yMid, y: padTop + plotHeight / 2 },
+      { value: yMin, y: padTop + plotHeight },
     ];
 
     const zeroY =
       yMin < 0 && yMax > 0
-        ? PAD_TOP + (1 - (0 - yMin) / yRange) * PLOT_HEIGHT
+        ? padTop + (1 - (0 - yMin) / yRange) * plotHeight
         : null;
 
     const midIndex = Math.floor((points.length - 1) / 2);
@@ -237,19 +298,19 @@ export function BalanceHistoryChart({
           ? [
               {
                 label: formatShortAxisDate(points[0].date),
-                x: PAD_LEFT,
+                x: padLeft,
                 anchor: 'start',
               },
               {
                 label: formatShortAxisDate(points[1].date),
-                x: SVG_WIDTH - PAD_RIGHT,
+                x: svgWidth - padRight,
                 anchor: 'end',
               },
             ]
           : [
               {
                 label: formatShortAxisDate(points[0].date),
-                x: PAD_LEFT,
+                x: padLeft,
                 anchor: 'start',
               },
               {
@@ -259,7 +320,7 @@ export function BalanceHistoryChart({
               },
               {
                 label: formatShortAxisDate(points[points.length - 1].date),
-                x: SVG_WIDTH - PAD_RIGHT,
+                x: svgWidth - padRight,
                 anchor: 'end',
               },
             ];
@@ -272,7 +333,16 @@ export function BalanceHistoryChart({
       zeroY,
       xLabels,
     };
-  }, [points, currency]);
+  }, [
+    points,
+    currency,
+    svgWidth,
+    padLeft,
+    padRight,
+    padTop,
+    plotWidth,
+    plotHeight,
+  ]);
 
   const activeHoverIndex =
     hoverIndex !== null && hoverIndex >= 0 && hoverIndex < points.length
@@ -289,7 +359,7 @@ export function BalanceHistoryChart({
     const rect = event.currentTarget.getBoundingClientRect();
     if (rect.width <= 0) return;
 
-    const svgX = ((event.clientX - rect.left) / rect.width) * SVG_WIDTH;
+    const svgX = ((event.clientX - rect.left) / rect.width) * svgWidth;
     if (chartGeometry.coords.length === 1) {
       setHoverIndex(0);
       return;
@@ -297,7 +367,7 @@ export function BalanceHistoryChart({
 
     const ratio = Math.min(
       1,
-      Math.max(0, (svgX - PAD_LEFT) / PLOT_WIDTH),
+      Math.max(0, (svgX - padLeft) / plotWidth),
     );
     const nearestIndex = Math.round(ratio * (chartGeometry.coords.length - 1));
     setHoverIndex(nearestIndex);
@@ -457,12 +527,15 @@ export function BalanceHistoryChart({
             </p>
           </div>
         ) : (
-          <div className="relative select-none rounded-xl border border-slate-800/80 bg-slate-950/60 p-2 sm:p-3">
+          <div
+            ref={chartContainerRef}
+            className="relative w-full select-none rounded-xl border border-slate-800/80 bg-slate-950/60 p-2 sm:p-3"
+          >
             <svg
-              viewBox={`0 0 ${SVG_WIDTH} ${SVG_HEIGHT}`}
-              className={`block w-full overflow-visible ${
-                compact ? 'h-44' : 'h-56'
-              }`}
+              width={svgWidth}
+              height={svgHeight}
+              viewBox={`0 0 ${svgWidth} ${svgHeight}`}
+              className="block w-full overflow-visible"
               role="img"
               aria-label={`${title} chart from ${formatDate(data?.date_from ?? null)} to ${formatDate(data?.date_to ?? null)}`}
               onPointerMove={handlePointerMove}
@@ -496,16 +569,16 @@ export function BalanceHistoryChart({
               {chartGeometry.yTicks.map((tick, idx) => (
                 <g key={idx}>
                   <line
-                    x1={PAD_LEFT}
+                    x1={padLeft}
                     y1={tick.y}
-                    x2={SVG_WIDTH - PAD_RIGHT}
+                    x2={svgWidth - padRight}
                     y2={tick.y}
                     stroke="#1e293b"
                     strokeWidth={1}
                     strokeDasharray={idx === 2 ? undefined : '3 3'}
                   />
                   <text
-                    x={PAD_LEFT - 10}
+                    x={padLeft - 10}
                     y={tick.y}
                     textAnchor="end"
                     dominantBaseline="middle"
@@ -521,9 +594,9 @@ export function BalanceHistoryChart({
               {/* Zero reference line if range spans negative & positive */}
               {chartGeometry.zeroY !== null && (
                 <line
-                  x1={PAD_LEFT}
+                  x1={padLeft}
                   y1={chartGeometry.zeroY}
-                  x2={SVG_WIDTH - PAD_RIGHT}
+                  x2={svgWidth - padRight}
                   y2={chartGeometry.zeroY}
                   stroke="#334155"
                   strokeWidth={1}
@@ -552,7 +625,7 @@ export function BalanceHistoryChart({
                 <text
                   key={idx}
                   x={item.x}
-                  y={SVG_HEIGHT - 8}
+                  y={svgHeight - 8}
                   textAnchor={item.anchor}
                   fill="#64748b"
                   fontSize={10}
@@ -566,9 +639,9 @@ export function BalanceHistoryChart({
                 <g className="pointer-events-none">
                   <line
                     x1={activeCoord.x}
-                    y1={PAD_TOP}
+                    y1={padTop}
                     x2={activeCoord.x}
-                    y2={PAD_TOP + PLOT_HEIGHT}
+                    y2={padTop + plotHeight}
                     stroke="#475569"
                     strokeWidth={1}
                     strokeDasharray="3 3"
@@ -595,19 +668,19 @@ export function BalanceHistoryChart({
               {chartGeometry.coords.map((coord, idx) => {
                 const prevX =
                   idx === 0
-                    ? PAD_LEFT
+                    ? padLeft
                     : (chartGeometry.coords[idx - 1].x + coord.x) / 2;
                 const nextX =
                   idx === chartGeometry.coords.length - 1
-                    ? SVG_WIDTH - PAD_RIGHT
+                    ? svgWidth - padRight
                     : (coord.x + chartGeometry.coords[idx + 1].x) / 2;
                 return (
                   <rect
                     key={coord.point.date}
                     x={prevX}
-                    y={PAD_TOP}
+                    y={padTop}
                     width={Math.max(1, nextX - prevX)}
-                    height={PLOT_HEIGHT}
+                    height={plotHeight}
                     fill="transparent"
                     onMouseEnter={() => setHoverIndex(idx)}
                   />
@@ -620,7 +693,7 @@ export function BalanceHistoryChart({
               <div
                 className="pointer-events-none absolute top-3 z-10 rounded-lg border border-slate-700/90 bg-slate-900/95 px-2.5 py-1.5 shadow-xl backdrop-blur-sm"
                 style={{
-                  left: `${Math.min(78, Math.max(18, (activeCoord.x / SVG_WIDTH) * 100))}%`,
+                  left: `${Math.min(78, Math.max(18, (activeCoord.x / svgWidth) * 100))}%`,
                   transform: 'translateX(-50%)',
                 }}
               >

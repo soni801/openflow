@@ -30,6 +30,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { type FormEvent, useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   type CategoryItem,
   type RecurringItemResponse,
@@ -372,7 +373,7 @@ function TransactionDetailModal({
     return categories;
   }, [categories, tx]);
 
-  return (
+  return createPortal(
     <div
       className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/80 p-0 backdrop-blur-sm sm:items-center sm:p-4"
       onClick={(e) => {
@@ -498,7 +499,7 @@ function TransactionDetailModal({
               {canWrite && !matchedRecurring && showRecurringForm && (
                 <form
                   onSubmit={handleCreateRecurring}
-                  className="space-y-3 rounded-xl border border-violet-500/30 bg-slate-950/70 p-4"
+                  className="animate-expand-in space-y-3 rounded-xl border border-violet-500/30 bg-slate-950/70 p-4"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-violet-200">
@@ -914,7 +915,7 @@ function TransactionDetailModal({
                   )}
                 </button>
                 {showRawPayload && (
-                  <pre className="max-h-72 overflow-auto border-t border-slate-800 p-3.5 font-mono text-[11px] leading-relaxed text-slate-300">
+                  <pre className="animate-expand-in max-h-72 overflow-auto border-t border-slate-800 p-3.5 font-mono text-[11px] leading-relaxed text-slate-300">
                     {JSON.stringify(tx.raw_payload, null, 2)}
                   </pre>
                 )}
@@ -923,7 +924,8 @@ function TransactionDetailModal({
           ) : null}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

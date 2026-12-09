@@ -2,11 +2,13 @@ import { Check, ChevronDown, Search, Tag } from 'lucide-react';
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
 } from 'react';
+import { createPortal } from 'react-dom';
 import type { CategoryItem } from '../lib/api';
 import { CategoryIcon } from '../lib/categoryIcons';
 
@@ -51,10 +53,18 @@ export function SelectDropdown({
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [highlightedIdx, setHighlightedIdx] = useState(0);
-  const [openUpward, setOpenUpward] = useState(false);
+  const [menuStyle, setMenuStyle] = useState<{
+    top?: number;
+    bottom?: number;
+    left: number;
+    minWidth: number;
+    maxWidth: number;
+    openUpward: boolean;
+  } | null>(null);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   const selectedOption = useMemo(
@@ -72,15 +82,34 @@ export function SelectDropdown({
     );
   }, [options, search]);
 
-  useEffect(() => {
-    if (!open) return;
+  const updatePosition = useCallback(() => {
+    if (!triggerRef.current) return;
+    const rect = triggerRef.current.getBoundingClientRect();
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const flipUp = spaceBelow < 280 && rect.top > 280;
+    const minWidth = Math.max(rect.width, 208);
+    const maxWidth = Math.min(360, window.innerWidth - 16);
+    const clampedLeft = Math.max(
+      8,
+      Math.min(rect.left, window.innerWidth - minWidth - 8),
+    );
+    setMenuStyle({
+      top: flipUp ? undefined : rect.bottom + 6,
+      bottom: flipUp ? window.innerHeight - rect.top + 6 : undefined,
+      left: clampedLeft,
+      minWidth,
+      maxWidth,
+      openUpward: flipUp,
+    });
+  }, []);
 
-    // Check viewport space to flip upward if close to bottom
-    if (triggerRef.current) {
-      const rect = triggerRef.current.getBoundingClientRect();
-      const spaceBelow = window.innerHeight - rect.bottom;
-      setOpenUpward(spaceBelow < 260 && rect.top > 260);
+  useEffect(() => {
+    if (!open) {
+      setMenuStyle(null);
+      return;
     }
+
+    updatePosition();
 
     const activeIdx = filteredOptions.findIndex((o) => o.value === value);
     setHighlightedIdx(activeIdx >= 0 ? activeIdx : 0);
@@ -90,18 +119,44 @@ export function SelectDropdown({
     }
 
     function handleOutsideClick(event: MouseEvent) {
+      const target = event.target as Node;
       if (
-        containerRef.current &&
-        !containerRef.current.contains(event.target as Node)
+        !containerRef.current?.contains(target) &&
+        !menuRef.current?.contains(target)
       ) {
         setOpen(false);
         setSearch('');
       }
     }
 
+    function handleScroll(event: Event) {
+      if (
+        menuRef.current &&
+        event.target instanceof Node &&
+        menuRef.current.contains(event.target)
+      ) {
+        return;
+      }
+      if (triggerRef.current) {
+        const rect = triggerRef.current.getBoundingClientRect();
+        if (rect.bottom < 0 || rect.top > window.innerHeight) {
+          setOpen(false);
+          setSearch('');
+          return;
+        }
+      }
+      updatePosition();
+    }
+
     document.addEventListener('mousedown', handleOutsideClick);
-    return () => document.removeEventListener('mousedown', handleOutsideClick);
-  }, [open, searchable, value, filteredOptions.length]);
+    window.addEventListener('resize', updatePosition);
+    window.addEventListener('scroll', handleScroll, true);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      window.removeEventListener('resize', updatePosition);
+      window.removeEventListener('scroll', handleScroll, true);
+    };
+  }, [open, searchable, value, filteredOptions.length, updatePosition]);
 
   function selectValue(nextValue: string) {
     onChange(nextValue);
@@ -191,14 +246,27 @@ export function SelectDropdown({
         />
       </button>
 
-      {open && (
-        <div
-          role="listbox"
-          onKeyDown={handleKeyDown}
-          className={`animate-dropdown-enter absolute left-0 z-50 w-full min-w-52 overflow-hidden rounded-xl border border-slate-700/90 bg-slate-900 shadow-2xl ${
-            openUpward ? 'bottom-full mb-1.5' : 'top-full mt-1.5'
-          }`}
-        >
+      {open &&
+        menuStyle &&
+        createPortal(
+          <div
+            ref={menuRef}
+            role="listbox"
+            style={{
+              position: 'fixed',
+              top: menuStyle.top,
+              bottom: menuStyle.bottom,
+              left: menuStyle.left,
+              minWidth: menuStyle.minWidth,
+              maxWidth: menuStyle.maxWidth,
+            }}
+            className="animate-dropdown-enter z-[80] overflow-hidden rounded-xl border border-slate-700/90 bg-slate-900 shadow-2xl"
+            onClick={stopPropagation ? (e) => e.stopPropagation() : undefined}
+            onMouseDown={(e) => {
+              if (stopPropagation) e.stopPropagation();
+            }}
+            onKeyDown={handleKeyDown}
+          >
           {searchable && (
             <div className="border-b border-slate-800 p-2">
               <div className="relative">
@@ -267,7 +335,8 @@ export function SelectDropdown({
               })
             )}
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );

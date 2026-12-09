@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { type FormEvent, useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   type CategorizationRule,
   type CategorizationRunSummary,
@@ -1672,9 +1673,11 @@ export function RulesTab({ canWrite = true }: { canWrite?: boolean }) {
       </section>
 
       {/* Edit Category Modal */}
-      {canWrite && editingCategory && (
-        <div
-          className="animate-fade-in fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm"
+      {canWrite &&
+        editingCategory &&
+        createPortal(
+          <div
+            className="animate-fade-in fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm"
           role="dialog"
           aria-modal="true"
           aria-labelledby="edit-category-modal-title"
@@ -1843,8 +1846,9 @@ export function RulesTab({ canWrite = true }: { canWrite?: boolean }) {
               </div>
             </form>
           </div>
-        </div>
-      )}
+        </div>,
+          document.body,
+        )}
     </div>
   );
 }

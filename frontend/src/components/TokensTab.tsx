@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { type FormEvent, useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   type ApiTokenSummary,
   type CreateApiTokenResponse,
@@ -678,9 +679,10 @@ export function TokensTab() {
       )}
 
       {/* Create Token Modal */}
-      {isCreateOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
+      {isCreateOpen &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
           onClick={() => {
             if (!createMutation.isPending) setIsCreateOpen(false);
           }}
@@ -870,8 +872,9 @@ export function TokensTab() {
               </div>
             </form>
           </div>
-        </div>
-      )}
+        </div>,
+          document.body,
+        )}
     </div>
   );
 }

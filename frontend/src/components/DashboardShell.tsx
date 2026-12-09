@@ -3,9 +3,12 @@ import {
   AlertCircle,
   ArrowLeft,
   ArrowLeftRight,
+  BookOpen,
+  Bug,
   Check,
   CheckCircle2,
   ChevronDown,
+  Code2,
   Eye,
   HeartPulse,
   History,
@@ -333,13 +336,23 @@ export function DashboardShell({
                   onClick={() => setWorkspaceMenuOpen((prev) => !prev)}
                   aria-expanded={workspaceMenuOpen}
                   aria-haspopup="menu"
-                  className={`inline-flex items-center gap-2 rounded-xl border py-1 pr-2.5 pl-1.5 text-xs transition ${
+                  className={`inline-flex h-10 items-center gap-2 rounded-xl border py-1 pr-2.5 pl-1.5 text-xs transition ${
                     activeShare
                       ? 'border-sky-500/40 bg-sky-500/10 text-sky-100 hover:bg-sky-500/15'
-                      : 'border-slate-800 bg-slate-900/90 text-slate-200 hover:border-slate-700'
+                      : 'border-slate-800 bg-slate-900/90 text-slate-200 hover:border-slate-700 hover:bg-slate-900'
                   }`}
                 >
-                  <Users className="ml-1 h-3.5 w-3.5 text-sky-400" />
+                  {activeShare ? (
+                    <UserAvatar
+                      name={activeShare.owner_display_name}
+                      avatarUrl={activeShare.owner_avatar_url}
+                      size="sm"
+                    />
+                  ) : (
+                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-sky-500/30 bg-sky-500/15 text-sky-300">
+                      <Users className="h-3.5 w-3.5" />
+                    </span>
+                  )}
                   <span className="hidden max-w-28 truncate font-medium sm:inline">
                     {activeShare ? activeShare.owner_display_name : 'My Finances'}
                   </span>
@@ -449,7 +462,7 @@ export function DashboardShell({
                 onClick={() => setUserMenuOpen((prev) => !prev)}
                 aria-expanded={userMenuOpen}
                 aria-haspopup="menu"
-                className="inline-flex items-center gap-2 rounded-xl border border-slate-800 bg-slate-900/90 py-1 pr-2.5 pl-1.5 text-xs transition hover:border-slate-700 hover:bg-slate-900"
+                className="inline-flex h-10 items-center gap-2 rounded-xl border border-slate-800 bg-slate-900/90 py-1 pr-2.5 pl-1.5 text-xs transition hover:border-slate-700 hover:bg-slate-900"
               >
                 <UserAvatar
                   name={user.display_name}
@@ -753,6 +766,7 @@ export function DashboardShell({
               onNavigateToBudget={() => setActiveTab('budget')}
               onNavigateToTransactions={() => setActiveTab('transactions')}
               onNavigateToBanking={() => setActiveTab('banking')}
+              onNavigateToHealth={() => setActiveTab('health')}
             />
           )}
           {activeTab === 'budget' && <BudgetTab canWrite={canWrite} />}
@@ -792,16 +806,45 @@ export function DashboardShell({
       </main>
 
       <footer className="border-t border-slate-900 bg-slate-950/80 px-5 py-5 sm:px-8">
-        <div className="mx-auto flex max-w-7xl items-center justify-between text-xs text-slate-500">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 text-xs text-slate-500">
           <span>OpenFlow Personal Finance</span>
-          <button
-            type="button"
-            onClick={() => setChangelogOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 font-mono text-slate-400 transition hover:bg-slate-900 hover:text-emerald-300"
-          >
-            <History className="h-3 w-3" />
-            <span>v{appVersion}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+            <a
+              href="https://github.com/soni801/openflow"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-slate-400 transition hover:bg-slate-900 hover:text-slate-200"
+            >
+              <Code2 className="h-3.5 w-3.5" />
+              <span>GitHub</span>
+            </a>
+            <a
+              href="https://github.com/soni801/openflow/issues/new"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-slate-400 transition hover:bg-slate-900 hover:text-rose-300"
+            >
+              <Bug className="h-3.5 w-3.5" />
+              <span>Report a Bug</span>
+            </a>
+            <a
+              href="/api/docs"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-slate-400 transition hover:bg-slate-900 hover:text-sky-300"
+            >
+              <BookOpen className="h-3.5 w-3.5" />
+              <span>API Docs</span>
+            </a>
+            <button
+              type="button"
+              onClick={() => setChangelogOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 font-mono text-slate-400 transition hover:bg-slate-900 hover:text-emerald-300"
+            >
+              <History className="h-3 w-3" />
+              <span>v{appVersion}</span>
+            </button>
+          </div>
         </div>
       </footer>
 
