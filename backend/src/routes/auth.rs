@@ -1,3 +1,5 @@
+use std::sync::LazyLock;
+
 use axum::{Json, extract::State, http::StatusCode};
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use chrono::{Duration, Utc};
@@ -9,7 +11,12 @@ use crate::{
     auth::{ActorType, AppState, AuthContext, SESSION_COOKIE_NAME, VALID_SCOPES},
     crypto::{generate_random_token, hash_password, sha256_hex, verify_password},
     error::AppError,
+    security::ClientIp,
 };
+
+static DUMMY_PASSWORD_HASH: LazyLock<String> = LazyLock::new(|| {
+    hash_password("openflow-dummy-password-for-timing-equalization").expect("dummy hash")
+});
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct RegisterRequest {
@@ -89,11 +96,13 @@ fn validate_currency(code: &str) -> Result<String, AppError> {
         (status = 201, description = "User registered and signed in", body = AuthUserResponse),
         (status = 400, description = "Invalid input", body = crate::error::ProblemDetails),
         (status = 403, description = "Registration is disabled", body = crate::error::ProblemDetails),
-        (status = 409, description = "Email already registered", body = crate::error::ProblemDetails)
+        (status = 409, description = "Email already registered", body = crate::error::ProblemDetails),
+        (status = 429, description = "Too many registration attempts", body = crate::error::ProblemDetails)
     )
 )]
 pub async fn register(
     State(state): State<AppState>,
+    client_ip: ClientIp,
     jar: CookieJar,
     Json(req): Json<RegisterRequest>,
 ) -> Result<(StatusCode, CookieJar, Json<AuthUserResponse>), AppError> {
@@ -102,6 +111,8 @@ pub async fn register(
             "User registration is disabled on this server.".to_string(),
         ));
     }
+
+    state.auth_rate_limiter.check_register(&client_ip.0)?;
 
     let email = req.email.trim().to_lowercase();
     if !email.contains('@') || email.len() < 5 {
@@ -258,15 +269,19 @@ pub async fn register(
     request_body = LoginRequest,
     responses(
         (status = 200, description = "Signed in", body = AuthUserResponse),
-        (status = 401, description = "Invalid credentials", body = crate::error::ProblemDetails)
+        (status = 401, description = "Invalid credentials", body = crate::error::ProblemDetails),
+        (status = 429, description = "Too many login attempts", body = crate::error::ProblemDetails)
     )
 )]
 pub async fn login(
     State(state): State<AppState>,
+    client_ip: ClientIp,
     jar: CookieJar,
     Json(req): Json<LoginRequest>,
 ) -> Result<(CookieJar, Json<AuthUserResponse>), AppError> {
     let email = req.email.trim().to_lowercase();
+    state.auth_rate_limiter.check_login(&client_ip.0, &email)?;
+
     let user = sqlx::query_as::<_, UserRow>(
         r#"
         SELECT id, email, password_hash, display_name, TRIM(base_currency) AS base_currency
@@ -276,12 +291,18 @@ pub async fn login(
     )
     .bind(&email)
     .fetch_optional(&state.db)
-    .await?
-    .ok_or(AppError::Unauthorized)?;
+    .await?;
+
+    let Some(user) = user else {
+        let _ = verify_password(&req.password, &DUMMY_PASSWORD_HASH);
+        return Err(AppError::Unauthorized);
+    };
 
     if !verify_password(&req.password, &user.password_hash)? {
         return Err(AppError::Unauthorized);
     }
+
+    state.auth_rate_limiter.clear_login_email(&email);
 
     let (session_token, _, session_hash) = generate_random_token("of_sess_");
     let expires_at = Utc::now() + Duration::days(30);

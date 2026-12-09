@@ -7,6 +7,7 @@ mod error;
 mod idempotency;
 mod mcp;
 mod routes;
+mod security;
 mod services;
 
 use std::{
@@ -75,6 +76,7 @@ async fn main() {
         config,
         enable_banking,
         syncing_connections: Arc::new(Mutex::new(HashSet::new())),
+        auth_rate_limiter: Arc::new(security::AuthRateLimiter::default()),
     };
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -91,7 +93,10 @@ async fn main() {
 
     tracing::info!(%addr, "OpenFlow server listening");
 
-    axum::serve(listener, app)
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
         .with_graceful_shutdown(shutdown_signal(shutdown_tx))
         .await
         .unwrap_or_else(|err| {

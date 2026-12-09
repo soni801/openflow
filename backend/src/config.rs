@@ -1,6 +1,9 @@
-use std::{env, path::PathBuf};
+use std::{env, fmt, path::PathBuf};
 
-#[derive(Clone, Debug)]
+pub const INSECURE_DEV_ENCRYPTION_KEY_HEX: &str =
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+#[derive(Clone)]
 pub struct Config {
     pub host: String,
     pub port: u16,
@@ -103,7 +106,7 @@ impl Config {
             })
             .unwrap_or_default();
 
-        Ok(Self {
+        let config = Self {
             host,
             port,
             database_url,
@@ -119,7 +122,56 @@ impl Config {
             sync_interval_hours,
             consent_valid_days,
             cors_allowed_origins,
-        })
+        };
+        config.validate_security()?;
+        Ok(config)
+    }
+
+    pub fn is_insecure_encryption_key(&self) -> bool {
+        let mut dev_key = [0u8; 32];
+        if hex::decode_to_slice(INSECURE_DEV_ENCRYPTION_KEY_HEX, &mut dev_key).is_ok()
+            && self.encryption_key == dev_key
+        {
+            return true;
+        }
+        let first = self.encryption_key[0];
+        self.encryption_key.iter().all(|&b| b == first)
+    }
+
+    pub fn validate_security(&self) -> Result<(), String> {
+        let is_https_mode = self.cookie_secure
+            || self
+                .public_base_url
+                .trim()
+                .to_ascii_lowercase()
+                .starts_with("https://");
+
+        if self.is_insecure_encryption_key() {
+            if is_https_mode {
+                return Err(
+                    "Refusing to start with an insecure default APP_ENCRYPTION_KEY in HTTPS/production mode. Generate a unique 32-byte key (openssl rand -hex 32)."
+                        .to_string(),
+                );
+            }
+            tracing::warn!(
+                "Using the insecure development APP_ENCRYPTION_KEY. Generate a unique 32-byte hex key (openssl rand -hex 32) before storing real bank connections."
+            );
+        }
+
+        if is_https_mode && self.database_url.contains("openflow_dev_password") {
+            return Err(
+                "Refusing to start with the default development POSTGRES_PASSWORD in HTTPS/production mode. Set a unique password in DATABASE_URL / POSTGRES_PASSWORD."
+                    .to_string(),
+            );
+        }
+
+        if is_https_mode && self.allow_registration {
+            tracing::warn!(
+                "ALLOW_REGISTRATION is enabled in HTTPS/production mode. Set ALLOW_REGISTRATION=false once your user account(s) are created."
+            );
+        }
+
+        Ok(())
     }
 
     pub fn enable_banking_callback_url(&self) -> String {
@@ -127,5 +179,99 @@ impl Config {
             "{}/api/v1/bank-connections/callback",
             self.public_base_url.trim_end_matches('/')
         )
+    }
+}
+
+impl fmt::Debug for Config {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Config")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("database_url", &"[REDACTED]")
+            .field("encryption_key", &"[REDACTED]")
+            .field("cookie_secure", &self.cookie_secure)
+            .field("allow_registration", &self.allow_registration)
+            .field("public_base_url", &self.public_base_url)
+            .field("static_dir", &self.static_dir)
+            .field("enable_banking_app_id", &self.enable_banking_app_id)
+            .field(
+                "enable_banking_private_key_path",
+                &self.enable_banking_private_key_path,
+            )
+            .field("enable_banking_api_url", &self.enable_banking_api_url)
+            .field("enable_banking_sandbox", &self.enable_banking_sandbox)
+            .field("sync_interval_hours", &self.sync_interval_hours)
+            .field("consent_valid_days", &self.consent_valid_days)
+            .field("cors_allowed_origins", &self.cors_allowed_origins)
+            .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_config() -> Config {
+        let mut dev_key = [0u8; 32];
+        hex::decode_to_slice(INSECURE_DEV_ENCRYPTION_KEY_HEX, &mut dev_key).expect("dev key");
+        Config {
+            host: "0.0.0.0".to_string(),
+            port: 8080,
+            database_url: "postgres://openflow:openflow_dev_password@postgres:5432/openflow"
+                .to_string(),
+            encryption_key: dev_key,
+            cookie_secure: false,
+            allow_registration: true,
+            public_base_url: "http://localhost:8080".to_string(),
+            static_dir: PathBuf::from("./static"),
+            enable_banking_app_id: None,
+            enable_banking_private_key_path: None,
+            enable_banking_api_url: "https://api.enablebanking.com".to_string(),
+            enable_banking_sandbox: false,
+            sync_interval_hours: 8,
+            consent_valid_days: 90,
+            cors_allowed_origins: vec![],
+        }
+    }
+
+    #[test]
+    fn config_debug_redacts_secrets() {
+        let mut cfg = sample_config();
+        cfg.database_url = "postgres://user:super_secret_pw@db:5432/openflow".to_string();
+        cfg.encryption_key = [0xab; 32];
+
+        let rendered = format!("{cfg:?}");
+        assert!(rendered.contains("[REDACTED]"));
+        assert!(!rendered.contains("super_secret_pw"));
+        assert!(!rendered.contains("171, 171"));
+    }
+
+    #[test]
+    fn validate_security_rejects_dev_secrets_in_https_mode_and_allows_local_http() {
+        // Local HTTP dev config is permitted (warns only)
+        let local_cfg = sample_config();
+        assert!(local_cfg.validate_security().is_ok());
+
+        // HTTPS / cookie_secure with default dev key must fail
+        let mut prod_dev_key = sample_config();
+        prod_dev_key.cookie_secure = true;
+        assert!(prod_dev_key.validate_security().is_err());
+
+        // Strong key + dev postgres password in HTTPS mode must fail
+        let mut strong_key = [0u8; 32];
+        for (i, b) in strong_key.iter_mut().enumerate() {
+            *b = (i as u8).wrapping_mul(7).wrapping_add(1);
+        }
+        let mut prod_dev_db = sample_config();
+        prod_dev_db.public_base_url = "https://openflow.example.com".to_string();
+        prod_dev_db.encryption_key = strong_key;
+        assert!(prod_dev_db.validate_security().is_err());
+
+        // Strong key + unique DB password in HTTPS mode passes
+        let mut prod_ok = prod_dev_db;
+        prod_ok.cookie_secure = true;
+        prod_ok.database_url =
+            "postgres://openflow:strong_unique_password@postgres:5432/openflow".to_string();
+        assert!(prod_ok.validate_security().is_ok());
     }
 }

@@ -4,6 +4,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::Redirect,
 };
+use axum_extra::extract::cookie::CookieJar;
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -11,7 +12,7 @@ use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use crate::{
-    auth::{ActorType, AppState, AuthContext},
+    auth::{ActorType, AppState, AuthContext, SESSION_COOKIE_NAME, authenticate_session_cookie},
     crypto::generate_random_token,
     enable_banking::{AspspInfo, AuthAccess, AuthAspsp, AuthRequest, BankProvider, PsuHeaders},
     error::AppError,
@@ -386,9 +387,29 @@ fn redirect_with_error(msg: &str) -> Redirect {
 )]
 pub async fn oauth_callback(
     State(state): State<AppState>,
+    jar: CookieJar,
     headers: HeaderMap,
     Query(query): Query<CallbackQuery>,
 ) -> Redirect {
+    let Some(session_cookie) = jar.get(SESSION_COOKIE_NAME) else {
+        tracing::warn!("OAuth callback attempted without a session cookie");
+        return redirect_with_error("Please sign in to OpenFlow before completing bank authorization.");
+    };
+
+    let session_auth = match authenticate_session_cookie(&state.db, session_cookie.value()).await {
+        Ok(Some(auth)) => auth,
+        Ok(None) => {
+            tracing::warn!("OAuth callback attempted with an invalid or expired session cookie");
+            return redirect_with_error(
+                "Please sign in to OpenFlow before completing bank authorization.",
+            );
+        }
+        Err(err) => {
+            tracing::error!(error = %err, "Failed to verify session during OAuth callback");
+            return redirect_with_error("Failed to complete bank authorization. Please try again.");
+        }
+    };
+
     if let Some(err) = query.error {
         let desc = query.error_description.unwrap_or(err);
         return redirect_with_error(&desc);
@@ -415,8 +436,22 @@ pub async fn oauth_callback(
     {
         Ok(Some(row)) => row,
         Ok(None) => return redirect_with_error("Authorization state expired or not found."),
-        Err(err) => return redirect_with_error(&err.to_string()),
+        Err(err) => {
+            tracing::error!(error = %err, "Failed to load bank authorization state");
+            return redirect_with_error("Failed to complete bank authorization. Please try again.");
+        }
     };
+
+    if session_auth.user_id != auth_state.user_id {
+        tracing::warn!(
+            session_user_id = %session_auth.user_id,
+            state_user_id = %auth_state.user_id,
+            "OAuth callback user mismatch"
+        );
+        return redirect_with_error(
+            "Bank authorization state does not match your signed-in account.",
+        );
+    }
 
     let connection_id = match complete_bank_session(
         &state,
@@ -431,7 +466,20 @@ pub async fn oauth_callback(
     .await
     {
         Ok(id) => id,
-        Err(err) => return redirect_with_error(&err.to_string()),
+        Err(err) => {
+            let msg = match err {
+                AppError::Database(db_err) => {
+                    tracing::error!(error = %db_err, "Database error completing bank session");
+                    "Failed to complete bank authorization. Please try again.".to_string()
+                }
+                AppError::Internal(internal_msg) => {
+                    tracing::error!(error = %internal_msg, "Internal error completing bank session");
+                    "Failed to complete bank authorization. Please try again.".to_string()
+                }
+                other => other.to_string(),
+            };
+            return redirect_with_error(&msg);
+        }
     };
 
     // Best-effort initial sync right after connection

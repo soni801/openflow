@@ -32,6 +32,7 @@ pub struct AppState {
     pub config: Config,
     pub enable_banking: Option<Arc<EnableBankingClient>>,
     pub syncing_connections: Arc<Mutex<HashSet<Uuid>>>,
+    pub auth_rate_limiter: Arc<crate::security::AuthRateLimiter>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -145,9 +145,14 @@ pub fn build_router(state: AppState) -> Router {
     // Apply gzip compression only to REST + SPA; keep /mcp uncompressed for SSE streaming.
     let compressed_app = rest_and_spa.layer(CompressionLayer::new());
 
+    let state_for_headers = state.clone();
     let mut router = Router::new()
         .merge(crate::mcp::build_mcp_router(state))
-        .merge(compressed_app);
+        .merge(compressed_app)
+        .layer(axum::middleware::from_fn_with_state(
+            state_for_headers,
+            crate::security::security_headers_middleware,
+        ));
 
     if !cors_origins.is_empty() {
         let cors = CorsLayer::new()
