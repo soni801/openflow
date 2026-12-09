@@ -194,6 +194,7 @@ mod tests {
             totp_enabled: false,
             email_verified: true,
             is_admin: true,
+            avatar_url: None,
             scopes: vec!["read:budget".to_string()],
         };
 

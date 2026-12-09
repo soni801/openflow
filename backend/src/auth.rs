@@ -43,6 +43,13 @@ pub enum ActorType {
     Mcp,
 }
 
+pub fn format_avatar_url(
+    user_id: Uuid,
+    avatar_updated_at: Option<chrono::DateTime<chrono::Utc>>,
+) -> Option<String> {
+    avatar_updated_at.map(|ts| format!("/api/v1/users/{user_id}/avatar?v={}", ts.timestamp_millis()))
+}
+
 #[derive(Clone, Debug)]
 pub struct AuthContext {
     pub user_id: Uuid,
@@ -55,6 +62,7 @@ pub struct AuthContext {
     pub totp_enabled: bool,
     pub email_verified: bool,
     pub is_admin: bool,
+    pub avatar_url: Option<String>,
     pub scopes: Vec<String>,
 }
 
@@ -122,6 +130,7 @@ struct SessionLookupRow {
     totp_enabled: bool,
     email_verified_at: Option<chrono::DateTime<chrono::Utc>>,
     is_admin: bool,
+    avatar_updated_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -134,6 +143,7 @@ struct TokenLookupRow {
     totp_enabled: bool,
     email_verified_at: Option<chrono::DateTime<chrono::Utc>>,
     is_admin: bool,
+    avatar_updated_at: Option<chrono::DateTime<chrono::Utc>>,
     scopes: Vec<String>,
 }
 
@@ -154,6 +164,7 @@ pub async fn authenticate_bearer_token(
             u.totp_enabled,
             u.email_verified_at,
             u.is_admin,
+            u.avatar_updated_at,
             t.scopes
         FROM api_tokens t
         JOIN users u ON u.id = t.user_id
@@ -189,6 +200,7 @@ pub async fn authenticate_bearer_token(
         totp_enabled: row.totp_enabled,
         email_verified: row.email_verified_at.is_some(),
         is_admin: row.is_admin,
+        avatar_url: format_avatar_url(row.user_id, row.avatar_updated_at),
         scopes: row.scopes,
     })
 }
@@ -208,7 +220,8 @@ pub async fn authenticate_session_cookie(
             TRIM(u.base_currency) AS base_currency,
             u.totp_enabled,
             u.email_verified_at,
-            u.is_admin
+            u.is_admin,
+            u.avatar_updated_at
         FROM sessions s
         JOIN users u ON u.id = s.user_id
         WHERE s.token_hash = $1
@@ -247,6 +260,7 @@ pub async fn authenticate_session_cookie(
         totp_enabled: r.totp_enabled,
         email_verified: r.email_verified_at.is_some(),
         is_admin: r.is_admin,
+        avatar_url: format_avatar_url(r.user_id, r.avatar_updated_at),
         scopes: VALID_SCOPES.iter().map(|s| (*s).to_string()).collect(),
     }))
 }

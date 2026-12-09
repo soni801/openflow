@@ -10,7 +10,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::{
-    auth::{AppState, AuthContext, VALID_SCOPES},
+    auth::{AppState, AuthContext, VALID_SCOPES, format_avatar_url},
     crypto::{generate_random_token, hash_password, sha256_hex},
     error::AppError,
     routes::auth::{
@@ -570,8 +570,89 @@ pub async fn accept_invitation(
             totp_enabled: false,
             email_verified: true,
             is_admin: false,
+            avatar_url: None,
             verification_required: false,
             scopes: VALID_SCOPES.iter().map(|s| (*s).to_string()).collect(),
         }),
     ))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct AdminUserSummary {
+    pub id: Uuid,
+    pub email: String,
+    pub display_name: String,
+    pub base_currency: String,
+    pub is_admin: bool,
+    pub email_verified: bool,
+    pub totp_enabled: bool,
+    pub avatar_url: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(sqlx::FromRow)]
+struct AdminUserRow {
+    id: Uuid,
+    email: String,
+    display_name: String,
+    base_currency: String,
+    is_admin: bool,
+    email_verified_at: Option<DateTime<Utc>>,
+    totp_enabled: bool,
+    avatar_updated_at: Option<DateTime<Utc>>,
+    created_at: DateTime<Utc>,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/admin/users",
+    tag = "Admin",
+    security(("cookie_auth" = [])),
+    responses(
+        (status = 200, description = "List all registered users", body = Vec<AdminUserSummary>),
+        (status = 401, description = "Unauthorized", body = crate::error::ProblemDetails),
+        (status = 403, description = "Administrator privileges required", body = crate::error::ProblemDetails)
+    )
+)]
+pub async fn list_admin_users(
+    State(state): State<AppState>,
+    auth: AuthContext,
+) -> Result<Json<Vec<AdminUserSummary>>, AppError> {
+    auth.require_admin_session()?;
+
+    let rows = sqlx::query_as::<_, AdminUserRow>(
+        r#"
+        SELECT
+            id,
+            email,
+            display_name,
+            TRIM(base_currency) AS base_currency,
+            is_admin,
+            email_verified_at,
+            totp_enabled,
+            avatar_updated_at,
+            created_at
+        FROM users
+        ORDER BY created_at ASC
+        "#,
+    )
+    .fetch_all(&state.db)
+    .await?;
+
+    let users = rows
+        .into_iter()
+        .map(|r| AdminUserSummary {
+            id: r.id,
+            email: r.email,
+            display_name: r.display_name,
+            base_currency: r.base_currency,
+            is_admin: r.is_admin,
+            email_verified: r.email_verified_at.is_some(),
+            totp_enabled: r.totp_enabled,
+            avatar_url: format_avatar_url(r.id, r.avatar_updated_at),
+            created_at: r.created_at,
+        })
+        .collect();
+
+    Ok(Json(users))
 }

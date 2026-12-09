@@ -8,6 +8,7 @@ pub mod categories;
 pub mod export;
 pub mod health;
 pub mod invitations;
+pub mod profile;
 pub mod recurring;
 pub mod rules;
 pub mod security;
@@ -59,7 +60,7 @@ impl Modify for SecurityAddon {
 #[openapi(
     info(
         title = "OpenFlow API",
-        version = "0.1.0",
+        version = "0.2.0",
         description = "Self-hosted, multi-user personal budgeting API."
     ),
     modifiers(&SecurityAddon)
@@ -71,17 +72,21 @@ pub fn build_router(state: AppState) -> Router {
 
     let (api_router, openapi) = OpenApiRouter::with_openapi(ApiDoc::openapi())
         .routes(routes!(health::health_check))
+        .routes(routes!(health::get_changelog))
         .routes(routes!(auth::auth_config))
         .routes(routes!(auth::register))
         .routes(routes!(auth::login))
         .routes(routes!(auth::logout))
         .routes(routes!(auth::me))
+        .routes(routes!(profile::update_profile))
+        .routes(routes!(profile::delete_avatar))
         .routes(routes!(auth::verify_email))
         .routes(routes!(auth::resend_verification))
         .routes(routes!(auth::forgot_password))
         .routes(routes!(auth::reset_password))
         .routes(routes!(invitations::validate_invitation))
         .routes(routes!(invitations::accept_invitation))
+        .routes(routes!(invitations::list_admin_users))
         .routes(routes!(
             invitations::list_invitations,
             invitations::create_invitation
@@ -138,10 +143,13 @@ pub fn build_router(state: AppState) -> Router {
         .routes(routes!(transactions::get_transaction, transactions::update_transaction))
         .split_for_parts();
 
-    let api_router = api_router.layer(axum::middleware::from_fn_with_state(
-        state.clone(),
-        crate::idempotency::idempotency_middleware,
-    ));
+    let api_router = api_router
+        .route("/api/v1/profile/avatar", axum::routing::put(profile::upload_avatar))
+        .route("/api/v1/users/{id}/avatar", axum::routing::get(profile::get_user_avatar))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::idempotency::idempotency_middleware,
+        ));
 
     let mut rest_and_spa = api_router;
     if state.config.enable_api_docs {

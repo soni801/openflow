@@ -25,7 +25,42 @@ export interface AuthUserResponse {
   totp_enabled: boolean;
   email_verified: boolean;
   is_admin: boolean;
+  avatar_url: string | null;
   verification_required?: boolean;
+}
+
+export interface UpdateProfileRequest {
+  display_name?: string;
+  base_currency?: string;
+}
+
+export interface ChangelogSection {
+  title: string;
+  items: string[];
+}
+
+export interface ChangelogRelease {
+  version: string;
+  date: string;
+  sections: ChangelogSection[];
+}
+
+export interface ChangelogResponse {
+  version: string;
+  markdown: string;
+  releases: ChangelogRelease[];
+}
+
+export interface AdminUserSummary {
+  id: string;
+  email: string;
+  display_name: string;
+  base_currency: string;
+  is_admin: boolean;
+  email_verified: boolean;
+  totp_enabled: boolean;
+  avatar_url: string | null;
+  created_at: string;
 }
 
 export interface AuthConfigResponse {
@@ -1406,4 +1441,30 @@ export const api = {
       `openflow-budget.${format}`,
     );
   },
+
+  getChangelog: (): Promise<ChangelogResponse> =>
+    request<ChangelogResponse>('/api/v1/changelog'),
+
+  updateProfile: (body: UpdateProfileRequest): Promise<AuthUserResponse> =>
+    request<AuthUserResponse>('/api/v1/profile', {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+
+  uploadAvatar: (blob: Blob): Promise<AuthUserResponse> =>
+    request<AuthUserResponse>('/api/v1/profile/avatar', {
+      method: 'PUT',
+      headers: {
+        'Content-Type': blob.type || 'image/webp',
+      },
+      body: blob,
+    }),
+
+  deleteAvatar: (): Promise<AuthUserResponse> =>
+    request<AuthUserResponse>('/api/v1/profile/avatar', {
+      method: 'DELETE',
+    }),
+
+  listAdminUsers: (): Promise<AdminUserSummary[]> =>
+    request<AdminUserSummary[]>('/api/v1/admin/users'),
 };

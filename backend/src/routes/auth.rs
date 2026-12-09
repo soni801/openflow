@@ -12,7 +12,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::{
-    auth::{ActorType, AppState, AuthContext, SESSION_COOKIE_NAME, VALID_SCOPES},
+    auth::{ActorType, AppState, AuthContext, SESSION_COOKIE_NAME, VALID_SCOPES, format_avatar_url},
     crypto::{decrypt_secret, generate_random_token, hash_password, sha256_hex, verify_password},
     error::AppError,
     security::ClientIp,
@@ -59,6 +59,7 @@ pub struct AuthUserResponse {
     pub totp_enabled: bool,
     pub email_verified: bool,
     pub is_admin: bool,
+    pub avatar_url: Option<String>,
     #[serde(default)]
     pub verification_required: bool,
     pub scopes: Vec<String>,
@@ -110,6 +111,7 @@ struct UserRow {
     totp_last_used_step: Option<i64>,
     email_verified_at: Option<chrono::DateTime<Utc>>,
     is_admin: bool,
+    avatar_updated_at: Option<chrono::DateTime<Utc>>,
 }
 
 pub fn extract_user_agent(headers: &HeaderMap) -> Option<String> {
@@ -396,6 +398,7 @@ pub async fn register(
                 totp_enabled: false,
                 email_verified: false,
                 is_admin,
+                avatar_url: None,
                 verification_required: true,
                 scopes: vec![],
             }),
@@ -448,6 +451,7 @@ pub async fn register(
             totp_enabled: false,
             email_verified: false,
             is_admin,
+            avatar_url: None,
             verification_required: false,
             scopes: VALID_SCOPES.iter().map(|s| (*s).to_string()).collect(),
         }),
@@ -491,7 +495,8 @@ pub async fn login(
             totp_secret_encrypted,
             totp_last_used_step,
             email_verified_at,
-            is_admin
+            is_admin,
+            avatar_updated_at
         FROM users
         WHERE email = $1
         "#,
@@ -634,6 +639,7 @@ pub async fn login(
             totp_enabled: user.totp_enabled,
             email_verified: user.email_verified_at.is_some(),
             is_admin: user.is_admin,
+            avatar_url: format_avatar_url(user.id, user.avatar_updated_at),
             verification_required: false,
             scopes: VALID_SCOPES.iter().map(|s| (*s).to_string()).collect(),
         }),
@@ -690,6 +696,7 @@ pub async fn me(auth: AuthContext) -> Json<AuthUserResponse> {
         totp_enabled: auth.totp_enabled,
         email_verified: auth.email_verified,
         is_admin: auth.is_admin,
+        avatar_url: auth.avatar_url,
         verification_required: false,
         scopes: auth.scopes,
     })

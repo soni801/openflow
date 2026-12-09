@@ -25,11 +25,9 @@ import {
   api,
 } from '../lib/api';
 import { formatDateTime, getErrorMessage } from '../lib/format';
-import { AdminInvitationsSection } from './AdminInvitationsSection';
 
 interface SecurityTabProps {
   userEmail: string;
-  isAdmin: boolean;
   onSignedOut: () => void;
 }
 
@@ -103,7 +101,6 @@ function InlineBanner({
 
 export function SecurityTab({
   userEmail,
-  isAdmin,
   onSignedOut,
 }: SecurityTabProps) {
   const queryClient = useQueryClient();
@@ -459,12 +456,6 @@ export function SecurityTab({
           active sessions.
         </p>
       </div>
-
-      {isAdmin && (
-        <AdminInvitationsSection
-          emailEnabled={statusQuery.data?.email_enabled ?? false}
-        />
-      )}
 
       {/* Section 0: Email Verification */}
       <section className="space-y-4 rounded-xl border border-slate-800 bg-slate-900/70 p-5 sm:p-6">

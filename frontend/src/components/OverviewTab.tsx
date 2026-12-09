@@ -1,489 +1,875 @@
 import { useQuery } from '@tanstack/react-query';
 import {
-  Activity,
+  AlertCircle,
+  ArrowLeftRight,
   ArrowRight,
+  CalendarClock,
   CheckCircle2,
-  Clock,
-  Database,
-  KeyRound,
+  Landmark,
   PieChart,
-  RefreshCw,
-  Server,
-  Shield,
   ShieldAlert,
-  UserCheck,
-  XCircle,
+  TrendingDown,
+  Wallet,
 } from 'lucide-react';
-import { ApiError, type AuthUserResponse, api } from '../lib/api';
-import { formatDate, formatMinorAmount } from '../lib/format';
+import {
+  type AuthUserResponse,
+  type BankAccount,
+  type RecurringItemResponse,
+  type TransactionItem,
+  api,
+} from '../lib/api';
+import {
+  formatBpsPercent,
+  formatDate,
+  formatMinorAmount,
+  getErrorMessage,
+} from '../lib/format';
+import { UserAvatar } from './UserAvatar';
 
 interface OverviewTabProps {
   user: AuthUserResponse;
   onNavigateToBudget: () => void;
-  onNavigateToTokens: () => void;
+  onNavigateToTransactions: () => void;
+  onNavigateToBanking: () => void;
 }
 
-interface RoadmapPhase {
-  phase: number;
-  title: string;
-  status: 'completed' | 'active' | 'upcoming';
-  summary: string;
-  exitCriteria: string;
+interface LiquidBalanceSummary {
+  count: number;
+  primaryTotalMinor: number;
+  primaryCurrency: string;
+  isMixed: boolean;
+  otherCurrencies: { currency: string; totalMinor: number; count: number }[];
 }
 
-const ROADMAP_PHASES: RoadmapPhase[] = [
-  {
-    phase: 1,
-    title: 'Foundation',
-    status: 'completed',
-    summary:
-      'Rust + React workspace, PostgreSQL migrations, Argon2id session auth, scoped PATs, and OpenAPI 3.1 skeleton.',
-    exitCriteria: 'Healthy API & database with /api/v1/health and /api/docs.',
-  },
-  {
-    phase: 2,
-    title: 'Enable Banking',
-    status: 'completed',
-    summary:
-      'RS256 JWT client, BankID redirect + manual fallback, continuation_key pagination, PDNG → BOOK reconciliation, and 3x/day sync.',
-    exitCriteria: 'Sandbox and Restricted Mode sync with zero duplicates.',
-  },
-  {
-    phase: 3,
-    title: 'Categorization',
-    status: 'completed',
-    summary:
-      'Merchant text normalizer, rule engine, internal & credit-card transfer pairing, local statistical matcher, and manual locks.',
-    exitCriteria: 'Auto-categorization with one-click rule creation & backfill.',
-  },
-  {
-    phase: 4,
-    title: 'Budget & Safe-to-Spend',
-    status: 'completed',
-    summary:
-      '50/30/20 budget buckets, configurable pay cycles & income basis, recurring items, multi-currency FX conversion, and Safe-to-Spend.',
-    exitCriteria: 'Inspectable Safe-to-Spend and live bucket progress.',
-  },
-  {
-    phase: 5,
-    title: 'API & MCP',
-    status: 'completed',
-    summary:
-      'Complete /api/v1/* endpoints, rmcp Streamable HTTP /mcp server (tools, resources, prompts), and audit_logs viewer.',
-    exitCriteria: 'External MCP agents query budget and categorize via PATs.',
-  },
-  {
-    phase: 6,
-    title: 'Polish & Apple Path',
-    status: 'completed',
-    summary:
-      'PWA offline read caching, CSV/JSON export, automated database backup script, and optional Tauri 2 or SwiftUI client.',
-    exitCriteria: 'Daily-driver web/mobile PWA with native Apple expansion.',
-  },
-];
+function computeLiquidBalanceSummary(
+  accounts: BankAccount[],
+  baseCurrency: string,
+): LiquidBalanceSummary {
+  const liquidAccounts = accounts.filter(
+    (account) =>
+      !account.is_archived &&
+      (account.account_type === 'checking' ||
+        account.account_type === 'savings'),
+  );
 
-function isStatusOk(value: string | undefined): boolean {
-  if (!value) return false;
-  const normalized = value.toLowerCase();
+  if (liquidAccounts.length === 0) {
+    return {
+      count: 0,
+      primaryTotalMinor: 0,
+      primaryCurrency: baseCurrency || 'NOK',
+      isMixed: false,
+      otherCurrencies: [],
+    };
+  }
+
+  const byCurrency = new Map<string, { totalMinor: number; count: number }>();
+  for (const account of liquidAccounts) {
+    const code = (account.currency || baseCurrency || 'NOK').toUpperCase();
+    const existing = byCurrency.get(code) ?? { totalMinor: 0, count: 0 };
+    byCurrency.set(code, {
+      totalMinor: existing.totalMinor + account.booked_balance_minor,
+      count: existing.count + 1,
+    });
+  }
+
+  const normalizedBase = (baseCurrency || 'NOK').toUpperCase();
+  let primaryCurrency = normalizedBase;
+  if (!byCurrency.has(primaryCurrency)) {
+    let bestCount = -1;
+    for (const [currency, entry] of byCurrency.entries()) {
+      if (entry.count > bestCount) {
+        bestCount = entry.count;
+        primaryCurrency = currency;
+      }
+    }
+  }
+
+  const primaryEntry = byCurrency.get(primaryCurrency) ?? {
+    totalMinor: 0,
+    count: 0,
+  };
+  const otherCurrencies = Array.from(byCurrency.entries())
+    .filter(([currency]) => currency !== primaryCurrency)
+    .map(([currency, entry]) => ({
+      currency,
+      totalMinor: entry.totalMinor,
+      count: entry.count,
+    }));
+
+  return {
+    count: liquidAccounts.length,
+    primaryTotalMinor: primaryEntry.totalMinor,
+    primaryCurrency,
+    isMixed: byCurrency.size > 1,
+    otherCurrencies,
+  };
+}
+
+function getAccountTypeLabel(accountType: string): string {
+  switch (accountType) {
+    case 'checking':
+      return 'Checking';
+    case 'savings':
+      return 'Savings';
+    case 'credit_card':
+      return 'Credit Card';
+    default:
+      return accountType.replace(/_/g, ' ');
+  }
+}
+
+function getAccountTypeBadgeClass(accountType: string): string {
+  switch (accountType) {
+    case 'checking':
+      return 'border-sky-500/30 bg-sky-500/10 text-sky-300';
+    case 'savings':
+      return 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300';
+    case 'credit_card':
+      return 'border-amber-500/30 bg-amber-500/10 text-amber-300';
+    default:
+      return 'border-slate-700 bg-slate-800 text-slate-300';
+  }
+}
+
+function getBucketBadgeClass(utilizationBps: number): string {
+  if (utilizationBps > 10_000) {
+    return 'border-rose-500/30 bg-rose-500/15 text-rose-300';
+  }
+  if (utilizationBps >= 8_500) {
+    return 'border-amber-500/30 bg-amber-500/15 text-amber-300';
+  }
+  return 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300';
+}
+
+function getRecurringKindLabel(kind: string): string {
+  switch (kind) {
+    case 'bill':
+      return 'Bill';
+    case 'subscription':
+      return 'Subscription';
+    case 'income':
+      return 'Income';
+    case 'savings_transfer':
+      return 'Savings';
+    default:
+      return kind.replace(/_/g, ' ');
+  }
+}
+
+function getTransactionTitle(tx: TransactionItem): string {
   return (
-    normalized === 'ok' ||
-    normalized === 'healthy' ||
-    normalized === 'connected' ||
-    normalized === 'up'
+    tx.merchant_normalized ||
+    tx.merchant_raw ||
+    tx.remittance_info ||
+    'Untitled transaction'
+  );
+}
+
+function sortUpcomingBills(
+  items: RecurringItemResponse[],
+): RecurringItemResponse[] {
+  return items
+    .filter((item) => item.is_active && item.due_in_period && !item.is_paid_in_period)
+    .slice()
+    .sort((a, b) => {
+      const dateA = a.occurrence_date ?? a.next_due_date ?? '9999-99-99';
+      const dateB = b.occurrence_date ?? b.next_due_date ?? '9999-99-99';
+      return dateA.localeCompare(dateB);
+    });
+}
+
+function SectionError({ message }: { message: string }) {
+  return (
+    <div className="flex items-start gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2.5 text-xs text-rose-200">
+      <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" />
+      <span>{message}</span>
+    </div>
+  );
+}
+
+function ListSkeleton({ rows = 3 }: { rows?: number }) {
+  return (
+    <div className="space-y-2.5" aria-hidden="true">
+      {Array.from({ length: rows }).map((_, index) => (
+        <div
+          key={index}
+          className="h-12 animate-pulse rounded-lg border border-slate-800/80 bg-slate-950/60"
+        />
+      ))}
+    </div>
   );
 }
 
 export function OverviewTab({
   user,
   onNavigateToBudget,
-  onNavigateToTokens,
+  onNavigateToTransactions,
+  onNavigateToBanking,
 }: OverviewTabProps) {
-  const healthQuery = useQuery({
-    queryKey: ['health'],
-    queryFn: api.getHealth,
-    refetchInterval: 15_000,
-    retry: 1,
-  });
-
   const budgetQuery = useQuery({
     queryKey: ['budget', 'overview', 'current'],
     queryFn: () => api.getBudgetOverview(),
     retry: 1,
   });
 
-  const apiHealthy = isStatusOk(healthQuery.data?.status);
-  const dbHealthy = isStatusOk(healthQuery.data?.database);
-  const overallHealthy =
-    !healthQuery.isError && healthQuery.isSuccess && apiHealthy && dbHealthy;
+  const accountsQuery = useQuery({
+    queryKey: ['accounts', false],
+    queryFn: () => api.listAccounts(false),
+    retry: 1,
+  });
+
+  const transactionsQuery = useQuery({
+    queryKey: ['transactions', 'overview-recent'],
+    queryFn: () => api.listTransactions({ limit: 7 }),
+    retry: 1,
+  });
+
+  const recurringQuery = useQuery({
+    queryKey: ['recurring-items', 'overview'],
+    queryFn: () => api.listRecurringItems({ include_inactive: false }),
+    retry: 1,
+  });
+
+  const budget = budgetQuery.data;
+  const baseCurrency = budget?.base_currency ?? user.base_currency ?? 'NOK';
+
+  const activeAccounts = (accountsQuery.data ?? []).filter(
+    (account) => !account.is_archived,
+  );
+  const liquidSummary = computeLiquidBalanceSummary(
+    activeAccounts,
+    baseCurrency,
+  );
+
+  const recentTransactions = (transactionsQuery.data?.items ?? []).slice(0, 7);
+  const upcomingBills = sortUpcomingBills(recurringQuery.data?.items ?? []);
+
+  const uncategorizedRecentCount = recentTransactions.filter(
+    (tx) => !tx.category_id && tx.kind !== 'transfer' && tx.kind !== 'ignored',
+  ).length;
+  const unpaidBillsCount =
+    budget?.recurring_summary.unpaid_bills_count ?? upcomingBills.length;
+  const needsAttentionCount = uncategorizedRecentCount + unpaidBillsCount;
+
+  const spentShareBps =
+    budget && budget.income.effective_income_minor > 0
+      ? Math.round(
+          (budget.total_spent_minor / budget.income.effective_income_minor) *
+            10_000,
+        )
+      : null;
+
+  const sts = budget?.safe_to_spend;
+  const isBudgetCapped = sts?.binding_constraint === 'budget';
+  const safeToneClass = !sts
+    ? 'text-slate-100'
+    : sts.safe_to_spend_minor > 0
+      ? 'text-emerald-300'
+      : sts.safe_to_spend_minor === 0
+        ? 'text-amber-300'
+        : 'text-rose-300';
+
+  const primaryAttentionNav =
+    uncategorizedRecentCount > 0 || (budget?.uncategorized_spent_minor ?? 0) > 0
+      ? onNavigateToTransactions
+      : onNavigateToBudget;
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-xl font-semibold tracking-tight text-slate-50 sm:text-2xl">
-          Welcome back, {user.display_name}
-        </h1>
-        <p className="mt-1 text-sm text-slate-400">
-          Your OpenFlow instance status, active session details, and release
-          roadmap.
-        </p>
-      </div>
+      {/* 1. Greeting Header */}
+      <header className="flex flex-col gap-4 rounded-xl border border-slate-800 bg-slate-900/70 p-5 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex items-center gap-3.5">
+          <UserAvatar
+            name={user.display_name}
+            avatarUrl={user.avatar_url}
+            size="md"
+          />
+          <div>
+            <h1 className="text-xl font-semibold tracking-tight text-slate-50 sm:text-2xl">
+              Welcome back, {user.display_name}
+            </h1>
+            <p className="mt-0.5 text-xs text-slate-400 sm:text-sm">
+              {budgetQuery.isLoading ? (
+                'Loading current budget cycle…'
+              ) : budget ? (
+                <>
+                  {budget.plan.name} · {formatDate(budget.period.period_start)}{' '}
+                  – {formatDate(budget.period.period_end)} ·{' '}
+                  <span className="text-slate-300">
+                    {budget.period.remaining_days}{' '}
+                    {budget.period.remaining_days === 1 ? 'day' : 'days'} left
+                  </span>
+                </>
+              ) : (
+                `Base currency ${user.base_currency}`
+              )}
+            </p>
+          </div>
+        </div>
 
-      <div className="grid gap-5 lg:grid-cols-2">
-        {/* Live System Health Card */}
-        <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-5">
-          <div className="flex items-start justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <div
-                className={`flex h-10 w-10 items-center justify-center rounded-lg border ${
-                  healthQuery.isLoading
-                    ? 'border-slate-700 bg-slate-800 text-slate-400'
-                    : overallHealthy
-                      ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400'
-                      : 'border-rose-500/30 bg-rose-500/10 text-rose-400'
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={onNavigateToBudget}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/35 bg-emerald-500/15 px-3 py-1.5 text-xs font-medium text-emerald-200 transition hover:bg-emerald-500/25"
+          >
+            <PieChart className="h-3.5 w-3.5" />
+            <span>Open Budget</span>
+            <ArrowRight className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={onNavigateToTransactions}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-800/70 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-800"
+          >
+            <ArrowLeftRight className="h-3.5 w-3.5 text-slate-400" />
+            <span>Transactions</span>
+          </button>
+        </div>
+      </header>
+
+      {/* 2. 4 KPI Summary Cards */}
+      <section
+        aria-label="Key financial metrics"
+        className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4"
+      >
+        {/* Safe-to-Spend */}
+        <div className="flex flex-col justify-between rounded-xl border border-slate-800 bg-gradient-to-br from-slate-900 via-slate-900 to-emerald-950/20 p-4">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-slate-400">
+              Safe-to-Spend
+            </span>
+            {sts && (
+              <span
+                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+                  isBudgetCapped
+                    ? 'border-sky-500/30 bg-sky-500/10 text-sky-300'
+                    : 'border-amber-500/30 bg-amber-500/10 text-amber-300'
                 }`}
               >
-                <Activity className="h-5 w-5" />
-              </div>
-              <div>
-                <h2 className="text-base font-semibold text-slate-100">
-                  System Health
-                </h2>
-                <p className="text-xs text-slate-400">
-                  Polls <code className="text-slate-300">/api/v1/health</code>{' '}
-                  every 15s
-                </p>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => void healthQuery.refetch()}
-              disabled={healthQuery.isFetching}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-800/70 px-2.5 py-1.5 text-xs font-medium text-slate-300 transition hover:border-slate-600 hover:bg-slate-800 hover:text-slate-100 disabled:opacity-60"
-            >
-              <RefreshCw
-                className={`h-3.5 w-3.5 ${healthQuery.isFetching ? 'animate-spin' : ''}`}
-              />
-              <span>Refresh</span>
-            </button>
+                <ShieldAlert className="h-2.5 w-2.5" />
+                {isBudgetCapped ? 'Budget-capped' : 'Liquidity-capped'}
+              </span>
+            )}
           </div>
 
-          {healthQuery.isError ? (
-            <div className="mt-4 flex items-start gap-2.5 rounded-lg border border-rose-500/30 bg-rose-500/10 p-3.5 text-sm text-rose-200">
-              <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
-              <div>
-                <p className="font-medium">Health check failed</p>
-                <p className="mt-0.5 text-xs text-rose-300/90">
-                  {healthQuery.error instanceof ApiError
-                    ? healthQuery.error.detail
-                    : healthQuery.error.message}
-                </p>
-              </div>
+          {budgetQuery.isLoading ? (
+            <div className="mt-3 space-y-2" aria-hidden="true">
+              <div className="h-7 w-32 animate-pulse rounded bg-slate-800" />
+              <div className="h-4 w-24 animate-pulse rounded bg-slate-800/70" />
             </div>
+          ) : budgetQuery.isError || !sts || !budget ? (
+            <p className="mt-3 text-xs text-slate-400">
+              Safe-to-Spend unavailable
+            </p>
           ) : (
-            <div className="mt-5 grid gap-3 sm:grid-cols-3">
-              <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3.5">
-                <div className="flex items-center justify-between text-xs text-slate-400">
-                  <span>API Server</span>
-                  <Server className="h-3.5 w-3.5 text-slate-500" />
-                </div>
-                <div className="mt-2 flex items-center gap-2">
-                  <span
-                    className={`h-2 w-2 rounded-full ${
-                      healthQuery.isLoading
-                        ? 'bg-slate-500'
-                        : apiHealthy
-                          ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.7)]'
-                          : 'bg-amber-400'
-                    }`}
-                  />
-                  <span className="font-mono text-sm font-medium capitalize text-slate-100">
-                    {healthQuery.isLoading
-                      ? 'Checking…'
-                      : (healthQuery.data?.status ?? 'Unknown')}
-                  </span>
-                </div>
+            <div className="mt-2.5">
+              <div
+                className={`font-mono text-2xl font-bold tracking-tight tabular-nums ${safeToneClass}`}
+              >
+                {formatMinorAmount(sts.safe_to_spend_minor, budget.base_currency)}
               </div>
-
-              <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3.5">
-                <div className="flex items-center justify-between text-xs text-slate-400">
-                  <span>PostgreSQL</span>
-                  <Database className="h-3.5 w-3.5 text-slate-500" />
-                </div>
-                <div className="mt-2 flex items-center gap-2">
-                  <span
-                    className={`h-2 w-2 rounded-full ${
-                      healthQuery.isLoading
-                        ? 'bg-slate-500'
-                        : dbHealthy
-                          ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.7)]'
-                          : 'bg-rose-400'
-                    }`}
-                  />
-                  <span className="font-mono text-sm font-medium capitalize text-slate-100">
-                    {healthQuery.isLoading
-                      ? 'Checking…'
-                      : (healthQuery.data?.database ?? 'Unknown')}
-                  </span>
-                </div>
-              </div>
-
-              <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3.5">
-                <div className="flex items-center justify-between text-xs text-slate-400">
-                  <span>Version</span>
-                  <CheckCircle2 className="h-3.5 w-3.5 text-slate-500" />
-                </div>
-                <div className="mt-2 font-mono text-sm font-medium tabular-nums text-slate-100">
-                  {healthQuery.isLoading
-                    ? '—'
-                    : (healthQuery.data?.version ?? '—')}
-                </div>
+              <div className="mt-1 font-mono text-xs tabular-nums text-slate-300">
+                {formatMinorAmount(
+                  sts.daily_safe_to_spend_minor,
+                  budget.base_currency,
+                )}{' '}
+                <span className="font-sans text-slate-400">/ day</span>
               </div>
             </div>
           )}
-        </section>
+        </div>
 
-        {/* Account Summary Card */}
-        <section className="flex flex-col justify-between rounded-xl border border-slate-800 bg-slate-900/70 p-5">
-          <div>
-            <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-sky-500/30 bg-sky-500/10 text-sky-400">
-                <UserCheck className="h-5 w-5" />
-              </div>
-              <div>
-                <h2 className="text-base font-semibold text-slate-100">
-                  Account Summary
-                </h2>
-                <p className="text-xs text-slate-400">{user.email}</p>
-              </div>
-            </div>
-
-            <dl className="mt-5 grid grid-cols-2 gap-3">
-              <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3.5">
-                <dt className="text-xs text-slate-400">Auth Method</dt>
-                <dd className="mt-1.5 flex items-center gap-1.5 font-mono text-sm font-medium text-slate-100">
-                  <Shield className="h-3.5 w-3.5 text-emerald-400" />
-                  <span>{user.auth_method}</span>
-                </dd>
-              </div>
-
-              <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3.5">
-                <dt className="text-xs text-slate-400">Base Currency</dt>
-                <dd className="mt-1.5 font-mono text-sm font-medium text-slate-100">
-                  {user.base_currency}
-                </dd>
-              </div>
-            </dl>
-
-            <div className="mt-3 rounded-lg border border-slate-800 bg-slate-950/60 p-3.5">
-              <div className="text-xs text-slate-400">Active Session Scopes</div>
-              <div className="mt-2 flex flex-wrap gap-1.5">
-                {user.scopes.length > 0 ? (
-                  user.scopes.map((scope) => (
-                    <span
-                      key={scope}
-                      className="rounded-md border border-slate-700/80 bg-slate-800/80 px-2 py-0.5 font-mono text-xs text-slate-300"
-                    >
-                      {scope}
-                    </span>
-                  ))
-                ) : (
-                  <span className="text-xs text-slate-400">
-                    Full interactive web session
-                  </span>
-                )}
-              </div>
-            </div>
-          </div>
-
-          <div className="mt-4 flex items-center justify-between border-t border-slate-800/80 pt-4">
-            <span className="text-xs text-slate-400">
-              Need programmatic or MCP access?
+        {/* Total Balance */}
+        <div className="flex flex-col justify-between rounded-xl border border-slate-800 bg-slate-900/70 p-4">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-slate-400">
+              Total Balance
             </span>
-            <button
-              type="button"
-              onClick={onNavigateToTokens}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-400 transition hover:text-emerald-300"
-            >
-              <KeyRound className="h-3.5 w-3.5" />
-              <span>Manage API Tokens</span>
-              <ArrowRight className="h-3.5 w-3.5" />
-            </button>
+            <Wallet className="h-4 w-4 text-sky-400" />
           </div>
-        </section>
-      </div>
 
-      {/* Budget & Safe-to-Spend Preview */}
-      <section className="rounded-xl border border-slate-800 bg-gradient-to-r from-slate-900/90 via-slate-900/80 to-emerald-950/20 p-5">
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-start gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-emerald-400">
-              <PieChart className="h-5 w-5" />
+          {accountsQuery.isLoading ? (
+            <div className="mt-3 space-y-2" aria-hidden="true">
+              <div className="h-7 w-32 animate-pulse rounded bg-slate-800" />
+              <div className="h-4 w-28 animate-pulse rounded bg-slate-800/70" />
             </div>
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-base font-semibold text-slate-100">
-                  Budget &amp; Safe-to-Spend
-                </h2>
-                {budgetQuery.data && (
-                  <span
-                    className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${
-                      budgetQuery.data.safe_to_spend.binding_constraint ===
-                      'budget'
-                        ? 'border-sky-500/30 bg-sky-500/10 text-sky-300'
-                        : 'border-amber-500/30 bg-amber-500/10 text-amber-300'
-                    }`}
-                  >
-                    <ShieldAlert className="h-3 w-3" />
-                    {budgetQuery.data.safe_to_spend.binding_constraint ===
-                    'budget'
-                      ? 'Budget-capped'
-                      : 'Liquidity-capped'}
-                  </span>
-                )}
+          ) : accountsQuery.isError ? (
+            <p className="mt-3 text-xs text-slate-400">Accounts unavailable</p>
+          ) : liquidSummary.count === 0 ? (
+            <div className="mt-2.5">
+              <div className="font-mono text-2xl font-bold tracking-tight tabular-nums text-slate-200">
+                {formatMinorAmount(0, baseCurrency)}
               </div>
-              <p className="mt-0.5 text-xs text-slate-400">
-                {budgetQuery.data
-                  ? `${budgetQuery.data.plan.name} · ${formatDate(budgetQuery.data.period.period_start)} – ${formatDate(budgetQuery.data.period.period_end)}`
-                  : 'Live cycle spending, 50/30/20 buckets, and liquidity buffer'}
+              <p className="mt-1 text-xs text-slate-400">
+                No active checking or savings accounts
               </p>
             </div>
+          ) : (
+            <div className="mt-2.5">
+              <div className="font-mono text-2xl font-bold tracking-tight tabular-nums text-slate-100">
+                {formatMinorAmount(
+                  liquidSummary.primaryTotalMinor,
+                  liquidSummary.primaryCurrency,
+                )}
+              </div>
+              <p className="mt-1 text-xs text-slate-400">
+                {liquidSummary.count} checking &amp; savings{' '}
+                {liquidSummary.count === 1 ? 'account' : 'accounts'}
+                {liquidSummary.isMixed
+                  ? ` · Mixed (${liquidSummary.otherCurrencies
+                      .map((entry) =>
+                        formatMinorAmount(entry.totalMinor, entry.currency),
+                      )
+                      .join(', ')})`
+                  : liquidSummary.primaryCurrency !== user.base_currency
+                    ? ` · Base: ${user.base_currency}`
+                    : ''}
+              </p>
+            </div>
+          )}
+        </div>
+
+        {/* Spent This Cycle */}
+        <div className="flex flex-col justify-between rounded-xl border border-slate-800 bg-slate-900/70 p-4">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-slate-400">
+              Spent This Cycle
+            </span>
+            <TrendingDown className="h-4 w-4 text-rose-400" />
           </div>
 
-          <div className="flex flex-wrap items-center gap-4 sm:gap-6">
-            {budgetQuery.isLoading ? (
-              <span className="text-xs text-slate-400">
-                Loading budget summary…
+          {budgetQuery.isLoading ? (
+            <div className="mt-3 space-y-2" aria-hidden="true">
+              <div className="h-7 w-32 animate-pulse rounded bg-slate-800" />
+              <div className="h-4 w-28 animate-pulse rounded bg-slate-800/70" />
+            </div>
+          ) : budgetQuery.isError || !budget ? (
+            <p className="mt-3 text-xs text-slate-400">
+              Cycle spending unavailable
+            </p>
+          ) : (
+            <div className="mt-2.5">
+              <div className="font-mono text-2xl font-bold tracking-tight tabular-nums text-slate-100">
+                {formatMinorAmount(
+                  budget.total_spent_minor,
+                  budget.base_currency,
+                )}
+              </div>
+              <p className="mt-1 text-xs text-slate-400">
+                {spentShareBps !== null ? (
+                  <>
+                    <span className="font-mono font-medium text-slate-200">
+                      {formatBpsPercent(spentShareBps)}
+                    </span>{' '}
+                    of effective income
+                  </>
+                ) : (
+                  'No effective income set'
+                )}
+              </p>
+            </div>
+          )}
+        </div>
+
+        {/* Needs Attention */}
+        <div className="flex flex-col justify-between rounded-xl border border-slate-800 bg-slate-900/70 p-4">
+          <button
+            type="button"
+            onClick={primaryAttentionNav}
+            className="group text-left focus:outline-none"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-slate-400 group-hover:text-slate-200">
+                Needs Attention
               </span>
-            ) : budgetQuery.isError || !budgetQuery.data ? (
-              <span className="text-xs text-slate-400">
-                Budget preview unavailable
-              </span>
+              <ArrowRight className="h-3.5 w-3.5 text-slate-500 transition group-hover:translate-x-0.5 group-hover:text-slate-300" />
+            </div>
+
+            {budgetQuery.isLoading &&
+            transactionsQuery.isLoading &&
+            recurringQuery.isLoading ? (
+              <div className="mt-3 h-7 w-16 animate-pulse rounded bg-slate-800" />
             ) : (
-              <>
-                <div>
-                  <div className="text-[11px] uppercase tracking-wider text-slate-400">
-                    Safe-to-Spend
-                  </div>
-                  <div
-                    className={`font-mono text-lg font-bold tabular-nums ${
-                      budgetQuery.data.safe_to_spend.safe_to_spend_minor > 0
-                        ? 'text-emerald-300'
-                        : budgetQuery.data.safe_to_spend.safe_to_spend_minor ===
-                            0
-                          ? 'text-amber-300'
-                          : 'text-rose-300'
-                    }`}
-                  >
-                    {formatMinorAmount(
-                      budgetQuery.data.safe_to_spend.safe_to_spend_minor,
-                      budgetQuery.data.base_currency,
-                    )}
-                  </div>
-                </div>
-
-                <div>
-                  <div className="text-[11px] uppercase tracking-wider text-slate-400">
-                    Daily Pace
-                  </div>
-                  <div className="font-mono text-sm font-semibold tabular-nums text-slate-100">
-                    {formatMinorAmount(
-                      budgetQuery.data.safe_to_spend.daily_safe_to_spend_minor,
-                      budgetQuery.data.base_currency,
-                    )}{' '}
-                    <span className="text-xs font-normal text-slate-400">
-                      / day
-                    </span>
-                  </div>
-                </div>
-              </>
+              <div
+                className={`mt-2.5 font-mono text-2xl font-bold tracking-tight tabular-nums ${
+                  needsAttentionCount > 0 ? 'text-amber-300' : 'text-emerald-300'
+                }`}
+              >
+                {needsAttentionCount}
+              </div>
             )}
+          </button>
 
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              onClick={onNavigateToTransactions}
+              className="rounded-md border border-slate-700/80 bg-slate-950/70 px-2 py-0.5 text-[11px] font-medium text-slate-300 transition hover:border-slate-600 hover:bg-slate-800 hover:text-slate-100"
+            >
+              {uncategorizedRecentCount > 0
+                ? `${uncategorizedRecentCount} uncategorized`
+                : budget && budget.uncategorized_spent_minor > 0
+                  ? `${formatMinorAmount(budget.uncategorized_spent_minor, budget.base_currency)} uncategorized`
+                  : '0 uncategorized'}
+            </button>
             <button
               type="button"
               onClick={onNavigateToBudget}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/15 px-3 py-1.5 text-xs font-medium text-emerald-200 transition hover:bg-emerald-500/25"
+              className="rounded-md border border-slate-700/80 bg-slate-950/70 px-2 py-0.5 text-[11px] font-medium text-slate-300 transition hover:border-slate-600 hover:bg-slate-800 hover:text-slate-100"
             >
-              <span>Open Budget</span>
-              <ArrowRight className="h-3.5 w-3.5" />
+              {unpaidBillsCount} unpaid {unpaidBillsCount === 1 ? 'bill' : 'bills'}
             </button>
           </div>
         </div>
       </section>
 
-      {/* Phase Roadmap Preview */}
-      <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 sm:p-6">
-        <div className="mb-5 flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <h2 className="text-base font-semibold text-slate-100">
-              Implementation Roadmap
-            </h2>
-            <p className="text-xs text-slate-400">
-              OpenFlow phased delivery plan from foundation to MCP &amp; Apple
-              expansion
-            </p>
-          </div>
-          <span className="inline-flex w-fit items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-300">
-            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-            v1.0 Complete
-          </span>
-        </div>
-
-        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-          {ROADMAP_PHASES.map((item) => {
-            const isActive = item.status === 'active';
-            const isCompleted = item.status === 'completed';
-            return (
-              <div
-                key={item.phase}
-                className={`flex flex-col justify-between rounded-xl border p-4 transition ${
-                  isActive
-                    ? 'border-emerald-500/40 bg-emerald-950/20'
-                    : isCompleted
-                      ? 'border-sky-500/25 bg-slate-950/70'
-                      : 'border-slate-800 bg-slate-950/50'
-                }`}
+      {/* 3. Two-Column Main Grid */}
+      <div className="grid gap-6 lg:grid-cols-2">
+        {/* Left Column: Budget Buckets Snapshot + Accounts */}
+        <div className="space-y-6">
+          {/* Budget Buckets Snapshot */}
+          <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-5">
+            <div className="mb-4 flex items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold text-slate-100">
+                  Budget Buckets Snapshot
+                </h2>
+                <p className="text-xs text-slate-400">
+                  Cycle spending progress against bucket targets
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onNavigateToBudget}
+                className="inline-flex items-center gap-1 text-xs font-medium text-emerald-400 transition hover:text-emerald-300"
               >
-                <div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono text-xs font-semibold uppercase tracking-wider text-slate-400">
-                      Phase {item.phase}
-                    </span>
-                    {isActive ? (
-                      <span className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
-                        <CheckCircle2 className="h-3 w-3" />
-                        Current
-                      </span>
-                    ) : isCompleted ? (
-                      <span className="inline-flex items-center gap-1 rounded-md border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-[11px] font-medium text-sky-300">
-                        <CheckCircle2 className="h-3 w-3" />
-                        Completed
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 rounded-md border border-slate-800 bg-slate-900 px-2 py-0.5 text-[11px] font-medium text-slate-400">
-                        <Clock className="h-3 w-3" />
-                        Planned
-                      </span>
-                    )}
-                  </div>
+                <span>Open Budget</span>
+                <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
 
-                  <h3 className="mt-2 text-sm font-semibold text-slate-100">
-                    {item.title}
-                  </h3>
-                  <p className="mt-1.5 text-xs leading-relaxed text-slate-400">
-                    {item.summary}
+            {budgetQuery.isLoading ? (
+              <ListSkeleton rows={3} />
+            ) : budgetQuery.isError ? (
+              <SectionError message={getErrorMessage(budgetQuery.error)} />
+            ) : !budget || budget.buckets.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-slate-800 bg-slate-950/40 p-5 text-center text-xs text-slate-400">
+                No budget buckets configured yet.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {budget.buckets.map((bucket) => {
+                  const pctWidth = Math.min(
+                    100,
+                    Math.max(0, bucket.utilization_bps / 100),
+                  );
+                  const dotColor = bucket.color || '#10b981';
+                  const barColor =
+                    bucket.utilization_bps > 10_000 ? '#f43f5e' : dotColor;
+
+                  return (
+                    <div
+                      key={bucket.id}
+                      className="rounded-lg border border-slate-800/80 bg-slate-950/60 p-3.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span
+                            className="h-2.5 w-2.5 shrink-0 rounded-full"
+                            style={{ backgroundColor: dotColor }}
+                          />
+                          <span className="truncate text-sm font-medium text-slate-100">
+                            {bucket.name}
+                          </span>
+                          <span
+                            className={`rounded-full border px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums ${getBucketBadgeClass(
+                              bucket.utilization_bps,
+                            )}`}
+                          >
+                            {formatBpsPercent(bucket.utilization_bps)}
+                          </span>
+                        </div>
+
+                        <div className="font-mono text-xs tabular-nums text-slate-300">
+                          <span className="font-semibold text-slate-100">
+                            {formatMinorAmount(
+                              bucket.spent_total_minor,
+                              budget.base_currency,
+                            )}
+                          </span>{' '}
+                          <span className="text-slate-500">
+                            /{' '}
+                            {formatMinorAmount(
+                              bucket.target_amount_minor,
+                              budget.base_currency,
+                            )}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="mt-2.5 h-2 w-full overflow-hidden rounded-full bg-slate-900">
+                        <div
+                          className="h-full rounded-full transition-all"
+                          style={{
+                            width: `${pctWidth}%`,
+                            backgroundColor: barColor,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          {/* Accounts */}
+          <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-5">
+            <div className="mb-4 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Landmark className="h-4 w-4 text-sky-400" />
+                <div>
+                  <h2 className="text-base font-semibold text-slate-100">
+                    Accounts
+                  </h2>
+                  <p className="text-xs text-slate-400">
+                    Active synced bank &amp; card balances
                   </p>
                 </div>
+              </div>
+              <button
+                type="button"
+                onClick={onNavigateToBanking}
+                className="inline-flex items-center gap-1 text-xs font-medium text-emerald-400 transition hover:text-emerald-300"
+              >
+                <span>Banking</span>
+                <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
 
-                <div className="mt-3 border-t border-slate-800/80 pt-2.5 text-[11px] text-slate-500">
-                  <span className="font-medium text-slate-400">Exit: </span>
-                  {item.exitCriteria}
+            {accountsQuery.isLoading ? (
+              <ListSkeleton rows={3} />
+            ) : accountsQuery.isError ? (
+              <SectionError message={getErrorMessage(accountsQuery.error)} />
+            ) : activeAccounts.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-slate-800 bg-slate-950/40 p-5 text-center text-xs text-slate-400">
+                No active accounts connected yet. Connect a bank in Banking to
+                sync balances.
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {activeAccounts.map((account) => (
+                  <div
+                    key={account.id}
+                    className="flex items-center justify-between gap-3 rounded-lg border border-slate-800/80 bg-slate-950/60 px-3.5 py-2.5"
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <span className="truncate text-sm font-medium text-slate-100">
+                        {account.display_name || account.name}
+                      </span>
+                      <span
+                        className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-medium ${getAccountTypeBadgeClass(
+                          account.account_type,
+                        )}`}
+                      >
+                        {getAccountTypeLabel(account.account_type)}
+                      </span>
+                    </div>
+
+                    <div
+                      className={`shrink-0 font-mono text-sm font-semibold tabular-nums ${
+                        account.booked_balance_minor < 0
+                          ? 'text-rose-300'
+                          : 'text-slate-100'
+                      }`}
+                    >
+                      {formatMinorAmount(
+                        account.booked_balance_minor,
+                        account.currency,
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+
+        {/* Right Column: Upcoming Bills + Recent Transactions */}
+        <div className="space-y-6">
+          {/* Upcoming Bills */}
+          <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-5">
+            <div className="mb-4 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <CalendarClock className="h-4 w-4 text-amber-400" />
+                <div>
+                  <h2 className="text-base font-semibold text-slate-100">
+                    Upcoming Bills
+                  </h2>
+                  <p className="text-xs text-slate-400">
+                    Unpaid recurring items due in the current cycle
+                  </p>
                 </div>
               </div>
-            );
-          })}
+              <button
+                type="button"
+                onClick={onNavigateToBudget}
+                className="inline-flex items-center gap-1 text-xs font-medium text-emerald-400 transition hover:text-emerald-300"
+              >
+                <span>Budget</span>
+                <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            {recurringQuery.isLoading ? (
+              <ListSkeleton rows={3} />
+            ) : recurringQuery.isError ? (
+              <SectionError message={getErrorMessage(recurringQuery.error)} />
+            ) : upcomingBills.length === 0 ? (
+              <div className="flex flex-col items-center gap-1.5 rounded-lg border border-dashed border-slate-800 bg-slate-950/40 p-5 text-center">
+                <CheckCircle2 className="h-5 w-5 text-emerald-400" />
+                <p className="text-xs font-medium text-slate-200">
+                  All caught up
+                </p>
+                <p className="text-xs text-slate-400">
+                  No unpaid recurring bills due in this budget cycle.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {upcomingBills.map((item) => (
+                  <div
+                    key={item.id}
+                    className="flex items-center justify-between gap-3 rounded-lg border border-slate-800/80 bg-slate-950/60 px-3.5 py-2.5"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="truncate text-sm font-medium text-slate-100">
+                          {item.name}
+                        </span>
+                        <span className="shrink-0 rounded border border-slate-700/80 bg-slate-900 px-1.5 py-0.5 text-[10px] font-medium text-slate-300">
+                          {getRecurringKindLabel(item.kind)}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-xs text-slate-400">
+                        Due{' '}
+                        {formatDate(item.occurrence_date ?? item.next_due_date)}
+                      </p>
+                    </div>
+
+                    <div className="shrink-0 text-right font-mono text-sm font-semibold tabular-nums text-slate-100">
+                      {formatMinorAmount(
+                        item.expected_amount_minor,
+                        item.currency,
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* Recent Transactions */}
+          <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-5">
+            <div className="mb-4 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <ArrowLeftRight className="h-4 w-4 text-emerald-400" />
+                <div>
+                  <h2 className="text-base font-semibold text-slate-100">
+                    Recent Transactions
+                  </h2>
+                  <p className="text-xs text-slate-400">
+                    Latest 7 synced transactions
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={onNavigateToTransactions}
+                className="inline-flex items-center gap-1 text-xs font-medium text-emerald-400 transition hover:text-emerald-300"
+              >
+                <span>View All</span>
+                <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            {transactionsQuery.isLoading ? (
+              <ListSkeleton rows={5} />
+            ) : transactionsQuery.isError ? (
+              <SectionError
+                message={getErrorMessage(transactionsQuery.error)}
+              />
+            ) : recentTransactions.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-slate-800 bg-slate-950/40 p-5 text-center text-xs text-slate-400">
+                No transactions synced yet.
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-800/70 rounded-lg border border-slate-800/80 bg-slate-950/60">
+                {recentTransactions.map((tx) => (
+                  <div
+                    key={tx.id}
+                    className="flex items-center justify-between gap-3 px-3.5 py-2.5"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <span className="truncate text-sm font-medium text-slate-100">
+                          {getTransactionTitle(tx)}
+                        </span>
+                        {tx.status === 'pending' && (
+                          <span className="shrink-0 rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                            Pending
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-slate-400">
+                        <span>{formatDate(tx.booking_date)}</span>
+                        {tx.category_name ? (
+                          <span className="inline-flex items-center gap-1.5 rounded border border-slate-800 bg-slate-900 px-1.5 py-0.5 text-[10px] font-medium text-slate-200">
+                            <span
+                              className="h-1.5 w-1.5 rounded-full"
+                              style={{
+                                backgroundColor: tx.category_color || '#10b981',
+                              }}
+                            />
+                            {tx.category_name}
+                          </span>
+                        ) : tx.kind === 'transfer' ? (
+                          <span className="rounded border border-sky-500/25 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
+                            Transfer
+                          </span>
+                        ) : tx.kind === 'ignored' ? (
+                          <span className="rounded border border-slate-700/80 bg-slate-900 px-1.5 py-0.5 text-[10px] font-medium text-slate-400">
+                            Ignored
+                          </span>
+                        ) : (
+                          <span className="rounded border border-amber-500/25 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                            Uncategorized
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div
+                      className={`shrink-0 font-mono text-sm font-semibold tabular-nums ${
+                        tx.amount_minor > 0
+                          ? 'text-emerald-300'
+                          : tx.amount_minor < 0
+                            ? 'text-slate-100'
+                            : 'text-slate-400'
+                      }`}
+                    >
+                      {formatMinorAmount(tx.amount_minor, tx.currency, {
+                        signed: true,
+                      })}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
         </div>
-      </section>
+      </div>
     </div>
   );
 }

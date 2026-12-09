@@ -1,0 +1,31 @@
+# Changelog
+
+All notable changes to OpenFlow are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [0.2.0] - 2026-12-09
+
+### Added
+- **Economy-First Overview**: Redesigned home dashboard with Safe-to-Spend, liquid balance, cycle spending, budget bucket snapshot, upcoming recurring bills, and recent transactions.
+- **Balance History Chart**: Interactive line and area chart showing total or per-account balance over time (`30D`, `90D`, `6M`, `1Y`).
+- **DollarWise-Inspired Budget Arc**: Dual-arc semi-donut chart displaying budgeted allocation alongside actual spending per bucket, plus donut/bar toggle for spending breakdown.
+- **Financial Health View**: Transparent 0–100 financial health score covering savings rate, emergency runway, budget discipline, credit coverage, and fixed cost ratio.
+- **Smart Recurring**: One-click *Make Recurring* from transaction details, automatic recurring pattern detection from transaction history, and two-way recurring badges.
+- **Dedicated Settings & Profile Avatars**: New Settings page with display name, base currency management (with historical revaluation), profile picture upload/removal, security, API/MCP tokens, and changelog.
+- **Separated Admin Console**: Dedicated Admin view for system health, user directory, and user invitations.
+- **Category Editing & Icon Dropdowns**: Edit existing categories (including custom Lucide icons) and use searchable icon dropdowns across transactions, rules, and budgets.
+- **Tenant Workspace Sharing**: Share your finances with other users with Read-only or Modify permissions and switch workspaces from the header.
+- **Version & Changelog Viewer**: In-app changelog modal accessible from the user menu and footer.
+
+### Fixed
+- **Rule Proposal Queue**: Multiple unreviewed rule proposals are now queued instead of overwriting earlier proposals when categorizing several transactions in a row.
+
+## [0.1.0] - 2026-12-08
+
+### Added
+- **Enable Banking Integration**: BankID redirect & manual completion, pagination, pending-to-booked reconciliation, and scheduled sync.
+- **Categorization Engine**: Merchant normalization, custom rules with backfill, internal & credit-card transfer pairing, statistical matcher, and manual category locks.
+- **50/30/20 Budget & Safe-to-Spend**: Configurable pay cycles, income basis, multi-currency FX conversion (Norges Bank / ECB), recurring bills, and inspectable Safe-to-Spend.
+- **API & MCP Server**: Versioned `/api/v1/*` REST API with OpenAPI 3.1 docs, scoped Personal Access Tokens, and Streamable HTTP `/mcp` server.
+- **Account Security & Recovery**: Argon2id passwords, TOTP 2FA with recovery codes, active session management, CSRF protection, optional SMTP email verification & password reset, and admin-managed user invitations.

@@ -584,6 +584,35 @@ pub async fn revalue_user_foreign_transactions(
     Ok(updated_count)
 }
 
+/// Revalues all transactions for a user after their `base_currency` changes.
+pub async fn revalue_all_user_transactions_for_base_currency(
+    db: &PgPool,
+    user_id: Uuid,
+    new_base_currency: &str,
+) -> Result<i64, AppError> {
+    let normalized = new_base_currency.trim().to_ascii_uppercase();
+    let res = sqlx::query(
+        r#"
+        UPDATE transactions
+        SET base_amount_minor = amount_minor,
+            fx_rate_used = 1.0,
+            updated_at = now()
+        WHERE user_id = $1
+          AND TRIM(currency) = $2
+          AND (base_amount_minor <> amount_minor OR fx_rate_used <> 1.0)
+        "#,
+    )
+    .bind(user_id)
+    .bind(&normalized)
+    .execute(db)
+    .await?;
+
+    let same_currency_updated = res.rows_affected() as i64;
+    let foreign_updated = revalue_user_foreign_transactions(db, user_id, &normalized).await?;
+
+    Ok(same_currency_updated + foreign_updated)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

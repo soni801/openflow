@@ -22,6 +22,7 @@ FROM chef AS builder
 COPY --from=planner /app/backend/recipe.json recipe.json
 RUN cargo chef cook --release --recipe-path recipe.json
 COPY backend/ ./
+COPY CHANGELOG.md /app/CHANGELOG.md
 RUN cargo build --release --bin openflow
 
 # Stage 3: Minimal runtime image

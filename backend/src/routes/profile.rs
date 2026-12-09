@@ -1,0 +1,379 @@
+use axum::{
+    Json,
+    body::Bytes,
+    extract::{Path, State},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use chrono::{DateTime, Utc};
+use serde::Deserialize;
+use utoipa::ToSchema;
+use uuid::Uuid;
+
+use crate::{
+    auth::{ActorType, AppState, AuthContext, VALID_SCOPES, format_avatar_url},
+    error::AppError,
+    routes::auth::{AuthUserResponse, validate_currency},
+    services::fx::revalue_all_user_transactions_for_base_currency,
+};
+
+pub const MAX_AVATAR_BYTES: usize = 1_048_576; // 1 MiB
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateProfileRequest {
+    pub display_name: Option<String>,
+    pub base_currency: Option<String>,
+}
+
+#[derive(sqlx::FromRow)]
+struct ProfileUserRow {
+    id: Uuid,
+    email: String,
+    display_name: String,
+    base_currency: String,
+    totp_enabled: bool,
+    email_verified_at: Option<DateTime<Utc>>,
+    is_admin: bool,
+    avatar_updated_at: Option<DateTime<Utc>>,
+}
+
+#[derive(sqlx::FromRow)]
+struct AvatarRow {
+    avatar_bytes: Option<Vec<u8>>,
+    avatar_content_type: Option<String>,
+    avatar_updated_at: Option<DateTime<Utc>>,
+}
+
+pub fn detect_avatar_mime(bytes: &[u8]) -> Result<&'static str, AppError> {
+    if bytes.is_empty() {
+        return Err(AppError::BadRequest(
+            "Avatar image payload cannot be empty.".to_string(),
+        ));
+    }
+    if bytes.len() > MAX_AVATAR_BYTES {
+        return Err(AppError::BadRequest(format!(
+            "Avatar image exceeds maximum size of {} bytes.",
+            MAX_AVATAR_BYTES
+        )));
+    }
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return Ok("image/png");
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Ok("image/jpeg");
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Ok("image/webp");
+    }
+    Err(AppError::BadRequest(
+        "Unsupported avatar format. Please upload a PNG, JPEG, or WebP image.".to_string(),
+    ))
+}
+
+fn build_auth_user_response(row: ProfileUserRow, auth_method: &str) -> AuthUserResponse {
+    AuthUserResponse {
+        id: row.id,
+        email: row.email,
+        display_name: row.display_name,
+        base_currency: row.base_currency,
+        auth_method: auth_method.to_string(),
+        totp_enabled: row.totp_enabled,
+        email_verified: row.email_verified_at.is_some(),
+        is_admin: row.is_admin,
+        avatar_url: format_avatar_url(row.id, row.avatar_updated_at),
+        verification_required: false,
+        scopes: VALID_SCOPES.iter().map(|s| (*s).to_string()).collect(),
+    }
+}
+
+async fn fetch_profile_user(db: &sqlx::PgPool, user_id: Uuid) -> Result<ProfileUserRow, AppError> {
+    sqlx::query_as::<_, ProfileUserRow>(
+        r#"
+        SELECT
+            id,
+            email,
+            display_name,
+            TRIM(base_currency) AS base_currency,
+            totp_enabled,
+            email_verified_at,
+            is_admin,
+            avatar_updated_at
+        FROM users
+        WHERE id = $1
+        "#,
+    )
+    .bind(user_id)
+    .fetch_optional(db)
+    .await?
+    .ok_or(AppError::Unauthorized)
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/v1/profile",
+    tag = "Profile",
+    security(("cookie_auth" = [])),
+    request_body = UpdateProfileRequest,
+    responses(
+        (status = 200, description = "Profile updated", body = AuthUserResponse),
+        (status = 400, description = "Invalid profile input", body = crate::error::ProblemDetails),
+        (status = 401, description = "Unauthorized", body = crate::error::ProblemDetails),
+        (status = 403, description = "Forbidden", body = crate::error::ProblemDetails)
+    )
+)]
+pub async fn update_profile(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Json(req): Json<UpdateProfileRequest>,
+) -> Result<Json<AuthUserResponse>, AppError> {
+    auth.require_session()?;
+
+    let existing = fetch_profile_user(&state.db, auth.user_id).await?;
+
+    let next_display_name = match req.display_name {
+        Some(raw) => {
+            let trimmed = raw.trim().to_string();
+            if trimmed.is_empty() || trimmed.chars().count() > 100 {
+                return Err(AppError::BadRequest(
+                    "display_name must be between 1 and 100 characters.".to_string(),
+                ));
+            }
+            trimmed
+        }
+        None => existing.display_name.clone(),
+    };
+
+    let next_base_currency = match req.base_currency {
+        Some(ref code) => validate_currency(code)?,
+        None => existing.base_currency.clone(),
+    };
+
+    let currency_changed = next_base_currency != existing.base_currency;
+
+    let mut tx = state.db.begin().await?;
+    sqlx::query(
+        r#"
+        UPDATE users
+        SET display_name = $1,
+            base_currency = $2
+        WHERE id = $3
+        "#,
+    )
+    .bind(&next_display_name)
+    .bind(&next_base_currency)
+    .bind(auth.user_id)
+    .execute(&mut *tx)
+    .await?;
+
+    let (actor_type, actor_id) = auth.audit_actor();
+    sqlx::query(
+        r#"
+        INSERT INTO audit_logs (user_id, actor_type, actor_id, action, entity_type, entity_id, diff)
+        VALUES ($1, $2, $3, 'profile.updated', 'user', $1, $4)
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(actor_type)
+    .bind(actor_id)
+    .bind(serde_json::json!({
+        "display_name": next_display_name,
+        "base_currency": next_base_currency,
+        "currency_changed": currency_changed,
+    }))
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    if currency_changed
+        && let Err(err) =
+            revalue_all_user_transactions_for_base_currency(&state.db, auth.user_id, &next_base_currency).await
+    {
+        tracing::warn!(
+            user_id = %auth.user_id,
+            base_currency = %next_base_currency,
+            error = %err,
+            "Failed to revalue historical transactions after base currency change"
+        );
+    }
+
+    let updated = fetch_profile_user(&state.db, auth.user_id).await?;
+    let auth_method = match auth.actor_type {
+        ActorType::User => "session",
+        ActorType::ApiToken => "api_token",
+        ActorType::Mcp => "mcp",
+    };
+    Ok(Json(build_auth_user_response(updated, auth_method)))
+}
+
+pub async fn upload_avatar(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    body: Bytes,
+) -> Result<Json<AuthUserResponse>, AppError> {
+    auth.require_session()?;
+
+    let content_type = detect_avatar_mime(&body)?;
+
+    let mut tx = state.db.begin().await?;
+    sqlx::query(
+        r#"
+        UPDATE users
+        SET avatar_bytes = $1,
+            avatar_content_type = $2,
+            avatar_updated_at = now()
+        WHERE id = $3
+        "#,
+    )
+    .bind(body.as_ref())
+    .bind(content_type)
+    .bind(auth.user_id)
+    .execute(&mut *tx)
+    .await?;
+
+    let (actor_type, actor_id) = auth.audit_actor();
+    sqlx::query(
+        r#"
+        INSERT INTO audit_logs (user_id, actor_type, actor_id, action, entity_type, entity_id, diff)
+        VALUES ($1, $2, $3, 'profile.avatar_updated', 'user', $1, $4)
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(actor_type)
+    .bind(actor_id)
+    .bind(serde_json::json!({ "content_type": content_type, "bytes": body.len() }))
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    let updated = fetch_profile_user(&state.db, auth.user_id).await?;
+    Ok(Json(build_auth_user_response(updated, "session")))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/v1/profile/avatar",
+    tag = "Profile",
+    security(("cookie_auth" = [])),
+    responses(
+        (status = 200, description = "Avatar removed", body = AuthUserResponse),
+        (status = 401, description = "Unauthorized", body = crate::error::ProblemDetails),
+        (status = 403, description = "Forbidden", body = crate::error::ProblemDetails)
+    )
+)]
+pub async fn delete_avatar(
+    State(state): State<AppState>,
+    auth: AuthContext,
+) -> Result<Json<AuthUserResponse>, AppError> {
+    auth.require_session()?;
+
+    let mut tx = state.db.begin().await?;
+    sqlx::query(
+        r#"
+        UPDATE users
+        SET avatar_bytes = NULL,
+            avatar_content_type = NULL,
+            avatar_updated_at = NULL
+        WHERE id = $1
+        "#,
+    )
+    .bind(auth.user_id)
+    .execute(&mut *tx)
+    .await?;
+
+    let (actor_type, actor_id) = auth.audit_actor();
+    sqlx::query(
+        r#"
+        INSERT INTO audit_logs (user_id, actor_type, actor_id, action, entity_type, entity_id, diff)
+        VALUES ($1, $2, $3, 'profile.avatar_deleted', 'user', $1, '{}'::jsonb)
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(actor_type)
+    .bind(actor_id)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    let updated = fetch_profile_user(&state.db, auth.user_id).await?;
+    Ok(Json(build_auth_user_response(updated, "session")))
+}
+
+pub async fn get_user_avatar(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<Uuid>,
+) -> Result<Response, AppError> {
+    if id != auth.user_id && !auth.is_admin {
+        return Err(AppError::Forbidden(
+            "You do not have permission to view this avatar.".to_string(),
+        ));
+    }
+
+    let row = sqlx::query_as::<_, AvatarRow>(
+        r#"
+        SELECT avatar_bytes, avatar_content_type, avatar_updated_at
+        FROM users
+        WHERE id = $1
+        "#,
+    )
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| AppError::NotFound("Avatar not found.".to_string()))?;
+
+    let (Some(bytes), Some(content_type)) = (row.avatar_bytes, row.avatar_content_type) else {
+        return Err(AppError::NotFound("Avatar not found.".to_string()));
+    };
+
+    let mut headers = HeaderMap::new();
+    let parsed_ct = HeaderValue::from_str(&content_type)
+        .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
+    headers.insert(header::CONTENT_TYPE, parsed_ct);
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=86400"),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    if let Some(ts) = row.avatar_updated_at {
+        let etag = format!("\"avatar-{}-{}\"", id, ts.timestamp_millis());
+        if let Ok(val) = HeaderValue::from_str(&etag) {
+            headers.insert(header::ETAG, val);
+        }
+    }
+
+    Ok((StatusCode::OK, headers, bytes).into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn avatar_magic_bytes_validation() {
+        assert_eq!(
+            detect_avatar_mime(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0])
+                .unwrap(),
+            "image/png"
+        );
+        assert_eq!(
+            detect_avatar_mime(&[0xFF, 0xD8, 0xFF, 0xE0, 0, 16]).unwrap(),
+            "image/jpeg"
+        );
+        assert_eq!(
+            detect_avatar_mime(b"RIFF\x24\x00\x00\x00WEBPVP8 ").unwrap(),
+            "image/webp"
+        );
+        assert!(detect_avatar_mime(b"<svg xmlns='http://www.w3.org/2000/svg'></svg>").is_err());
+        assert!(detect_avatar_mime(b"").is_err());
+        let oversized = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        let mut big = oversized;
+        big.resize(MAX_AVATAR_BYTES + 1, 0);
+        assert!(detect_avatar_mime(&big).is_err());
+    }
+}

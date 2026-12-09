@@ -44,6 +44,7 @@ fn is_sensitive_path(path: &str) -> bool {
         || path.starts_with("/api/v1/tokens/")
         || path.starts_with("/api/v1/auth/")
         || path.starts_with("/api/v1/security/")
+        || path.starts_with("/api/v1/profile")
         || path.starts_with("/api/v1/admin/")
 }
 

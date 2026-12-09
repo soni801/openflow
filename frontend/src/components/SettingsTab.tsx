@@ -1,0 +1,718 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  AlertCircle,
+  BookOpen,
+  Camera,
+  CheckCircle2,
+  ExternalLink,
+  History,
+  Info,
+  KeyRound,
+  Loader2,
+  Save,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  User,
+} from 'lucide-react';
+import { type ChangeEvent, type FormEvent, useEffect, useRef, useState } from 'react';
+import { type AuthUserResponse, api } from '../lib/api';
+import { getErrorMessage } from '../lib/format';
+import { SecurityTab } from './SecurityTab';
+import { TokensTab } from './TokensTab';
+import { UserAvatar } from './UserAvatar';
+
+export type SettingsSection = 'profile' | 'security' | 'api' | 'about';
+
+interface SettingsTabProps {
+  user: AuthUserResponse;
+  onSignedOut: () => void;
+}
+
+const SECTIONS: {
+  id: SettingsSection;
+  label: string;
+  description: string;
+  icon: typeof User;
+}[] = [
+  {
+    id: 'profile',
+    label: 'Profile & Currency',
+    description: 'Avatar, name, and FX base',
+    icon: User,
+  },
+  {
+    id: 'security',
+    label: 'Security',
+    description: '2FA, password, and sessions',
+    icon: ShieldCheck,
+  },
+  {
+    id: 'api',
+    label: 'API & MCP',
+    description: 'Tokens, MCP, and docs',
+    icon: KeyRound,
+  },
+  {
+    id: 'about',
+    label: 'About',
+    description: 'Version & release history',
+    icon: Info,
+  },
+];
+
+const CURRENCY_PRESETS = [
+  'NOK',
+  'EUR',
+  'USD',
+  'SEK',
+  'DKK',
+  'GBP',
+  'CHF',
+] as const;
+
+const AVATAR_SIZE_PX = 256;
+
+const INPUT_CLASS =
+  'w-full rounded-lg border border-slate-700/80 bg-slate-950/70 px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 disabled:opacity-60';
+
+function InlineBanner({
+  variant,
+  message,
+}: {
+  variant: 'error' | 'success';
+  message: string;
+}) {
+  const isError = variant === 'error';
+  return (
+    <div
+      role={isError ? 'alert' : 'status'}
+      className={`flex items-start gap-2.5 rounded-lg border px-3.5 py-2.5 text-sm ${
+        isError
+          ? 'border-rose-500/30 bg-rose-500/10 text-rose-200'
+          : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
+      }`}
+    >
+      {isError ? (
+        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+      ) : (
+        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+      )}
+      <span>{message}</span>
+    </div>
+  );
+}
+
+/**
+ * Loads an image file, center-crops it to a 256x256 square on an offscreen
+ * canvas, and encodes it as WebP (with PNG fallback if WebP encoding returns null).
+ */
+async function resizeAvatarToSquareBlob(file: File): Promise<Blob> {
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = () =>
+        reject(new Error('Could not read the selected image file.'));
+      image.src = objectUrl;
+    });
+
+    const width = img.naturalWidth || img.width;
+    const height = img.naturalHeight || img.height;
+    const cropSize = Math.min(width, height);
+    if (cropSize <= 0) {
+      throw new Error('The selected image has invalid dimensions.');
+    }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = AVATAR_SIZE_PX;
+    canvas.height = AVATAR_SIZE_PX;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Canvas 2D context is unavailable in this browser.');
+    }
+
+    const sx = Math.floor((width - cropSize) / 2);
+    const sy = Math.floor((height - cropSize) / 2);
+    ctx.drawImage(
+      img,
+      sx,
+      sy,
+      cropSize,
+      cropSize,
+      0,
+      0,
+      AVATAR_SIZE_PX,
+      AVATAR_SIZE_PX,
+    );
+
+    return await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob(
+        (webpBlob) => {
+          if (webpBlob) {
+            resolve(webpBlob);
+            return;
+          }
+          canvas.toBlob(
+            (pngBlob) => {
+              if (pngBlob) {
+                resolve(pngBlob);
+              } else {
+                reject(new Error('Failed to encode avatar image.'));
+              }
+            },
+            'image/png',
+          );
+        },
+        'image/webp',
+        0.88,
+      );
+    });
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+function ProfileSection({ user }: { user: AuthUserResponse }) {
+  const queryClient = useQueryClient();
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [displayName, setDisplayName] = useState(user.display_name);
+  const [baseCurrency, setBaseCurrency] = useState(
+    user.base_currency.toUpperCase(),
+  );
+  const [avatarError, setAvatarError] = useState<string | null>(null);
+  const [avatarSuccess, setAvatarSuccess] = useState<string | null>(null);
+  const [isProcessingAvatar, setIsProcessingAvatar] = useState(false);
+
+  const [profileError, setProfileError] = useState<string | null>(null);
+  const [profileSuccess, setProfileSuccess] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDisplayName(user.display_name);
+    setBaseCurrency(user.base_currency.toUpperCase());
+  }, [user.display_name, user.base_currency]);
+
+  const uploadAvatarMutation = useMutation({
+    mutationFn: api.uploadAvatar,
+    onSuccess: (updatedUser) => {
+      queryClient.setQueryData(['auth', 'me'], updatedUser);
+      setAvatarError(null);
+      setAvatarSuccess('Profile photo updated.');
+    },
+    onError: (error) => {
+      setAvatarSuccess(null);
+      setAvatarError(getErrorMessage(error));
+    },
+  });
+
+  const deleteAvatarMutation = useMutation({
+    mutationFn: api.deleteAvatar,
+    onSuccess: (updatedUser) => {
+      queryClient.setQueryData(['auth', 'me'], updatedUser);
+      setAvatarError(null);
+      setAvatarSuccess('Profile photo removed.');
+    },
+    onError: (error) => {
+      setAvatarSuccess(null);
+      setAvatarError(getErrorMessage(error));
+    },
+  });
+
+  const updateProfileMutation = useMutation({
+    mutationFn: api.updateProfile,
+    onSuccess: (updatedUser) => {
+      queryClient.setQueryData(['auth', 'me'], updatedUser);
+      void queryClient.invalidateQueries({ queryKey: ['budget'] });
+      void queryClient.invalidateQueries({ queryKey: ['transactions'] });
+      void queryClient.invalidateQueries({ queryKey: ['analytics'] });
+      void queryClient.invalidateQueries({ queryKey: ['accounts'] });
+      setProfileError(null);
+      setProfileSuccess('Profile and base currency saved.');
+    },
+    onError: (error) => {
+      setProfileSuccess(null);
+      setProfileError(getErrorMessage(error));
+    },
+  });
+
+  async function handleAvatarFileChange(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+
+    setAvatarError(null);
+    setAvatarSuccess(null);
+
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+      setAvatarError('Please choose a PNG, JPEG, or WebP image.');
+      return;
+    }
+
+    setIsProcessingAvatar(true);
+    try {
+      const blob = await resizeAvatarToSquareBlob(file);
+      await uploadAvatarMutation.mutateAsync(blob);
+    } catch (error) {
+      if (!uploadAvatarMutation.isError) {
+        setAvatarError(getErrorMessage(error));
+      }
+    } finally {
+      setIsProcessingAvatar(false);
+    }
+  }
+
+  function handleProfileSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setProfileError(null);
+    setProfileSuccess(null);
+
+    const trimmedName = displayName.trim();
+    if (!trimmedName) {
+      setProfileError('Display name is required.');
+      return;
+    }
+
+    const normalizedCurrency = baseCurrency.trim().toUpperCase();
+    if (!/^[A-Z]{3}$/.test(normalizedCurrency)) {
+      setProfileError(
+        'Base currency must be a 3-letter ISO currency code (e.g. NOK, EUR, USD).',
+      );
+      return;
+    }
+
+    updateProfileMutation.mutate({
+      display_name: trimmedName,
+      base_currency: normalizedCurrency,
+    });
+  }
+
+  const avatarBusy =
+    isProcessingAvatar ||
+    uploadAvatarMutation.isPending ||
+    deleteAvatarMutation.isPending;
+
+  const hasProfileChanges =
+    displayName.trim() !== user.display_name ||
+    baseCurrency.trim().toUpperCase() !== user.base_currency.toUpperCase();
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-xl font-semibold tracking-tight text-slate-50 sm:text-2xl">
+          Profile &amp; Currency
+        </h1>
+        <p className="mt-1 text-sm text-slate-400">
+          Customize your profile identity and choose the base currency used
+          across budgets and FX conversion.
+        </p>
+      </div>
+
+      {/* Profile Picture Card */}
+      <section className="space-y-4 rounded-xl border border-slate-800 bg-slate-900/70 p-5 sm:p-6">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-4">
+            <UserAvatar
+              name={user.display_name}
+              avatarUrl={user.avatar_url}
+              size="xl"
+            />
+            <div>
+              <h2 className="text-base font-semibold text-slate-100">
+                Profile Picture
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-400">
+                Upload a PNG, JPEG, or WebP image. It will be center-cropped to
+                256×256 px.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              aria-label="Upload profile picture"
+              onChange={(e) => void handleAvatarFileChange(e)}
+              className="hidden"
+            />
+            <button
+              type="button"
+              disabled={avatarBusy}
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3.5 py-2 text-xs font-semibold text-emerald-200 transition hover:bg-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {isProcessingAvatar || uploadAvatarMutation.isPending ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <span>Uploading…</span>
+                </>
+              ) : (
+                <>
+                  <Camera className="h-3.5 w-3.5" />
+                  <span>{user.avatar_url ? 'Change photo' : 'Upload photo'}</span>
+                </>
+              )}
+            </button>
+
+            {user.avatar_url && (
+              <button
+                type="button"
+                disabled={avatarBusy}
+                onClick={() => {
+                  setAvatarError(null);
+                  setAvatarSuccess(null);
+                  deleteAvatarMutation.mutate();
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-800/70 px-3.5 py-2 text-xs font-medium text-slate-300 transition hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-200 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {deleteAvatarMutation.isPending ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Trash2 className="h-3.5 w-3.5" />
+                )}
+                <span>Remove photo</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {avatarError && <InlineBanner variant="error" message={avatarError} />}
+        {avatarSuccess && (
+          <InlineBanner variant="success" message={avatarSuccess} />
+        )}
+      </section>
+
+      {/* Profile & Base Currency Form */}
+      <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 sm:p-6">
+        <form onSubmit={handleProfileSubmit} className="space-y-5">
+          <div className="grid gap-5 sm:grid-cols-2">
+            <div>
+              <label
+                htmlFor="settings-display-name"
+                className="mb-1.5 block text-xs font-medium uppercase tracking-wider text-slate-400"
+              >
+                Display Name
+              </label>
+              <input
+                id="settings-display-name"
+                type="text"
+                required
+                maxLength={100}
+                value={displayName}
+                onChange={(e) => {
+                  setDisplayName(e.target.value);
+                  setProfileSuccess(null);
+                }}
+                placeholder="Your name"
+                disabled={updateProfileMutation.isPending}
+                className={INPUT_CLASS}
+              />
+            </div>
+
+            <div>
+              <span className="mb-1.5 block text-xs font-medium uppercase tracking-wider text-slate-400">
+                Email Address
+              </span>
+              <div className="flex h-[42px] items-center rounded-lg border border-slate-800 bg-slate-950/50 px-3.5 text-sm text-slate-400">
+                <span className="truncate">{user.email}</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-3 border-t border-slate-800/80 pt-5">
+            <label
+              htmlFor="settings-base-currency"
+              className="block text-xs font-medium uppercase tracking-wider text-slate-400"
+            >
+              Base Currency (ISO 4217)
+            </label>
+
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+              <div
+                role="group"
+                aria-label="Quick currency presets"
+                className="flex flex-wrap gap-1.5"
+              >
+                {CURRENCY_PRESETS.map((code) => {
+                  const isActive =
+                    baseCurrency.trim().toUpperCase() === code;
+                  return (
+                    <button
+                      key={code}
+                      type="button"
+                      disabled={updateProfileMutation.isPending}
+                      onClick={() => {
+                        setBaseCurrency(code);
+                        setProfileSuccess(null);
+                      }}
+                      className={`rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold transition ${
+                        isActive
+                          ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                          : 'border-slate-700/80 bg-slate-950/70 text-slate-300 hover:border-slate-600 hover:bg-slate-800'
+                      }`}
+                    >
+                      {code}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <input
+                id="settings-base-currency"
+                type="text"
+                required
+                maxLength={3}
+                value={baseCurrency}
+                onChange={(e) => {
+                  setBaseCurrency(
+                    e.target.value.toUpperCase().replace(/[^A-Z]/g, ''),
+                  );
+                  setProfileSuccess(null);
+                }}
+                placeholder="NOK"
+                disabled={updateProfileMutation.isPending}
+                className="w-28 rounded-lg border border-slate-700/80 bg-slate-950/70 px-3.5 py-2 font-mono text-sm font-semibold uppercase tracking-wider text-slate-100 placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 disabled:opacity-60"
+              />
+            </div>
+
+            <p className="text-xs leading-relaxed text-slate-400">
+              Your bank accounts keep their native currencies from your bank.
+              Base currency is used for budget targets, Safe-to-Spend, and
+              automatic FX conversion of foreign transactions.
+            </p>
+          </div>
+
+          {profileError && (
+            <InlineBanner variant="error" message={profileError} />
+          )}
+          {profileSuccess && (
+            <InlineBanner variant="success" message={profileSuccess} />
+          )}
+
+          <div className="flex justify-end border-t border-slate-800/80 pt-4">
+            <button
+              type="submit"
+              disabled={updateProfileMutation.isPending || !hasProfileChanges}
+              className="inline-flex items-center gap-2 rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 transition hover:bg-emerald-400 focus:outline-none focus:ring-2 focus:ring-emerald-400/40 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {updateProfileMutation.isPending ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <span>Saving…</span>
+                </>
+              ) : (
+                <>
+                  <Save className="h-4 w-4" />
+                  <span>Save Changes</span>
+                </>
+              )}
+            </button>
+          </div>
+        </form>
+      </section>
+    </div>
+  );
+}
+
+function AboutSection() {
+  const changelogQuery = useQuery({
+    queryKey: ['changelog'],
+    queryFn: api.getChangelog,
+    staleTime: 300_000,
+  });
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h1 className="text-xl font-semibold tracking-tight text-slate-50 sm:text-2xl">
+            About OpenFlow
+          </h1>
+          <p className="mt-1 text-sm text-slate-400">
+            Installed release version and full changelog history.
+          </p>
+        </div>
+
+        {changelogQuery.data && (
+          <div className="inline-flex w-fit items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2">
+            <History className="h-4 w-4 text-emerald-400" />
+            <span className="text-xs text-slate-300">Version</span>
+            <span className="font-mono text-sm font-semibold text-emerald-300">
+              v{changelogQuery.data.version}
+            </span>
+          </div>
+        )}
+      </div>
+
+      {changelogQuery.isLoading ? (
+        <div className="flex items-center justify-center gap-2.5 rounded-xl border border-slate-800 bg-slate-900/70 py-16 text-sm text-slate-400">
+          <Loader2 className="h-4 w-4 animate-spin text-emerald-400" />
+          <span>Loading release history…</span>
+        </div>
+      ) : changelogQuery.isError ? (
+        <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-900/70 p-6">
+          <InlineBanner
+            variant="error"
+            message={getErrorMessage(changelogQuery.error)}
+          />
+          <button
+            type="button"
+            onClick={() => void changelogQuery.refetch()}
+            className="rounded-lg border border-slate-700 bg-slate-800 px-3.5 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-700"
+          >
+            Retry
+          </button>
+        </div>
+      ) : (
+        <div className="space-y-5">
+          {(changelogQuery.data?.releases ?? []).map((release, idx) => (
+            <section
+              key={release.version}
+              className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 sm:p-6"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-3">
+                <div className="flex items-center gap-2">
+                  <span className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 font-mono text-xs font-semibold text-emerald-300">
+                    {idx === 0 && <Sparkles className="h-3 w-3" />}v
+                    {release.version}
+                  </span>
+                  {idx === 0 && (
+                    <span className="rounded bg-slate-800 px-2 py-0.5 text-[11px] font-medium text-slate-300">
+                      Latest
+                    </span>
+                  )}
+                </div>
+                {release.date && (
+                  <span className="font-mono text-xs text-slate-400">
+                    {release.date}
+                  </span>
+                )}
+              </div>
+
+              <div className="mt-4 space-y-4">
+                {release.sections.map((section) => (
+                  <div key={section.title}>
+                    <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+                      {section.title}
+                    </h2>
+                    <ul className="mt-2 space-y-1.5 text-sm text-slate-300">
+                      {section.items.map((item) => (
+                        <li
+                          key={item}
+                          className="flex items-start gap-2 leading-relaxed"
+                        >
+                          <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400/80" />
+                          <span>{item.replace(/\*\*/g, '')}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ))}
+              </div>
+            </section>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Unified Settings view containing Profile & Currency, Security, API & MCP
+ * (with OpenAPI Docs link), and About / Release History sections.
+ */
+export function SettingsTab({ user, onSignedOut }: SettingsTabProps) {
+  const [activeSection, setActiveSection] =
+    useState<SettingsSection>('profile');
+
+  return (
+    <div className="grid gap-6 lg:grid-cols-[240px_1fr] lg:items-start">
+      {/* Section Switcher: Horizontal pills on mobile, sidebar on desktop */}
+      <aside aria-label="Settings sections" className="lg:sticky lg:top-24">
+        <div className="flex gap-2 overflow-x-auto pb-1 lg:flex-col lg:overflow-visible lg:rounded-xl lg:border lg:border-slate-800 lg:bg-slate-900/70 lg:p-2">
+          {SECTIONS.map(({ id, label, description, icon: Icon }) => {
+            const isActive = activeSection === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                aria-current={isActive ? 'page' : undefined}
+                onClick={() => setActiveSection(id)}
+                className={`flex shrink-0 items-center gap-2.5 rounded-full border px-3.5 py-2 text-left text-xs font-medium transition lg:w-full lg:rounded-lg lg:border-0 lg:px-3 lg:py-2.5 ${
+                  isActive
+                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300 lg:bg-slate-800 lg:text-slate-50'
+                    : 'border-slate-800 bg-slate-900/70 text-slate-400 hover:border-slate-700 hover:text-slate-200 lg:bg-transparent lg:hover:bg-slate-800/50'
+                }`}
+              >
+                <Icon
+                  className={`h-4 w-4 shrink-0 ${
+                    isActive ? 'text-emerald-400' : 'text-slate-400'
+                  }`}
+                />
+                <div className="min-w-0">
+                  <div className="truncate text-xs font-semibold lg:text-sm">
+                    {label}
+                  </div>
+                  <div className="hidden truncate text-[11px] text-slate-400 lg:block">
+                    {description}
+                  </div>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </aside>
+
+      {/* Active Section Content */}
+      <div className="min-w-0">
+        {activeSection === 'profile' && <ProfileSection user={user} />}
+
+        {activeSection === 'security' && (
+          <SecurityTab
+            userEmail={user.email}
+            onSignedOut={onSignedOut}
+          />
+        )}
+
+        {activeSection === 'api' && (
+          <div className="space-y-6">
+            <section className="flex flex-col gap-3 rounded-xl border border-slate-800 bg-slate-900/70 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
+              <div className="flex items-start gap-3">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-emerald-400">
+                  <BookOpen className="h-4 w-4" />
+                </div>
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-100">
+                    OpenAPI Swagger Docs
+                  </h2>
+                  <p className="mt-0.5 text-xs text-slate-400">
+                    Explore interactive REST endpoints, schemas, and auth
+                    headers.
+                  </p>
+                </div>
+              </div>
+
+              <a
+                href="/api/docs"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex w-fit shrink-0 items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-800/80 px-3.5 py-2 text-xs font-medium text-slate-200 transition hover:border-emerald-500/40 hover:bg-slate-800 hover:text-emerald-200"
+              >
+                <span>Open /api/docs</span>
+                <ExternalLink className="h-3.5 w-3.5 text-slate-400" />
+              </a>
+            </section>
+
+            <TokensTab />
+          </div>
+        )}
+
+        {activeSection === 'about' && <AboutSection />}
+      </div>
+    </div>
+  );
+}
