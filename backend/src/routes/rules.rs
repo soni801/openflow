@@ -13,7 +13,8 @@ use crate::{
     auth::{AppState, AuthContext},
     error::AppError,
     services::categorization::{
-        CategorizationRunSummary, RuleConditions, is_rule_degraded, run_categorization_for_user,
+        CategorizationRunSummary, RuleConditions, apply_rule_to_existing_transactions,
+        is_rule_degraded, run_categorization_for_user,
     },
 };
 
@@ -295,7 +296,7 @@ pub async fn create_rule_for_user(
     tx.commit().await?;
 
     let backfill = if req.apply_to_existing {
-        let summary = run_categorization_for_user(db, auth.user_id).await?;
+        let summary = apply_rule_to_existing_transactions(db, auth.user_id, rule_id).await?;
         if let Some(source_tx_id) = req.source_transaction_id {
             let matched_for_rule: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM transactions WHERE user_id = $1 AND matched_rule_id = $2",

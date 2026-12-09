@@ -951,6 +951,178 @@ struct TxPipelineRow {
     matched_rule_id: Option<Uuid>,
 }
 
+/// Returns true if an explicit categorization rule should be evaluated on a transaction.
+pub fn should_evaluate_rule_on_tx(
+    is_category_locked: bool,
+    kind: &str,
+    categorization_source: &str,
+) -> bool {
+    !is_category_locked
+        && kind != "transfer"
+        && kind != "ignored"
+        && categorization_source != "manual"
+}
+
+/// Returns true if the local statistical matcher should run on a transaction.
+/// Strictly additive: never overwrites manual assignments or existing categories.
+pub fn should_run_learned_prediction(
+    is_category_locked: bool,
+    kind: &str,
+    categorization_source: &str,
+    category_id: Option<Uuid>,
+    rule_matched: bool,
+) -> bool {
+    !is_category_locked
+        && kind != "transfer"
+        && kind != "ignored"
+        && !rule_matched
+        && categorization_source != "manual"
+        && category_id.is_none()
+}
+
+/// Applies a single newly created active rule to existing unlocked, non-manual transactions
+/// without disturbing unrelated categorized transactions.
+pub async fn apply_rule_to_existing_transactions(
+    db: &PgPool,
+    user_id: Uuid,
+    rule_id: Uuid,
+) -> Result<CategorizationRunSummary, AppError> {
+    let Some(rule) = sqlx::query_as::<_, ActiveRuleRow>(
+        r#"
+        SELECT id, conditions, target_category_id, target_kind, confidence_score
+        FROM categorization_rules
+        WHERE id = $1 AND user_id = $2 AND is_active = true
+        "#,
+    )
+    .bind(rule_id)
+    .bind(user_id)
+    .fetch_optional(db)
+    .await?
+    else {
+        return Ok(CategorizationRunSummary {
+            scanned_count: 0,
+            transfers_paired_count: 0,
+            rule_matched_count: 0,
+            learned_auto_count: 0,
+            review_flagged_count: 0,
+            uncategorized_count: 0,
+        });
+    };
+
+    let cond = serde_json::from_value::<RuleConditions>(rule.conditions)
+        .map_err(|e| AppError::Internal(format!("Invalid rule conditions JSON: {e}")))?
+        .normalized();
+    if cond.validate().is_err() {
+        return Ok(CategorizationRunSummary {
+            scanned_count: 0,
+            transfers_paired_count: 0,
+            rule_matched_count: 0,
+            learned_auto_count: 0,
+            review_flagged_count: 0,
+            uncategorized_count: 0,
+        });
+    }
+
+    let txs = sqlx::query_as::<_, TxPipelineRow>(
+        r#"
+        SELECT
+            id, account_id, booking_date, amount_minor, base_amount_minor,
+            TRIM(currency) AS currency, merchant_raw, merchant_normalized,
+            counterparty_iban, remittance_info, mcc, kind, transfer_pair_id,
+            category_id, categorization_source, is_category_locked, matched_rule_id
+        FROM transactions
+        WHERE user_id = $1
+        ORDER BY booking_date DESC, id DESC
+        "#,
+    )
+    .bind(user_id)
+    .fetch_all(db)
+    .await?;
+
+    let scanned_count = txs.len() as i64;
+    let mut rule_matched_count: i64 = 0;
+    let mut new_hits: i32 = 0;
+
+    for row in &txs {
+        if !should_evaluate_rule_on_tx(
+            row.is_category_locked,
+            &row.kind,
+            &row.categorization_source,
+        ) {
+            continue;
+        }
+
+        let cat_tx = CategorizableTx {
+            id: row.id,
+            account_id: row.account_id,
+            amount_minor: row.amount_minor,
+            merchant_raw: row.merchant_raw.clone(),
+            merchant_normalized: row.merchant_normalized.clone(),
+            counterparty_iban: row.counterparty_iban.clone(),
+            remittance_info: row.remittance_info.clone(),
+            mcc: row.mcc.clone(),
+        };
+
+        if rule_matches(&cond, &cat_tx) {
+            let next_kind = rule.target_kind.as_deref().unwrap_or(row.kind.as_str());
+            let next_cat_id = rule.target_category_id.or(row.category_id);
+            let is_new_hit = row.matched_rule_id != Some(rule.id);
+
+            sqlx::query(
+                r#"
+                UPDATE transactions
+                SET category_id = $1,
+                    kind = $2,
+                    matched_rule_id = $3,
+                    suggested_category_id = NULL,
+                    categorization_source = 'rule',
+                    categorization_confidence = $4,
+                    updated_at = now()
+                WHERE id = $5 AND user_id = $6 AND is_category_locked = false
+                "#,
+            )
+            .bind(next_cat_id)
+            .bind(next_kind)
+            .bind(rule.id)
+            .bind(rule.confidence_score)
+            .bind(row.id)
+            .bind(user_id)
+            .execute(db)
+            .await?;
+
+            if is_new_hit {
+                new_hits += 1;
+            }
+            rule_matched_count += 1;
+        }
+    }
+
+    if new_hits > 0 {
+        sqlx::query(
+            r#"
+            UPDATE categorization_rules
+            SET hit_count = hit_count + $1,
+                last_matched_at = now()
+            WHERE id = $2 AND user_id = $3
+            "#,
+        )
+        .bind(new_hits)
+        .bind(rule.id)
+        .bind(user_id)
+        .execute(db)
+        .await?;
+    }
+
+    Ok(CategorizationRunSummary {
+        scanned_count,
+        transfers_paired_count: 0,
+        rule_matched_count,
+        learned_auto_count: 0,
+        review_flagged_count: 0,
+        uncategorized_count: 0,
+    })
+}
+
 /// Runs transfer pairing, rule evaluation, and local statistical categorization for a user.
 pub async fn run_categorization_for_user(
     db: &PgPool,
@@ -1150,7 +1322,11 @@ pub async fn run_categorization_for_user(
     let mut rule_new_hits: HashMap<Uuid, i32> = HashMap::new();
 
     for row in &mut txs {
-        if row.is_category_locked || row.kind == "transfer" || row.kind == "ignored" {
+        if !should_evaluate_rule_on_tx(
+            row.is_category_locked,
+            &row.kind,
+            &row.categorization_source,
+        ) {
             continue;
         }
 
@@ -1251,11 +1427,13 @@ pub async fn run_categorization_for_user(
     let mut uncategorized_count: i64 = 0;
 
     for row in &txs {
-        if row.is_category_locked
-            || row.kind == "transfer"
-            || row.kind == "ignored"
-            || rule_matched_tx_ids.contains(&row.id)
-        {
+        if !should_run_learned_prediction(
+            row.is_category_locked,
+            &row.kind,
+            &row.categorization_source,
+            row.category_id,
+            rule_matched_tx_ids.contains(&row.id),
+        ) {
             continue;
         }
 
@@ -1646,5 +1824,46 @@ mod tests {
         assert!(!is_rule_degraded(10, 2));
         assert!(is_rule_degraded(5, 3));
         assert!(!is_rule_degraded(20, 3));
+    }
+
+    #[test]
+    fn preserves_manual_and_categorized_rows_across_repeated_runs() {
+        let existing_cat = Some(Uuid::new_v4());
+
+        // Manual assignments must never be overwritten by rules or Pass 4
+        assert!(!should_evaluate_rule_on_tx(false, "expense", "manual"));
+        assert!(!should_run_learned_prediction(
+            false,
+            "expense",
+            "manual",
+            existing_cat,
+            false
+        ));
+
+        // Previously categorized transactions (e.g. learned/rule) must not be wiped by Pass 4
+        assert!(!should_run_learned_prediction(
+            false,
+            "expense",
+            "learned",
+            existing_cat,
+            false
+        ));
+        assert!(!should_run_learned_prediction(
+            false,
+            "expense",
+            "rule",
+            existing_cat,
+            false
+        ));
+
+        // Truly uncategorized transactions remain eligible for rules and Pass 4
+        assert!(should_evaluate_rule_on_tx(false, "expense", "uncategorized"));
+        assert!(should_run_learned_prediction(
+            false,
+            "expense",
+            "uncategorized",
+            None,
+            false
+        ));
     }
 }

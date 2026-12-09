@@ -573,6 +573,7 @@ pub async fn accept_invitation(
             avatar_url: None,
             verification_required: false,
             scopes: VALID_SCOPES.iter().map(|s| (*s).to_string()).collect(),
+            currency_migration: None,
         }),
     ))
 }

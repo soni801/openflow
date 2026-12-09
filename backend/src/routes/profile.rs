@@ -13,16 +13,25 @@ use uuid::Uuid;
 use crate::{
     auth::{ActorType, AppState, AuthContext, VALID_SCOPES, format_avatar_url},
     error::AppError,
-    routes::auth::{AuthUserResponse, validate_currency},
-    services::fx::revalue_all_user_transactions_for_base_currency,
+    routes::auth::{AuthUserResponse, CurrencyMigrationSummary, validate_currency},
+    services::fx::{
+        convert_minor_amount, get_fx_rate, refresh_fx_rates,
+        revalue_all_user_transactions_for_base_currency,
+    },
 };
 
 pub const MAX_AVATAR_BYTES: usize = 1_048_576; // 1 MiB
+
+fn default_true() -> bool {
+    true
+}
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct UpdateProfileRequest {
     pub display_name: Option<String>,
     pub base_currency: Option<String>,
+    #[serde(default = "default_true")]
+    pub convert_budget_income: bool,
 }
 
 #[derive(sqlx::FromRow)]
@@ -70,7 +79,11 @@ pub fn detect_avatar_mime(bytes: &[u8]) -> Result<&'static str, AppError> {
     ))
 }
 
-fn build_auth_user_response(row: ProfileUserRow, auth_method: &str) -> AuthUserResponse {
+fn build_auth_user_response(
+    row: ProfileUserRow,
+    auth_method: &str,
+    currency_migration: Option<CurrencyMigrationSummary>,
+) -> AuthUserResponse {
     AuthUserResponse {
         id: row.id,
         email: row.email,
@@ -83,6 +96,7 @@ fn build_auth_user_response(row: ProfileUserRow, auth_method: &str) -> AuthUserR
         avatar_url: format_avatar_url(row.id, row.avatar_updated_at),
         verification_required: false,
         scopes: VALID_SCOPES.iter().map(|s| (*s).to_string()).collect(),
+        currency_migration,
     }
 }
 
@@ -185,17 +199,128 @@ pub async fn update_profile(
 
     tx.commit().await?;
 
-    if currency_changed
-        && let Err(err) =
-            revalue_all_user_transactions_for_base_currency(&state.db, auth.user_id, &next_base_currency).await
-    {
-        tracing::warn!(
-            user_id = %auth.user_id,
-            base_currency = %next_base_currency,
-            error = %err,
-            "Failed to revalue historical transactions after base currency change"
-        );
-    }
+    let currency_migration = if currency_changed {
+        let today = Utc::now().date_naive();
+        let mut fx =
+            get_fx_rate(&state.db, today, &existing.base_currency, &next_base_currency).await?;
+        if fx.is_fallback {
+            if let Err(err) = refresh_fx_rates(&state.db).await {
+                tracing::warn!(
+                    user_id = %auth.user_id,
+                    from = %existing.base_currency,
+                    to = %next_base_currency,
+                    error = %err,
+                    "Failed to refresh FX rates during base currency change"
+                );
+            } else {
+                fx = get_fx_rate(&state.db, today, &existing.base_currency, &next_base_currency)
+                    .await?;
+            }
+        }
+
+        let transactions_revalued = match revalue_all_user_transactions_for_base_currency(
+            &state.db,
+            auth.user_id,
+            &next_base_currency,
+        )
+        .await
+        {
+            Ok(count) => count,
+            Err(err) => {
+                tracing::warn!(
+                    user_id = %auth.user_id,
+                    base_currency = %next_base_currency,
+                    error = %err,
+                    "Failed to revalue historical transactions after base currency change"
+                );
+                0
+            }
+        };
+
+        let mut budget_income_converted = false;
+        let mut previous_expected_income_minor: Option<i64> = None;
+        let mut new_expected_income_minor: Option<i64> = None;
+
+        if req.convert_budget_income && !fx.is_fallback {
+            let current_expected: Option<i64> = sqlx::query_scalar(
+                r#"
+                SELECT expected_monthly_income_minor
+                FROM budget_plans
+                WHERE user_id = $1 AND is_active = true
+                ORDER BY created_at DESC
+                LIMIT 1
+                "#,
+            )
+            .bind(auth.user_id)
+            .fetch_optional(&state.db)
+            .await?;
+
+            if let Some(prev_income) = current_expected {
+                let converted_income = convert_minor_amount(
+                    prev_income,
+                    &existing.base_currency,
+                    &next_base_currency,
+                    fx.rate,
+                );
+                sqlx::query(
+                    r#"
+                    UPDATE budget_plans
+                    SET expected_monthly_income_minor = $1
+                    WHERE user_id = $2 AND is_active = true
+                    "#,
+                )
+                .bind(converted_income)
+                .bind(auth.user_id)
+                .execute(&state.db)
+                .await?;
+
+                let override_rows: Vec<(Uuid, i64)> = sqlx::query_as(
+                    r#"
+                    SELECT id, income_override_minor
+                    FROM budget_periods
+                    WHERE user_id = $1 AND income_override_minor IS NOT NULL
+                    "#,
+                )
+                .bind(auth.user_id)
+                .fetch_all(&state.db)
+                .await?;
+
+                for (period_id, override_minor) in override_rows {
+                    let converted_override = convert_minor_amount(
+                        override_minor,
+                        &existing.base_currency,
+                        &next_base_currency,
+                        fx.rate,
+                    );
+                    sqlx::query(
+                        "UPDATE budget_periods SET income_override_minor = $1 WHERE id = $2 AND user_id = $3",
+                    )
+                    .bind(converted_override)
+                    .bind(period_id)
+                    .bind(auth.user_id)
+                    .execute(&state.db)
+                    .await?;
+                }
+
+                budget_income_converted = true;
+                previous_expected_income_minor = Some(prev_income);
+                new_expected_income_minor = Some(converted_income);
+            }
+        }
+
+        Some(CurrencyMigrationSummary {
+            from_currency: existing.base_currency.clone(),
+            to_currency: next_base_currency.clone(),
+            fx_rate_used: if fx.is_fallback { None } else { Some(fx.rate) },
+            fx_fallback: fx.is_fallback,
+            transactions_revalued,
+            budget_income_converted,
+            previous_expected_income_minor,
+            new_expected_income_minor,
+        })
+    } else {
+        None
+    };
 
     let updated = fetch_profile_user(&state.db, auth.user_id).await?;
     let auth_method = match auth.actor_type {
@@ -203,7 +328,11 @@ pub async fn update_profile(
         ActorType::ApiToken => "api_token",
         ActorType::Mcp => "mcp",
     };
-    Ok(Json(build_auth_user_response(updated, auth_method)))
+    Ok(Json(build_auth_user_response(
+        updated,
+        auth_method,
+        currency_migration,
+    )))
 }
 
 pub async fn upload_avatar(
@@ -248,7 +377,7 @@ pub async fn upload_avatar(
     tx.commit().await?;
 
     let updated = fetch_profile_user(&state.db, auth.user_id).await?;
-    Ok(Json(build_auth_user_response(updated, "session")))
+    Ok(Json(build_auth_user_response(updated, "session", None)))
 }
 
 #[utoipa::path(
@@ -298,7 +427,7 @@ pub async fn delete_avatar(
     tx.commit().await?;
 
     let updated = fetch_profile_user(&state.db, auth.user_id).await?;
-    Ok(Json(build_auth_user_response(updated, "session")))
+    Ok(Json(build_auth_user_response(updated, "session", None)))
 }
 
 pub async fn get_user_avatar(

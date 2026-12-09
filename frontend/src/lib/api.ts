@@ -15,6 +15,17 @@ export interface HealthResponse {
   version: string;
 }
 
+export interface CurrencyMigrationSummary {
+  from_currency: string;
+  to_currency: string;
+  fx_rate_used: number | null;
+  fx_fallback: boolean;
+  transactions_revalued: number;
+  budget_income_converted: boolean;
+  previous_expected_income_minor: number | null;
+  new_expected_income_minor: number | null;
+}
+
 export interface AuthUserResponse {
   id: string;
   email: string;
@@ -27,11 +38,13 @@ export interface AuthUserResponse {
   is_admin: boolean;
   avatar_url: string | null;
   verification_required?: boolean;
+  currency_migration?: CurrencyMigrationSummary | null;
 }
 
 export interface UpdateProfileRequest {
   display_name?: string;
   base_currency?: string;
+  convert_budget_income?: boolean;
 }
 
 export interface ChangelogSection {

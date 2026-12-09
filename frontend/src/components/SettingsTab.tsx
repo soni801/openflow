@@ -18,8 +18,8 @@ import {
   Users,
 } from 'lucide-react';
 import { type ChangeEvent, type FormEvent, useEffect, useRef, useState } from 'react';
-import { type AuthUserResponse, type SharePermission, api } from '../lib/api';
-import { getErrorMessage } from '../lib/format';
+import { type AuthUserResponse, type CurrencyMigrationSummary, type SharePermission, api } from '../lib/api';
+import { formatMinorAmount, getErrorMessage } from '../lib/format';
 import { SecurityTab } from './SecurityTab';
 import { SelectDropdown, type SelectOption } from './SelectDropdown';
 import { TokensTab } from './TokensTab';
@@ -198,12 +198,15 @@ function ProfileSection({ user }: { user: AuthUserResponse }) {
   const [baseCurrency, setBaseCurrency] = useState(
     user.base_currency.toUpperCase(),
   );
+  const [convertBudgetIncome, setConvertBudgetIncome] = useState(true);
   const [avatarError, setAvatarError] = useState<string | null>(null);
   const [avatarSuccess, setAvatarSuccess] = useState<string | null>(null);
   const [isProcessingAvatar, setIsProcessingAvatar] = useState(false);
 
   const [profileError, setProfileError] = useState<string | null>(null);
   const [profileSuccess, setProfileSuccess] = useState<string | null>(null);
+  const [currencyMigration, setCurrencyMigration] =
+    useState<CurrencyMigrationSummary | null>(null);
 
   useEffect(() => {
     setDisplayName(user.display_name);
@@ -244,11 +247,18 @@ function ProfileSection({ user }: { user: AuthUserResponse }) {
       void queryClient.invalidateQueries({ queryKey: ['transactions'] });
       void queryClient.invalidateQueries({ queryKey: ['analytics'] });
       void queryClient.invalidateQueries({ queryKey: ['accounts'] });
+      void queryClient.invalidateQueries({ queryKey: ['recurring-items'] });
       setProfileError(null);
-      setProfileSuccess('Profile and base currency saved.');
+      setCurrencyMigration(updatedUser.currency_migration ?? null);
+      setProfileSuccess(
+        updatedUser.currency_migration
+          ? `Profile saved and base currency switched to ${updatedUser.base_currency}.`
+          : 'Profile saved.',
+      );
     },
     onError: (error) => {
       setProfileSuccess(null);
+      setCurrencyMigration(null);
       setProfileError(getErrorMessage(error));
     },
   });
@@ -283,6 +293,7 @@ function ProfileSection({ user }: { user: AuthUserResponse }) {
     event.preventDefault();
     setProfileError(null);
     setProfileSuccess(null);
+    setCurrencyMigration(null);
 
     const trimmedName = displayName.trim();
     if (!trimmedName) {
@@ -301,6 +312,7 @@ function ProfileSection({ user }: { user: AuthUserResponse }) {
     updateProfileMutation.mutate({
       display_name: trimmedName,
       base_currency: normalizedCurrency,
+      convert_budget_income: convertBudgetIncome,
     });
   }
 
@@ -499,6 +511,40 @@ function ProfileSection({ user }: { user: AuthUserResponse }) {
               Base currency is used for budget targets, Safe-to-Spend, and
               automatic FX conversion of foreign transactions.
             </p>
+
+            {baseCurrency.trim().toUpperCase() !==
+              user.base_currency.toUpperCase() &&
+              /^[A-Z]{3}$/.test(baseCurrency.trim().toUpperCase()) && (
+                <div className="animate-expand-in space-y-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3.5 text-xs text-amber-100">
+                  <div className="font-semibold text-amber-200">
+                    Switching base currency from {user.base_currency.toUpperCase()} to{' '}
+                    {baseCurrency.trim().toUpperCase()}
+                  </div>
+                  <ul className="space-y-1 text-amber-100/90">
+                    <li>
+                      • Bank account balances and original transaction amounts
+                      stay in their native bank currency.
+                    </li>
+                    <li>
+                      • Historical transactions will be revalued into{' '}
+                      {baseCurrency.trim().toUpperCase()} using cached/live FX
+                      rates.
+                    </li>
+                  </ul>
+                  <label className="flex cursor-pointer items-center gap-2 pt-0.5 text-xs font-medium text-amber-50">
+                    <input
+                      type="checkbox"
+                      checked={convertBudgetIncome}
+                      onChange={(e) => setConvertBudgetIncome(e.target.checked)}
+                      className="h-4 w-4 rounded border-amber-500/50 bg-slate-950 text-emerald-500 focus:ring-emerald-500"
+                    />
+                    <span>
+                      Convert fixed monthly budget income target using current FX
+                      rate
+                    </span>
+                  </label>
+                </div>
+              )}
           </div>
 
           {profileError && (
@@ -506,6 +552,58 @@ function ProfileSection({ user }: { user: AuthUserResponse }) {
           )}
           {profileSuccess && (
             <InlineBanner variant="success" message={profileSuccess} />
+          )}
+          {currencyMigration && (
+            <div
+              className={`animate-expand-in space-y-1.5 rounded-xl border p-3.5 text-xs ${
+                currencyMigration.fx_fallback
+                  ? 'border-amber-500/35 bg-amber-500/10 text-amber-100'
+                  : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-100'
+              }`}
+            >
+              <div className="font-semibold">
+                {currencyMigration.fx_fallback
+                  ? 'FX rates unavailable — fallback 1.0 rate used'
+                  : `Currency migration complete (${currencyMigration.from_currency} → ${currencyMigration.to_currency})`}
+              </div>
+              <div className="space-y-0.5 text-slate-200">
+                <div>
+                  • Revalued{' '}
+                  <span className="font-mono font-semibold">
+                    {currencyMigration.transactions_revalued}
+                  </span>{' '}
+                  historical{' '}
+                  {currencyMigration.transactions_revalued === 1
+                    ? 'transaction'
+                    : 'transactions'}
+                  {currencyMigration.fx_rate_used !== null
+                    ? ` (FX rate ${currencyMigration.fx_rate_used.toFixed(4)})`
+                    : ''}
+                  .
+                </div>
+                {currencyMigration.budget_income_converted &&
+                  currencyMigration.previous_expected_income_minor !== null &&
+                  currencyMigration.new_expected_income_minor !== null && (
+                    <div>
+                      • Converted budget income target from{' '}
+                      <span className="font-mono">
+                        {formatMinorAmount(
+                          currencyMigration.previous_expected_income_minor,
+                          currencyMigration.from_currency,
+                        )}
+                      </span>{' '}
+                      to{' '}
+                      <span className="font-mono font-semibold">
+                        {formatMinorAmount(
+                          currencyMigration.new_expected_income_minor,
+                          currencyMigration.to_currency,
+                        )}
+                      </span>
+                      .
+                    </div>
+                  )}
+              </div>
+            </div>
           )}
 
           <div className="flex justify-end border-t border-slate-800/80 pt-4">

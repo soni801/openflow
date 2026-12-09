@@ -49,6 +49,18 @@ pub struct LoginRequest {
     pub recovery_code: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct CurrencyMigrationSummary {
+    pub from_currency: String,
+    pub to_currency: String,
+    pub fx_rate_used: Option<f64>,
+    pub fx_fallback: bool,
+    pub transactions_revalued: i64,
+    pub budget_income_converted: bool,
+    pub previous_expected_income_minor: Option<i64>,
+    pub new_expected_income_minor: Option<i64>,
+}
+
 #[derive(Debug, Serialize, ToSchema)]
 pub struct AuthUserResponse {
     pub id: Uuid,
@@ -63,6 +75,8 @@ pub struct AuthUserResponse {
     #[serde(default)]
     pub verification_required: bool,
     pub scopes: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub currency_migration: Option<CurrencyMigrationSummary>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -401,6 +415,7 @@ pub async fn register(
                 avatar_url: None,
                 verification_required: true,
                 scopes: vec![],
+                currency_migration: None,
             }),
         ));
     }
@@ -454,6 +469,7 @@ pub async fn register(
             avatar_url: None,
             verification_required: false,
             scopes: VALID_SCOPES.iter().map(|s| (*s).to_string()).collect(),
+            currency_migration: None,
         }),
     ))
 }
@@ -642,6 +658,7 @@ pub async fn login(
             avatar_url: format_avatar_url(user.id, user.avatar_updated_at),
             verification_required: false,
             scopes: VALID_SCOPES.iter().map(|s| (*s).to_string()).collect(),
+            currency_migration: None,
         }),
     ))
 }
@@ -699,6 +716,7 @@ pub async fn me(auth: AuthContext) -> Json<AuthUserResponse> {
         avatar_url: auth.avatar_url,
         verification_required: false,
         scopes: auth.scopes,
+        currency_migration: None,
     })
 }
 

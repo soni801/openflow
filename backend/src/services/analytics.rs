@@ -674,7 +674,7 @@ pub async fn get_balance_history(
             name: acct.name,
             account_type: acct.account_type,
             currency: acct.currency,
-            current_balance_minor: converted,
+            current_balance_minor: acct.booked_balance_minor,
         });
     }
 
