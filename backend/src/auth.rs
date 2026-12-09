@@ -394,6 +394,22 @@ impl FromRequestParts<AppState> for AuthContext {
                     "API tokens cannot access shared workspaces.".to_string(),
                 ));
             }
+            if parts.method == axum::http::Method::GET && parts.uri.path() != "/api/v1/audit-logs"
+            {
+                let (actor_type, actor_id) = auth.audit_actor();
+                crate::routes::audit_logs::spawn_access_log(
+                    state.db.clone(),
+                    auth.user_id,
+                    actor_type,
+                    actor_id,
+                    "api.read",
+                    "access",
+                    serde_json::json!({
+                        "method": parts.method.as_str(),
+                        "path": parts.uri.path(),
+                    }),
+                );
+            }
             return Ok(auth);
         }
 
@@ -433,6 +449,22 @@ impl FromRequestParts<AppState> for AuthContext {
                         "read:transactions".to_string(),
                         "read:budget".to_string(),
                     ];
+                }
+                if parts.method == axum::http::Method::GET
+                    && parts.uri.path() != "/api/v1/audit-logs"
+                {
+                    let perm = if share.permission == "write" {
+                        "write"
+                    } else {
+                        "read"
+                    };
+                    crate::routes::audit_logs::spawn_throttled_workspace_view_log(
+                        state.db.clone(),
+                        owner_id,
+                        auth.actor_user_id,
+                        perm,
+                        parts.uri.path().to_string(),
+                    );
                 }
             }
             return Ok(auth);

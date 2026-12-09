@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  Activity,
   AlertCircle,
   BookOpen,
   Camera,
@@ -20,6 +21,7 @@ import {
 import { type ChangeEvent, type FormEvent, useEffect, useRef, useState } from 'react';
 import { type AuthUserResponse, type CurrencyMigrationSummary, type SharePermission, api } from '../lib/api';
 import { formatMinorAmount, getErrorMessage } from '../lib/format';
+import { AuditLogsPanel } from './AuditLogsPanel';
 import { SecurityTab } from './SecurityTab';
 import { SelectDropdown, type SelectOption } from './SelectDropdown';
 import { TokensTab } from './TokensTab';
@@ -30,6 +32,7 @@ export type SettingsSection =
   | 'sharing'
   | 'security'
   | 'api'
+  | 'activity'
   | 'about';
 
 interface SettingsTabProps {
@@ -67,6 +70,12 @@ const SECTIONS: {
     label: 'API & MCP',
     description: 'Tokens, MCP, and docs',
     icon: KeyRound,
+  },
+  {
+    id: 'activity',
+    label: 'Activity & Access',
+    description: 'API, MCP & shared access log',
+    icon: Activity,
   },
   {
     id: 'about',
@@ -1282,6 +1291,20 @@ export function SettingsTab({
             </section>
 
             <TokensTab />
+          </div>
+        )}
+
+        {activeSection === 'activity' && (
+          <div className="space-y-4">
+            <div>
+              <h1 className="text-xl font-semibold tracking-tight text-slate-50 sm:text-2xl">
+                Activity &amp; Access Log
+              </h1>
+              <p className="mt-1 text-sm text-slate-400">
+                Audit trail of changes, API &amp; MCP reads, and shared workspace access.
+              </p>
+            </div>
+            <AuditLogsPanel currentUserId={user.id} />
           </div>
         )}
 

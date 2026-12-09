@@ -14,6 +14,7 @@ use super::{OpenFlowMcpServer, extract_auth, map_app_error, serialize_json_text}
 use crate::{
     routes::{
         accounts::query_accounts,
+        audit_logs::spawn_access_log,
         bank_connections::trigger_sync_for_user,
         budget::update_budget_plan_for_user,
         categories::query_categories_and_buckets,
@@ -164,6 +165,16 @@ impl OpenFlowMcpServer {
     ) -> Result<CallToolResult, ErrorData> {
         let auth = extract_auth(&ctx)?;
         auth.require_scope("read:budget").map_err(map_app_error)?;
+        let (actor_type, actor_id) = auth.audit_actor();
+        spawn_access_log(
+            self.state.db.clone(),
+            auth.user_id,
+            actor_type,
+            actor_id,
+            "mcp.tool_called",
+            "access",
+            serde_json::json!({ "tool": "get_budget_overview" }),
+        );
 
         let overview = get_budget_overview(
             &self.state.db,
@@ -187,6 +198,16 @@ impl OpenFlowMcpServer {
     ) -> Result<CallToolResult, ErrorData> {
         let auth = extract_auth(&ctx)?;
         auth.require_scope("read:budget").map_err(map_app_error)?;
+        let (actor_type, actor_id) = auth.audit_actor();
+        spawn_access_log(
+            self.state.db.clone(),
+            auth.user_id,
+            actor_type,
+            actor_id,
+            "mcp.tool_called",
+            "access",
+            serde_json::json!({ "tool": "get_safe_to_spend" }),
+        );
 
         let overview = get_budget_overview(
             &self.state.db,
@@ -218,6 +239,16 @@ impl OpenFlowMcpServer {
     ) -> Result<CallToolResult, ErrorData> {
         let auth = extract_auth(&ctx)?;
         auth.require_scope("read:accounts").map_err(map_app_error)?;
+        let (actor_type, actor_id) = auth.audit_actor();
+        spawn_access_log(
+            self.state.db.clone(),
+            auth.user_id,
+            actor_type,
+            actor_id,
+            "mcp.tool_called",
+            "access",
+            serde_json::json!({ "tool": "list_accounts" }),
+        );
 
         let accounts = query_accounts(
             &self.state.db,
@@ -241,6 +272,16 @@ impl OpenFlowMcpServer {
         let auth = extract_auth(&ctx)?;
         auth.require_scope("read:transactions")
             .map_err(map_app_error)?;
+        let (actor_type, actor_id) = auth.audit_actor();
+        spawn_access_log(
+            self.state.db.clone(),
+            auth.user_id,
+            actor_type,
+            actor_id,
+            "mcp.tool_called",
+            "access",
+            serde_json::json!({ "tool": "search_transactions" }),
+        );
 
         let query = ListTransactionsQuery {
             account_id: params.account_id,
@@ -273,6 +314,16 @@ impl OpenFlowMcpServer {
     ) -> Result<CallToolResult, ErrorData> {
         let auth = extract_auth(&ctx)?;
         auth.require_scope("read:budget").map_err(map_app_error)?;
+        let (actor_type, actor_id) = auth.audit_actor();
+        spawn_access_log(
+            self.state.db.clone(),
+            auth.user_id,
+            actor_type,
+            actor_id,
+            "mcp.tool_called",
+            "access",
+            serde_json::json!({ "tool": "get_spending_breakdown" }),
+        );
 
         let breakdown = get_spending_breakdown(
             &self.state.db,
@@ -300,6 +351,16 @@ impl OpenFlowMcpServer {
     ) -> Result<CallToolResult, ErrorData> {
         let auth = extract_auth(&ctx)?;
         auth.require_scope("read:budget").map_err(map_app_error)?;
+        let (actor_type, actor_id) = auth.audit_actor();
+        spawn_access_log(
+            self.state.db.clone(),
+            auth.user_id,
+            actor_type,
+            actor_id,
+            "mcp.tool_called",
+            "access",
+            serde_json::json!({ "tool": "get_cashflow_trends" }),
+        );
 
         let trends = get_cashflow_trends(
             &self.state.db,
@@ -326,6 +387,16 @@ impl OpenFlowMcpServer {
         let auth = extract_auth(&ctx)?;
         auth.require_any_scope(&["read:budget", "read:transactions"])
             .map_err(map_app_error)?;
+        let (actor_type, actor_id) = auth.audit_actor();
+        spawn_access_log(
+            self.state.db.clone(),
+            auth.user_id,
+            actor_type,
+            actor_id,
+            "mcp.tool_called",
+            "access",
+            serde_json::json!({ "tool": "list_categories_and_rules" }),
+        );
 
         let cats = query_categories_and_buckets(
             &self.state.db,
@@ -357,6 +428,16 @@ impl OpenFlowMcpServer {
     ) -> Result<CallToolResult, ErrorData> {
         let auth = extract_auth(&ctx)?;
         auth.require_scope("read:budget").map_err(map_app_error)?;
+        let (actor_type, actor_id) = auth.audit_actor();
+        spawn_access_log(
+            self.state.db.clone(),
+            auth.user_id,
+            actor_type,
+            actor_id,
+            "mcp.tool_called",
+            "access",
+            serde_json::json!({ "tool": "list_recurring_items" }),
+        );
 
         let items = query_recurring_items(
             &self.state.db,

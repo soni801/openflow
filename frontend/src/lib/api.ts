@@ -1081,6 +1081,17 @@ export interface AuditLogItem {
   created_at: string;
 }
 
+export interface AdminAuditLogItem extends AuditLogItem {
+  user_id: string;
+  owner_display_name: string | null;
+  owner_email: string | null;
+}
+
+export interface ListAdminAuditLogsResponse {
+  items: AdminAuditLogItem[];
+  next_cursor: string | null;
+}
+
 export interface ListAuditLogsResponse {
   items: AuditLogItem[];
   next_cursor: string | null;
@@ -1645,6 +1656,39 @@ export const api = {
 
   listAdminUsers: (): Promise<AdminUserSummary[]> =>
     request<AdminUserSummary[]>('/api/v1/admin/users'),
+
+  listAdminAuditLogs: (params?: {
+    actor_type?: string;
+    entity_type?: string;
+    action?: string;
+    user_id?: string;
+    cursor?: string;
+    limit?: number;
+  }): Promise<ListAdminAuditLogsResponse> => {
+    const searchParams = new URLSearchParams();
+    if (params?.actor_type) {
+      searchParams.set('actor_type', params.actor_type);
+    }
+    if (params?.entity_type) {
+      searchParams.set('entity_type', params.entity_type);
+    }
+    if (params?.action) {
+      searchParams.set('action', params.action);
+    }
+    if (params?.user_id) {
+      searchParams.set('user_id', params.user_id);
+    }
+    if (params?.cursor) {
+      searchParams.set('cursor', params.cursor);
+    }
+    if (params?.limit !== undefined) {
+      searchParams.set('limit', String(params.limit));
+    }
+    const qs = searchParams.toString();
+    return request<ListAdminAuditLogsResponse>(
+      `/api/v1/admin/audit-logs${qs ? `?${qs}` : ''}`,
+    );
+  },
 
   listShares: (): Promise<ListSharesResponse> =>
     request<ListSharesResponse>('/api/v1/shares'),

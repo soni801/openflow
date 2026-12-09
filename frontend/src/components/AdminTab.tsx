@@ -3,8 +3,11 @@ import {
   Activity,
   AlertCircle,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Database,
   ExternalLink,
+  History,
   Loader2,
   RefreshCw,
   Server,
@@ -13,9 +16,15 @@ import {
   Users,
   XCircle,
 } from 'lucide-react';
-import { type AdminUserSummary, api } from '../lib/api';
+import { Fragment, useState } from 'react';
+import {
+  type AdminAuditLogItem,
+  type AdminUserSummary,
+  api,
+} from '../lib/api';
 import { formatDate, getErrorMessage } from '../lib/format';
 import { AdminInvitationsSection } from './AdminInvitationsSection';
+import { SelectDropdown, type SelectOption } from './SelectDropdown';
 import { UserAvatar } from './UserAvatar';
 
 interface AdminTabProps {
@@ -108,6 +117,416 @@ function RegisteredUserRow({
         {formatDate(user.created_at)}
       </td>
     </tr>
+  );
+}
+
+const AUDIT_PAGE_LIMIT = 50;
+
+const ADMIN_AUDIT_ACTOR_OPTIONS: SelectOption[] = [
+  { value: '', label: 'All actors' },
+  { value: 'user', label: 'user' },
+  { value: 'api_token', label: 'api_token' },
+  { value: 'mcp', label: 'mcp' },
+  { value: 'system', label: 'system' },
+];
+
+const ADMIN_AUDIT_ENTITY_OPTIONS: SelectOption[] = [
+  { value: '', label: 'All entities' },
+  { value: 'user', label: 'user' },
+  { value: 'session', label: 'session' },
+  { value: 'invitation', label: 'invitation' },
+  { value: 'workspace_share', label: 'workspace_share' },
+  { value: 'api_token', label: 'api_token' },
+  { value: 'access', label: 'access' },
+  { value: 'webhook', label: 'webhook' },
+  { value: 'bank_connection', label: 'bank_connection' },
+  { value: 'transaction', label: 'transaction' },
+  { value: 'budget_plan', label: 'budget_plan' },
+  { value: 'category', label: 'category' },
+  { value: 'categorization_rule', label: 'categorization_rule' },
+];
+
+function formatAuditTimestamp(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return new Intl.DateTimeFormat('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    second: '2-digit',
+  }).format(date);
+}
+
+function getActorBadgeClass(actorType: string): string {
+  switch (actorType) {
+    case 'mcp':
+      return 'border-violet-500/30 bg-violet-500/15 text-violet-300';
+    case 'api_token':
+      return 'border-sky-500/30 bg-sky-500/15 text-sky-300';
+    case 'user':
+      return 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300';
+    case 'system':
+    default:
+      return 'border-slate-700 bg-slate-800 text-slate-300';
+  }
+}
+
+function shortenEntityId(entityId: string): string {
+  if (entityId.length <= 12) return entityId;
+  return `${entityId.slice(0, 8)}…`;
+}
+
+function hasDiffPayload(diff: unknown): boolean {
+  return diff !== null && diff !== undefined;
+}
+
+function AdminAuditLogsSection() {
+  const [actorType, setActorType] = useState('');
+  const [entityType, setEntityType] = useState('');
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+
+  const [extraItems, setExtraItems] = useState<AdminAuditLogItem[]>([]);
+  const [extraCursor, setExtraCursor] = useState<string | null>(null);
+  const [hasLoadedMore, setHasLoadedMore] = useState(false);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
+
+  const auditQuery = useQuery({
+    queryKey: ['admin', 'audit-logs', actorType, entityType],
+    queryFn: () =>
+      api.listAdminAuditLogs({
+        actor_type: actorType || undefined,
+        entity_type: entityType || undefined,
+        limit: AUDIT_PAGE_LIMIT,
+      }),
+  });
+
+  function resetPagination() {
+    setExtraItems([]);
+    setExtraCursor(null);
+    setHasLoadedMore(false);
+    setLoadMoreError(null);
+    setExpandedIds({});
+  }
+
+  function handleActorChange(nextActor: string) {
+    setActorType(nextActor);
+    resetPagination();
+  }
+
+  function handleEntityChange(nextEntity: string) {
+    setEntityType(nextEntity);
+    resetPagination();
+  }
+
+  function handleRefresh() {
+    resetPagination();
+    void auditQuery.refetch();
+  }
+
+  function toggleDetails(id: string) {
+    setExpandedIds((prev) => ({
+      ...prev,
+      [id]: !prev[id],
+    }));
+  }
+
+  const baseItems = auditQuery.data?.items ?? [];
+  const items =
+    extraItems.length === 0
+      ? baseItems
+      : [
+          ...baseItems,
+          ...extraItems.filter(
+            (extra) => !baseItems.some((base) => base.id === extra.id),
+          ),
+        ];
+
+  const nextCursor = hasLoadedMore
+    ? extraCursor
+    : (auditQuery.data?.next_cursor ?? null);
+
+  async function handleLoadMore() {
+    if (!nextCursor || isLoadingMore) return;
+    setIsLoadingMore(true);
+    setLoadMoreError(null);
+    try {
+      const response = await api.listAdminAuditLogs({
+        actor_type: actorType || undefined,
+        entity_type: entityType || undefined,
+        cursor: nextCursor,
+        limit: AUDIT_PAGE_LIMIT,
+      });
+      setExtraItems((prev) => {
+        const seen = new Set(prev.map((item) => item.id));
+        const appended = response.items.filter((item) => !seen.has(item.id));
+        return [...prev, ...appended];
+      });
+      setExtraCursor(response.next_cursor);
+      setHasLoadedMore(true);
+    } catch (err) {
+      setLoadMoreError(getErrorMessage(err));
+    } finally {
+      setIsLoadingMore(false);
+    }
+  }
+
+  return (
+    <section className="space-y-4 rounded-xl border border-slate-800 bg-slate-900/70 p-5 sm:p-6">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div className="flex items-start gap-3">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-emerald-400">
+            <History className="h-5 w-5" />
+          </div>
+          <div>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h2 className="text-base font-semibold text-slate-100">
+                System Audit Log
+              </h2>
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300">
+                <ShieldCheck className="h-3.5 w-3.5" />
+                <span>
+                  Privacy-safe: financial amounts &amp; transaction details are
+                  redacted
+                </span>
+              </span>
+            </div>
+            <p className="mt-1 text-sm text-slate-400">
+              Instance-wide security and configuration events across all user
+              accounts.
+            </p>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={handleRefresh}
+          disabled={auditQuery.isFetching}
+          className="inline-flex w-fit shrink-0 items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-800/70 px-2.5 py-1.5 text-xs font-medium text-slate-300 transition hover:border-slate-600 hover:bg-slate-800 hover:text-slate-100 disabled:opacity-60"
+        >
+          <RefreshCw
+            className={`h-3.5 w-3.5 ${auditQuery.isFetching ? 'animate-spin' : ''}`}
+          />
+          <span>Refresh</span>
+        </button>
+      </div>
+
+      {/* Filters */}
+      <div className="grid gap-3 sm:max-w-xl sm:grid-cols-2">
+        <div>
+          <label
+            htmlFor="admin-audit-actor-filter"
+            className="mb-1.5 block text-xs font-medium uppercase tracking-wider text-slate-400"
+          >
+            Actor
+          </label>
+          <SelectDropdown
+            id="admin-audit-actor-filter"
+            value={actorType}
+            onChange={handleActorChange}
+            options={ADMIN_AUDIT_ACTOR_OPTIONS}
+            placeholder="All actors"
+            ariaLabel="Filter system audit log by actor"
+          />
+        </div>
+
+        <div>
+          <label
+            htmlFor="admin-audit-entity-filter"
+            className="mb-1.5 block text-xs font-medium uppercase tracking-wider text-slate-400"
+          >
+            Entity
+          </label>
+          <SelectDropdown
+            id="admin-audit-entity-filter"
+            value={entityType}
+            onChange={handleEntityChange}
+            options={ADMIN_AUDIT_ENTITY_OPTIONS}
+            placeholder="All entities"
+            searchable
+            searchPlaceholder="Search entities…"
+            ariaLabel="Filter system audit log by entity"
+          />
+        </div>
+      </div>
+
+      {/* Audit log content */}
+      {auditQuery.isLoading ? (
+        <div className="flex items-center gap-2 py-4 text-sm text-slate-400">
+          <Loader2 className="h-4 w-4 animate-spin text-emerald-400" />
+          <span>Loading system audit logs…</span>
+        </div>
+      ) : auditQuery.isError ? (
+        <div
+          role="alert"
+          className="flex items-start gap-2.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-sm text-rose-200"
+        >
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+          <span>{getErrorMessage(auditQuery.error)}</span>
+        </div>
+      ) : items.length === 0 ? (
+        <div className="rounded-lg border border-slate-800/80 bg-slate-950/40 px-4 py-8 text-center">
+          <p className="text-sm font-medium text-slate-300">
+            No audit log entries match the selected filters.
+          </p>
+          <p className="mt-1 text-xs text-slate-500">
+            Mutations across accounts, tokens, webhooks, and settings appear
+            here.
+          </p>
+        </div>
+      ) : (
+        <div className="overflow-hidden rounded-lg border border-slate-800/80 bg-slate-950/40">
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[760px] border-collapse text-left text-sm">
+              <thead>
+                <tr className="border-b border-slate-800/80 bg-slate-950/70 text-xs font-medium uppercase tracking-wider text-slate-400">
+                  <th scope="col" className="px-4 py-3">
+                    Timestamp
+                  </th>
+                  <th scope="col" className="px-4 py-3">
+                    Owner
+                  </th>
+                  <th scope="col" className="px-4 py-3">
+                    Actor
+                  </th>
+                  <th scope="col" className="px-4 py-3">
+                    Action &amp; Entity
+                  </th>
+                  <th scope="col" className="px-4 py-3 text-right">
+                    Details
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/80">
+                {items.map((item) => {
+                  const showDetailsToggle = hasDiffPayload(item.diff);
+                  const isExpanded = Boolean(expandedIds[item.id]);
+
+                  return (
+                    <Fragment key={item.id}>
+                      <tr className="transition hover:bg-slate-900/60">
+                        <td className="whitespace-nowrap px-4 py-3 text-xs tabular-nums text-slate-400">
+                          <time dateTime={item.created_at}>
+                            {formatAuditTimestamp(item.created_at)}
+                          </time>
+                        </td>
+
+                        <td className="px-4 py-3">
+                          <div className="min-w-0">
+                            <div className="truncate text-xs font-medium text-slate-200">
+                              {item.owner_display_name ||
+                                item.owner_email ||
+                                item.user_id}
+                            </div>
+                            {item.owner_display_name && item.owner_email && (
+                              <div className="truncate text-xs text-slate-400">
+                                {item.owner_email}
+                              </div>
+                            )}
+                          </div>
+                        </td>
+
+                        <td className="px-4 py-3">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={`rounded-full border px-2 py-0.5 font-mono text-[11px] font-medium ${getActorBadgeClass(
+                                item.actor_type,
+                              )}`}
+                            >
+                              {item.actor_type}
+                            </span>
+                            {item.actor_label && (
+                              <span className="truncate text-xs text-slate-300">
+                                {item.actor_label}
+                              </span>
+                            )}
+                          </div>
+                        </td>
+
+                        <td className="px-4 py-3">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono text-xs font-semibold text-slate-100">
+                              {item.action}
+                            </span>
+                            <span className="rounded border border-slate-800 bg-slate-950 px-1.5 py-0.5 font-mono text-[11px] text-slate-300">
+                              {item.entity_type}
+                            </span>
+                            {item.entity_id && (
+                              <code
+                                title={item.entity_id}
+                                className="font-mono text-[11px] text-slate-500"
+                              >
+                                {shortenEntityId(item.entity_id)}
+                              </code>
+                            )}
+                          </div>
+                        </td>
+
+                        <td className="whitespace-nowrap px-4 py-3 text-right">
+                          {showDetailsToggle ? (
+                            <button
+                              type="button"
+                              onClick={() => toggleDetails(item.id)}
+                              aria-expanded={isExpanded}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-700/80 bg-slate-800/60 px-2.5 py-1 text-xs font-medium text-slate-300 transition hover:border-slate-600 hover:bg-slate-800 hover:text-slate-100"
+                            >
+                              <span>
+                                {isExpanded ? 'Hide details' : 'Details'}
+                              </span>
+                              {isExpanded ? (
+                                <ChevronUp className="h-3.5 w-3.5" />
+                              ) : (
+                                <ChevronDown className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                          ) : (
+                            <span className="text-xs text-slate-600">—</span>
+                          )}
+                        </td>
+                      </tr>
+
+                      {isExpanded && showDetailsToggle && (
+                        <tr className="bg-slate-950/60">
+                          <td colSpan={5} className="px-4 py-3">
+                            <pre className="overflow-x-auto rounded-lg border border-slate-800 bg-slate-950/90 p-3 font-mono text-xs leading-relaxed text-slate-200">
+                              {JSON.stringify(item.diff, null, 2)}
+                            </pre>
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          {loadMoreError && (
+            <div className="border-t border-slate-800 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-200">
+              {loadMoreError}
+            </div>
+          )}
+
+          {nextCursor && (
+            <div className="flex justify-center border-t border-slate-800/80 bg-slate-950/40 px-4 py-3">
+              <button
+                type="button"
+                onClick={() => void handleLoadMore()}
+                disabled={isLoadingMore}
+                className="inline-flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-800 px-4 py-2 text-xs font-medium text-slate-200 transition hover:bg-slate-700 disabled:opacity-60"
+              >
+                {isLoadingMore && (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                )}
+                <span>{isLoadingMore ? 'Loading more…' : 'Load more'}</span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -379,6 +798,9 @@ export function AdminTab({ currentUserEmail }: AdminTabProps) {
           </div>
         )}
       </section>
+
+      {/* System Audit Log Section */}
+      <AdminAuditLogsSection />
 
       {/* User Invitations Section */}
       <AdminInvitationsSection emailEnabled={emailEnabled} />

@@ -6,7 +6,11 @@ use rmcp::{
 use super::{map_app_error, serialize_json_text};
 use crate::{
     auth::{AppState, AuthContext},
-    routes::{accounts::query_accounts, categories::query_categories_and_buckets},
+    routes::{
+        accounts::query_accounts,
+        audit_logs::spawn_access_log,
+        categories::query_categories_and_buckets,
+    },
     services::budget::get_budget_overview,
 };
 
@@ -67,6 +71,17 @@ pub async fn read_resource_by_uri(
             ));
         }
     };
+
+    let (actor_type, actor_id) = auth.audit_actor();
+    spawn_access_log(
+        state.db.clone(),
+        auth.user_id,
+        actor_type,
+        actor_id,
+        "mcp.resource_read",
+        "access",
+        serde_json::json!({ "uri": uri }),
+    );
 
     Ok(ReadResourceResponse::from(ReadResourceResult::new(vec![
         ResourceContents::text(json_text, uri),

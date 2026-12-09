@@ -143,6 +143,7 @@ pub fn build_router(state: AppState) -> Router {
         .routes(routes!(analytics::get_balance_history_handler))
         .routes(routes!(analytics::get_financial_health_handler))
         .routes(routes!(audit_logs::list_audit_logs))
+        .routes(routes!(audit_logs::list_admin_audit_logs))
         .routes(routes!(export::export_transactions))
         .routes(routes!(export::export_budget))
         .routes(routes!(transactions::list_transactions))
