@@ -24,6 +24,9 @@ pub enum AppError {
     #[error("Authentication required")]
     Unauthorized,
 
+    #[error("Two-factor authentication required")]
+    TotpRequired,
+
     #[error("{0}")]
     Forbidden(String),
 
@@ -63,6 +66,12 @@ impl IntoResponse for AppError {
                 "https://openflow.local/errors/unauthorized",
                 "Unauthorized",
                 "Authentication is required to access this resource.".to_string(),
+            ),
+            Self::TotpRequired => (
+                StatusCode::UNAUTHORIZED,
+                "https://openflow.local/errors/totp-required",
+                "Two-Factor Authentication Required",
+                "Please enter your 6-digit authenticator code or a recovery code.".to_string(),
             ),
             Self::Forbidden(msg) => (
                 StatusCode::FORBIDDEN,

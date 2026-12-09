@@ -1,17 +1,18 @@
 use std::{
     collections::{HashMap, VecDeque},
     convert::Infallible,
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     sync::Mutex,
     time::{Duration, Instant},
 };
 
 use axum::{
     extract::{ConnectInfo, FromRequestParts, Request, State},
-    http::{HeaderMap, HeaderName, HeaderValue, header, request::Parts},
+    http::{HeaderMap, HeaderName, HeaderValue, Method, header, request::Parts},
     middleware::Next,
-    response::Response,
+    response::{IntoResponse, Response},
 };
+use url::Url;
 
 use crate::{auth::AppState, error::AppError};
 
@@ -21,23 +22,49 @@ const DEFAULT_MAX_LOGIN_PER_IP: usize = 20;
 const DEFAULT_MAX_REGISTER_PER_IP: usize = 5;
 const MAX_TRACKED_BUCKETS: usize = 1024;
 
-/// Extracts the remote client IP from Axum `ConnectInfo<SocketAddr>`, falling back to `"unknown"`.
+/// Extracts the remote client IP, optionally honoring proxy headers when `TRUST_PROXY=true`.
 #[derive(Clone, Debug)]
 pub struct ClientIp(pub String);
 
-impl<S> FromRequestParts<S> for ClientIp
-where
-    S: Send + Sync,
-{
+pub fn resolve_client_ip(
+    headers: &HeaderMap,
+    peer_ip: Option<IpAddr>,
+    trust_proxy: bool,
+) -> String {
+    if trust_proxy {
+        if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok())
+            && let Some(first) = xff.split(',').next().map(str::trim)
+            && let Ok(ip) = first.parse::<IpAddr>()
+        {
+            return ip.to_string();
+        }
+        if let Some(real_ip) = headers.get("x-real-ip").and_then(|v| v.to_str().ok())
+            && let Ok(ip) = real_ip.trim().parse::<IpAddr>()
+        {
+            return ip.to_string();
+        }
+    }
+    peer_ip
+        .map(|ip| ip.to_string())
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+impl FromRequestParts<AppState> for ClientIp {
     type Rejection = Infallible;
 
-    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
-        let ip = parts
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let peer_ip = parts
             .extensions
             .get::<ConnectInfo<SocketAddr>>()
-            .map(|ci| ci.0.ip().to_string())
-            .unwrap_or_else(|| "unknown".to_string());
-        Ok(Self(ip))
+            .map(|ci| ci.0.ip());
+        Ok(Self(resolve_client_ip(
+            &parts.headers,
+            peer_ip,
+            state.config.trust_proxy,
+        )))
     }
 }
 
@@ -205,6 +232,107 @@ pub async fn security_headers_middleware(
     response
 }
 
+fn is_allowed_origin(origin: &str, headers: &HeaderMap, allowed_origins: &[String]) -> bool {
+    let normalized = origin.trim().trim_end_matches('/').to_ascii_lowercase();
+    if normalized.is_empty() {
+        return false;
+    }
+    if allowed_origins.iter().any(|o| o == &normalized) {
+        return true;
+    }
+
+    let Some(host_header) = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return false;
+    };
+
+    let Ok(parsed) = Url::parse(&normalized) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    let Some(origin_host) = parsed.host_str() else {
+        return false;
+    };
+    let origin_authority = match parsed.port() {
+        Some(port) => format!("{origin_host}:{port}"),
+        None => origin_host.to_string(),
+    };
+
+    origin_authority.eq_ignore_ascii_case(host_header)
+}
+
+pub fn validate_origin_and_fetch_site(
+    method: &Method,
+    path: &str,
+    headers: &HeaderMap,
+    allowed_origins: &[String],
+) -> Result<(), AppError> {
+    if path == "/mcp" || path.starts_with("/mcp/") {
+        if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok())
+            && !is_allowed_origin(origin, headers, allowed_origins)
+        {
+            return Err(AppError::Forbidden(
+                "Cross-origin request to /mcp is not allowed.".to_string(),
+            ));
+        }
+        return Ok(());
+    }
+
+    if path.starts_with("/api/")
+        && matches!(
+            *method,
+            Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+        )
+    {
+        if let Some(auth_val) = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok())
+            && auth_val.starts_with("Bearer ")
+        {
+            return Ok(());
+        }
+
+        if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+            if !is_allowed_origin(origin, headers, allowed_origins) {
+                return Err(AppError::Forbidden(
+                    "Cross-origin mutation request blocked by CSRF protection.".to_string(),
+                ));
+            }
+        } else if let Some(fetch_site) = headers
+            .get("sec-fetch-site")
+            .and_then(|v| v.to_str().ok())
+            && fetch_site.trim().eq_ignore_ascii_case("cross-site")
+        {
+            return Err(AppError::Forbidden(
+                "Cross-site mutation request blocked by CSRF protection.".to_string(),
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+pub async fn csrf_origin_middleware(
+    State(state): State<AppState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let allowed = state.config.allowed_origins();
+    if let Err(err) = validate_origin_and_fetch_site(
+        req.method(),
+        req.uri().path(),
+        req.headers(),
+        &allowed,
+    ) {
+        return err.into_response();
+    }
+    next.run(req).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -275,6 +403,92 @@ mod tests {
                 .get(header::STRICT_TRANSPORT_SECURITY)
                 .unwrap(),
             "max-age=31536000; includeSubDomains"
+        );
+    }
+
+    #[test]
+    fn resolve_client_ip_respects_trust_proxy_flag() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-for", HeaderValue::from_static("198.51.100.7, 10.0.0.1"));
+        let peer: IpAddr = "127.0.0.1".parse().unwrap();
+
+        assert_eq!(resolve_client_ip(&headers, Some(peer), false), "127.0.0.1");
+        assert_eq!(resolve_client_ip(&headers, Some(peer), true), "198.51.100.7");
+
+        headers.insert("x-forwarded-for", HeaderValue::from_static("not-an-ip"));
+        headers.insert("x-real-ip", HeaderValue::from_static("203.0.113.9"));
+        assert_eq!(resolve_client_ip(&headers, Some(peer), true), "203.0.113.9");
+    }
+
+    #[test]
+    fn validate_origin_blocks_csrf_and_mcp_dns_rebinding() {
+        let allowed = vec!["https://openflow.example.com".to_string()];
+
+        // Cross-origin logout blocked
+        let mut evil_headers = HeaderMap::new();
+        evil_headers.insert(header::HOST, HeaderValue::from_static("openflow.example.com"));
+        evil_headers.insert(header::ORIGIN, HeaderValue::from_static("https://evil.example"));
+        assert!(matches!(
+            validate_origin_and_fetch_site(
+                &Method::POST,
+                "/api/v1/auth/logout",
+                &evil_headers,
+                &allowed
+            ),
+            Err(AppError::Forbidden(_))
+        ));
+
+        // Same-origin via Host header allowed
+        let mut same_headers = HeaderMap::new();
+        same_headers.insert(header::HOST, HeaderValue::from_static("localhost:8080"));
+        same_headers.insert(header::ORIGIN, HeaderValue::from_static("http://localhost:8080"));
+        assert!(
+            validate_origin_and_fetch_site(
+                &Method::POST,
+                "/api/v1/auth/logout",
+                &same_headers,
+                &allowed
+            )
+            .is_ok()
+        );
+
+        // Bearer requests bypass CSRF Origin checks
+        let mut bearer_headers = evil_headers.clone();
+        bearer_headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer of_pat_123"),
+        );
+        assert!(
+            validate_origin_and_fetch_site(
+                &Method::POST,
+                "/api/v1/transactions/1/categorize",
+                &bearer_headers,
+                &allowed
+            )
+            .is_ok()
+        );
+
+        // Sec-Fetch-Site: cross-site blocked when Origin omitted
+        let mut fetch_site_headers = HeaderMap::new();
+        fetch_site_headers.insert("sec-fetch-site", HeaderValue::from_static("cross-site"));
+        assert!(matches!(
+            validate_origin_and_fetch_site(
+                &Method::DELETE,
+                "/api/v1/tokens/1",
+                &fetch_site_headers,
+                &allowed
+            ),
+            Err(AppError::Forbidden(_))
+        ));
+
+        // /mcp blocks evil Origin (DNS rebinding) but allows no-Origin server clients
+        assert!(matches!(
+            validate_origin_and_fetch_site(&Method::POST, "/mcp", &evil_headers, &allowed),
+            Err(AppError::Forbidden(_))
+        ));
+        assert!(
+            validate_origin_and_fetch_site(&Method::POST, "/mcp", &HeaderMap::new(), &allowed)
+                .is_ok()
         );
     }
 }

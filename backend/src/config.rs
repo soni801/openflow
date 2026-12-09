@@ -1,5 +1,7 @@
 use std::{env, fmt, path::PathBuf};
 
+use url::Url;
+
 pub const INSECURE_DEV_ENCRYPTION_KEY_HEX: &str =
     "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -20,6 +22,8 @@ pub struct Config {
     pub sync_interval_hours: u64,
     pub consent_valid_days: i64,
     pub cors_allowed_origins: Vec<String>,
+    pub enable_api_docs: bool,
+    pub trust_proxy: bool,
 }
 
 fn optional_non_empty_env(name: &str) -> Option<String> {
@@ -106,6 +110,14 @@ impl Config {
             })
             .unwrap_or_default();
 
+        let enable_api_docs = env::var("ENABLE_API_DOCS")
+            .map(|v| !(v.eq_ignore_ascii_case("false") || v == "0"))
+            .unwrap_or(true);
+
+        let trust_proxy = env::var("TRUST_PROXY")
+            .map(|v| v.eq_ignore_ascii_case("true") || v == "1")
+            .unwrap_or(false);
+
         let config = Self {
             host,
             port,
@@ -122,6 +134,8 @@ impl Config {
             sync_interval_hours,
             consent_valid_days,
             cors_allowed_origins,
+            enable_api_docs,
+            trust_proxy,
         };
         config.validate_security()?;
         Ok(config)
@@ -174,6 +188,26 @@ impl Config {
         Ok(())
     }
 
+    pub fn allowed_origins(&self) -> Vec<String> {
+        let mut origins = Vec::new();
+        if let Ok(parsed) = Url::parse(self.public_base_url.trim())
+            && let Some(host) = parsed.host_str()
+        {
+            let origin = match parsed.port() {
+                Some(port) => format!("{}://{}:{}", parsed.scheme(), host, port),
+                None => format!("{}://{}", parsed.scheme(), host),
+            };
+            origins.push(origin.to_ascii_lowercase());
+        }
+        for raw in &self.cors_allowed_origins {
+            let normalized = raw.trim().trim_end_matches('/').to_ascii_lowercase();
+            if !normalized.is_empty() && !origins.contains(&normalized) {
+                origins.push(normalized);
+            }
+        }
+        origins
+    }
+
     pub fn enable_banking_callback_url(&self) -> String {
         format!(
             "{}/api/v1/bank-connections/callback",
@@ -203,6 +237,8 @@ impl fmt::Debug for Config {
             .field("sync_interval_hours", &self.sync_interval_hours)
             .field("consent_valid_days", &self.consent_valid_days)
             .field("cors_allowed_origins", &self.cors_allowed_origins)
+            .field("enable_api_docs", &self.enable_api_docs)
+            .field("trust_proxy", &self.trust_proxy)
             .finish()
     }
 }
@@ -231,6 +267,8 @@ mod tests {
             sync_interval_hours: 8,
             consent_valid_days: 90,
             cors_allowed_origins: vec![],
+            enable_api_docs: true,
+            trust_proxy: false,
         }
     }
 

@@ -39,6 +39,13 @@ pub fn compute_request_hash(method: &str, path_and_query: &str, body: &[u8]) -> 
     hex::encode(hasher.finalize())
 }
 
+fn is_sensitive_path(path: &str) -> bool {
+    path == "/api/v1/tokens"
+        || path.starts_with("/api/v1/tokens/")
+        || path.starts_with("/api/v1/auth/")
+        || path.starts_with("/api/v1/security/")
+}
+
 /// Axum middleware providing `Idempotency-Key` replay & payload-conflict protection on mutating routes.
 pub async fn idempotency_middleware(
     State(state): State<AppState>,
@@ -46,6 +53,10 @@ pub async fn idempotency_middleware(
     next: Next,
 ) -> Response {
     if !matches!(req.method(), &Method::POST | &Method::PUT | &Method::PATCH) {
+        return next.run(req).await;
+    }
+
+    if is_sensitive_path(req.uri().path()) {
         return next.run(req).await;
     }
 
@@ -219,7 +230,20 @@ async fn store_idempotency_record(
 
 #[cfg(test)]
 mod tests {
-    use super::compute_request_hash;
+    use super::{compute_request_hash, is_sensitive_path};
+
+    #[test]
+    fn sensitive_paths_bypass_idempotency() {
+        assert!(is_sensitive_path("/api/v1/security/totp/setup"));
+        assert!(is_sensitive_path("/api/v1/security/totp/confirm"));
+        assert!(is_sensitive_path("/api/v1/auth/login"));
+        assert!(is_sensitive_path("/api/v1/tokens"));
+        assert!(is_sensitive_path("/api/v1/tokens/123"));
+
+        assert!(!is_sensitive_path("/api/v1/categories"));
+        assert!(!is_sensitive_path("/api/v1/transactions/1"));
+        assert!(!is_sensitive_path("/api/v1/budget/plan"));
+    }
 
     #[test]
     fn request_hash_is_deterministic_and_sensitive() {

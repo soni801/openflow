@@ -8,6 +8,7 @@ import {
   Loader2,
   LogOut,
   PieChart,
+  ShieldCheck,
   Tags,
   Wallet,
   WifiOff,
@@ -18,6 +19,7 @@ import { type BankingBanner, BankingTab } from './BankingTab';
 import { BudgetTab } from './BudgetTab';
 import { OverviewTab } from './OverviewTab';
 import { RulesTab } from './RulesTab';
+import { SecurityTab } from './SecurityTab';
 import { TokensTab } from './TokensTab';
 import { TransactionsTab } from './TransactionsTab';
 
@@ -27,7 +29,8 @@ type NavTab =
   | 'banking'
   | 'transactions'
   | 'rules'
-  | 'tokens';
+  | 'tokens'
+  | 'security';
 
 const NAV_ITEMS: {
   id: NavTab;
@@ -40,6 +43,7 @@ const NAV_ITEMS: {
   { id: 'transactions', label: 'Transactions', icon: ArrowLeftRight },
   { id: 'rules', label: 'Categories & Rules', icon: Tags },
   { id: 'tokens', label: 'API & MCP', icon: KeyRound },
+  { id: 'security', label: 'Security', icon: ShieldCheck },
 ];
 
 function parseInitialBankingRoute(): {
@@ -252,6 +256,16 @@ export function DashboardShell({ user, onSignedOut }: DashboardShellProps) {
         {activeTab === 'transactions' && <TransactionsTab />}
         {activeTab === 'rules' && <RulesTab />}
         {activeTab === 'tokens' && <TokensTab />}
+        {activeTab === 'security' && (
+          <SecurityTab
+            onSignedOut={() => {
+              if (typeof window !== 'undefined' && 'caches' in window) {
+                void window.caches.delete('openflow-api-read-v1');
+              }
+              onSignedOut();
+            }}
+          />
+        )}
       </main>
     </div>
   );

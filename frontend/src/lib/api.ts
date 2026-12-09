@@ -22,6 +22,7 @@ export interface AuthUserResponse {
   base_currency: string;
   auth_method: string;
   scopes: string[];
+  totp_enabled: boolean;
 }
 
 export interface RegisterRequest {
@@ -34,6 +35,62 @@ export interface RegisterRequest {
 export interface LoginRequest {
   email: string;
   password: string;
+  totp_code?: string;
+  recovery_code?: string;
+}
+
+export interface SecurityStatusResponse {
+  totp_enabled: boolean;
+  totp_enabled_at: string | null;
+  recovery_codes_remaining: number;
+  active_sessions_count: number;
+}
+
+export interface ChangePasswordRequest {
+  current_password: string;
+  new_password: string;
+  revoke_other_sessions?: boolean;
+}
+
+export interface SessionSummary {
+  id: string;
+  ip_address: string | null;
+  user_agent: string | null;
+  created_at: string;
+  last_seen_at: string;
+  expires_at: string;
+  is_current: boolean;
+}
+
+export interface RevokeSessionsResponse {
+  revoked_count: number;
+}
+
+export interface TotpSetupRequest {
+  current_password: string;
+}
+
+export interface TotpSetupResponse {
+  secret: string;
+  otpauth_uri: string;
+}
+
+export interface TotpConfirmRequest {
+  code: string;
+}
+
+export interface RecoveryCodesResponse {
+  recovery_codes: string[];
+}
+
+export interface TotpDisableRequest {
+  current_password: string;
+  code: string;
+}
+
+export interface TotpRegenerateRequest {
+  current_password: string;
+  code: string;
 }
 
 export interface ApiTokenSummary {
@@ -568,13 +625,15 @@ export class ApiError extends Error {
   readonly status: number;
   readonly title: string;
   readonly detail: string;
+  readonly type?: string;
 
-  constructor(status: number, title: string, detail: string) {
+  constructor(status: number, title: string, detail: string, type?: string) {
     super(detail || title || `Request failed with status ${status}`);
     this.name = 'ApiError';
     this.status = status;
     this.title = title;
     this.detail = detail;
+    this.type = type;
   }
 }
 
@@ -591,7 +650,12 @@ async function parseErrorResponse(response: Response): Promise<ApiError> {
       const problem = (await response.json()) as ProblemDetails;
       const title = problem.title ?? fallbackTitle;
       const detail = problem.detail ?? title;
-      return new ApiError(problem.status ?? status, title, detail);
+      return new ApiError(
+        problem.status ?? status,
+        title,
+        detail,
+        problem.type,
+      );
     } catch {
       return new ApiError(status, fallbackTitle, `Request failed (${status})`);
     }
@@ -785,6 +849,62 @@ export const api = {
 
   getMe: (): Promise<AuthUserResponse> =>
     request<AuthUserResponse>('/api/v1/auth/me'),
+
+  getSecurityStatus: (): Promise<SecurityStatusResponse> =>
+    request<SecurityStatusResponse>('/api/v1/security/status'),
+
+  changePassword: (payload: ChangePasswordRequest): Promise<void> =>
+    request<void>('/api/v1/security/password', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  listSessions: (): Promise<SessionSummary[]> =>
+    request<SessionSummary[]>('/api/v1/security/sessions'),
+
+  revokeSession: (id: string): Promise<void> =>
+    request<void>(`/api/v1/security/sessions/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  revokeOtherSessions: (): Promise<RevokeSessionsResponse> =>
+    request<RevokeSessionsResponse>('/api/v1/security/sessions/revoke-others', {
+      method: 'POST',
+    }),
+
+  revokeAllSessions: (): Promise<void> =>
+    request<void>('/api/v1/security/sessions/revoke-all', {
+      method: 'POST',
+    }),
+
+  setupTotp: (payload: TotpSetupRequest): Promise<TotpSetupResponse> =>
+    request<TotpSetupResponse>('/api/v1/security/totp/setup', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  confirmTotp: (payload: TotpConfirmRequest): Promise<RecoveryCodesResponse> =>
+    request<RecoveryCodesResponse>('/api/v1/security/totp/confirm', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  disableTotp: (payload: TotpDisableRequest): Promise<void> =>
+    request<void>('/api/v1/security/totp/disable', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  regenerateRecoveryCodes: (
+    payload: TotpRegenerateRequest,
+  ): Promise<RecoveryCodesResponse> =>
+    request<RecoveryCodesResponse>(
+      '/api/v1/security/totp/recovery-codes/regenerate',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
 
   listTokens: (): Promise<ApiTokenSummary[]> =>
     request<ApiTokenSummary[]>('/api/v1/tokens'),

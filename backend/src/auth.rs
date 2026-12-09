@@ -49,7 +49,9 @@ pub struct AuthContext {
     pub display_name: String,
     pub base_currency: String,
     pub actor_type: ActorType,
+    pub session_id: Option<Uuid>,
     pub token_id: Option<Uuid>,
+    pub totp_enabled: bool,
     pub scopes: Vec<String>,
 }
 
@@ -98,10 +100,12 @@ impl AuthContext {
 
 #[derive(sqlx::FromRow)]
 struct SessionLookupRow {
+    session_id: Uuid,
     user_id: Uuid,
     email: String,
     display_name: String,
     base_currency: String,
+    totp_enabled: bool,
 }
 
 #[derive(sqlx::FromRow)]
@@ -111,6 +115,7 @@ struct TokenLookupRow {
     email: String,
     display_name: String,
     base_currency: String,
+    totp_enabled: bool,
     scopes: Vec<String>,
 }
 
@@ -128,6 +133,7 @@ pub async fn authenticate_bearer_token(
             u.email,
             u.display_name,
             TRIM(u.base_currency) AS base_currency,
+            u.totp_enabled,
             t.scopes
         FROM api_tokens t
         JOIN users u ON u.id = t.user_id
@@ -158,7 +164,9 @@ pub async fn authenticate_bearer_token(
         display_name: row.display_name,
         base_currency: row.base_currency,
         actor_type,
+        session_id: None,
         token_id: Some(row.token_id),
+        totp_enabled: row.totp_enabled,
         scopes: row.scopes,
     })
 }
@@ -171,10 +179,12 @@ pub async fn authenticate_session_cookie(
     let row = sqlx::query_as::<_, SessionLookupRow>(
         r#"
         SELECT
+            s.id AS session_id,
             u.id AS user_id,
             u.email,
             u.display_name,
-            TRIM(u.base_currency) AS base_currency
+            TRIM(u.base_currency) AS base_currency,
+            u.totp_enabled
         FROM sessions s
         JOIN users u ON u.id = s.user_id
         WHERE s.token_hash = $1
@@ -185,13 +195,32 @@ pub async fn authenticate_session_cookie(
     .fetch_optional(db)
     .await?;
 
+    if let Some(ref r) = row {
+        let db_clone = db.clone();
+        let session_id = r.session_id;
+        tokio::spawn(async move {
+            let _ = sqlx::query(
+                r#"
+                UPDATE sessions
+                SET last_seen_at = now()
+                WHERE id = $1 AND last_seen_at < now() - interval '1 minute'
+                "#,
+            )
+            .bind(session_id)
+            .execute(&db_clone)
+            .await;
+        });
+    }
+
     Ok(row.map(|r| AuthContext {
         user_id: r.user_id,
         email: r.email,
         display_name: r.display_name,
         base_currency: r.base_currency,
         actor_type: ActorType::User,
+        session_id: Some(r.session_id),
         token_id: None,
+        totp_enabled: r.totp_enabled,
         scopes: VALID_SCOPES.iter().map(|s| (*s).to_string()).collect(),
     }))
 }

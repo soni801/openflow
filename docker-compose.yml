@@ -40,6 +40,8 @@ services:
       SYNC_INTERVAL_HOURS: ${SYNC_INTERVAL_HOURS:-8}
       ENABLE_BANKING_CONSENT_DAYS: ${ENABLE_BANKING_CONSENT_DAYS:-90}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
+      ENABLE_API_DOCS: ${ENABLE_API_DOCS:-true}
+      TRUST_PROXY: ${TRUST_PROXY:-false}
     # Mount your Enable Banking RSA private key read-only:
     # volumes:
     #   - ./secrets/enable_banking.pem:/run/secrets/enable_banking.pem:ro

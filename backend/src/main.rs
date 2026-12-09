@@ -9,6 +9,7 @@ mod mcp;
 mod routes;
 mod security;
 mod services;
+mod totp;
 
 use std::{
     collections::HashSet,

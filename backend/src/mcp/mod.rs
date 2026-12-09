@@ -102,7 +102,7 @@ pub fn extract_auth(ctx: &RequestContext<RoleServer>) -> Result<AuthContext, Err
 
 pub fn map_app_error(err: AppError) -> ErrorData {
     match err {
-        AppError::Unauthorized => {
+        AppError::Unauthorized | AppError::TotpRequired => {
             ErrorData::new(ErrorCode(-32001), "Authentication required.", None)
         }
         AppError::Forbidden(msg) => {
@@ -111,8 +111,14 @@ pub fn map_app_error(err: AppError) -> ErrorData {
         AppError::NotFound(msg) => ErrorData::new(ErrorCode(-32004), msg, None),
         AppError::Conflict(msg) => ErrorData::new(ErrorCode(-32009), msg, None),
         AppError::BadRequest(msg) => ErrorData::invalid_params(msg, None),
-        AppError::Database(_) => {
+        AppError::TooManyRequests(msg) => ErrorData::new(ErrorCode(-32029), msg, None),
+        AppError::Database(err) => {
+            tracing::error!(error = %err, "MCP database error");
             ErrorData::internal_error("An unexpected database error occurred.", None)
+        }
+        AppError::Internal(msg) => {
+            tracing::error!(error = %msg, "MCP internal error");
+            ErrorData::internal_error("An unexpected internal error occurred.", None)
         }
         other => ErrorData::internal_error(other.to_string(), None),
     }
@@ -180,7 +186,9 @@ mod tests {
             display_name: "MCP User".to_string(),
             base_currency: "NOK".to_string(),
             actor_type: ActorType::Mcp,
+            session_id: None,
             token_id: Some(token_id),
+            totp_enabled: false,
             scopes: vec!["read:budget".to_string()],
         };
 

@@ -106,13 +106,14 @@ pub async fn create_token(
         }
     }
 
+    const MAX_TOKEN_EXPIRY_DAYS: i64 = 3650;
     let expires_at = match req.expires_in_days {
-        Some(days) if days <= 0 => {
-            return Err(AppError::BadRequest(
-                "expires_in_days must be greater than 0.".to_string(),
-            ));
+        Some(days) if !(1..=MAX_TOKEN_EXPIRY_DAYS).contains(&days) => {
+            return Err(AppError::BadRequest(format!(
+                "expires_in_days must be between 1 and {MAX_TOKEN_EXPIRY_DAYS}."
+            )));
         }
-        Some(days) => Some(Utc::now() + Duration::days(days)),
+        Some(days) => Some(Utc::now() + Duration::try_days(days).unwrap_or_else(|| Duration::days(MAX_TOKEN_EXPIRY_DAYS))),
         None => None,
     };
 

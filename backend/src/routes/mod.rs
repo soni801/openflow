@@ -9,6 +9,7 @@ pub mod export;
 pub mod health;
 pub mod recurring;
 pub mod rules;
+pub mod security;
 pub mod tokens;
 pub mod transactions;
 
@@ -75,6 +76,16 @@ pub fn build_router(state: AppState) -> Router {
         .routes(routes!(auth::me))
         .routes(routes!(tokens::list_tokens, tokens::create_token))
         .routes(routes!(tokens::revoke_token))
+        .routes(routes!(security::get_security_status))
+        .routes(routes!(security::change_password))
+        .routes(routes!(security::list_sessions))
+        .routes(routes!(security::revoke_session))
+        .routes(routes!(security::revoke_other_sessions))
+        .routes(routes!(security::revoke_all_sessions))
+        .routes(routes!(security::setup_totp))
+        .routes(routes!(security::confirm_totp))
+        .routes(routes!(security::disable_totp))
+        .routes(routes!(security::regenerate_recovery_codes))
         .routes(routes!(bank_connections::get_status))
         .routes(routes!(bank_connections::list_aspsps))
         .routes(routes!(bank_connections::list_connections))
@@ -119,9 +130,12 @@ pub fn build_router(state: AppState) -> Router {
         crate::idempotency::idempotency_middleware,
     ));
 
-    let mut rest_and_spa = api_router
-        .merge(SwaggerUi::new("/api/docs").url("/api/openapi.json", openapi))
-        .with_state(state.clone());
+    let mut rest_and_spa = api_router;
+    if state.config.enable_api_docs {
+        rest_and_spa =
+            rest_and_spa.merge(SwaggerUi::new("/api/docs").url("/api/openapi.json", openapi));
+    }
+    let mut rest_and_spa = rest_and_spa.with_state(state.clone());
 
     if static_dir.exists() {
         let index_html = static_dir.join("index.html");
@@ -146,9 +160,14 @@ pub fn build_router(state: AppState) -> Router {
     let compressed_app = rest_and_spa.layer(CompressionLayer::new());
 
     let state_for_headers = state.clone();
+    let state_for_csrf = state.clone();
     let mut router = Router::new()
         .merge(crate::mcp::build_mcp_router(state))
         .merge(compressed_app)
+        .layer(axum::middleware::from_fn_with_state(
+            state_for_csrf,
+            crate::security::csrf_origin_middleware,
+        ))
         .layer(axum::middleware::from_fn_with_state(
             state_for_headers,
             crate::security::security_headers_middleware,

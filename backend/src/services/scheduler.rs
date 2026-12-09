@@ -78,8 +78,14 @@ async fn run_scheduler_tick(state: &AppState) {
     .execute(&state.db)
     .await;
 
-    // 3. Prune expired idempotency keys
+    // 3. Prune expired idempotency keys, sessions, and OAuth states
     let _ = sqlx::query("DELETE FROM idempotency_keys WHERE expires_at <= now()")
+        .execute(&state.db)
+        .await;
+    let _ = sqlx::query("DELETE FROM sessions WHERE expires_at <= now()")
+        .execute(&state.db)
+        .await;
+    let _ = sqlx::query("DELETE FROM bank_auth_states WHERE expires_at <= now()")
         .execute(&state.db)
         .await;
 
