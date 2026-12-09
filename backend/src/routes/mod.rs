@@ -5,15 +5,20 @@ pub mod auth;
 pub mod bank_connections;
 pub mod budget;
 pub mod categories;
+pub mod export;
 pub mod health;
 pub mod recurring;
 pub mod rules;
 pub mod tokens;
 pub mod transactions;
 
-use axum::Router;
+use axum::{
+    Router,
+    http::{HeaderName, HeaderValue, Method, header},
+};
 use tower_http::{
     compression::CompressionLayer,
+    cors::{AllowOrigin, CorsLayer},
     services::{ServeDir, ServeFile},
     trace::TraceLayer,
 };
@@ -103,6 +108,8 @@ pub fn build_router(state: AppState) -> Router {
         .routes(routes!(analytics::get_spending_breakdown_handler))
         .routes(routes!(analytics::get_cashflow_trends_handler))
         .routes(routes!(audit_logs::list_audit_logs))
+        .routes(routes!(export::export_transactions))
+        .routes(routes!(export::export_budget))
         .routes(routes!(transactions::list_transactions))
         .routes(routes!(transactions::get_transaction, transactions::update_transaction))
         .split_for_parts();
@@ -122,11 +129,47 @@ pub fn build_router(state: AppState) -> Router {
         rest_and_spa = rest_and_spa.fallback_service(spa_service);
     }
 
+    let cors_origins: Vec<HeaderValue> = state
+        .config
+        .cors_allowed_origins
+        .iter()
+        .filter_map(|origin| match HeaderValue::from_str(origin) {
+            Ok(val) => Some(val),
+            Err(err) => {
+                tracing::warn!(origin = %origin, error = %err, "Ignoring invalid CORS origin");
+                None
+            }
+        })
+        .collect();
+
     // Apply gzip compression only to REST + SPA; keep /mcp uncompressed for SSE streaming.
     let compressed_app = rest_and_spa.layer(CompressionLayer::new());
 
-    Router::new()
+    let mut router = Router::new()
         .merge(crate::mcp::build_mcp_router(state))
-        .merge(compressed_app)
-        .layer(TraceLayer::new_for_http())
+        .merge(compressed_app);
+
+    if !cors_origins.is_empty() {
+        let cors = CorsLayer::new()
+            .allow_origin(AllowOrigin::list(cors_origins))
+            .allow_credentials(true)
+            .allow_methods([
+                Method::GET,
+                Method::POST,
+                Method::PUT,
+                Method::PATCH,
+                Method::DELETE,
+                Method::OPTIONS,
+            ])
+            .allow_headers([
+                header::AUTHORIZATION,
+                header::CONTENT_TYPE,
+                header::ACCEPT,
+                HeaderName::from_static("idempotency-key"),
+                HeaderName::from_static("mcp-session-id"),
+            ]);
+        router = router.layer(cors);
+    }
+
+    router.layer(TraceLayer::new_for_http())
 }

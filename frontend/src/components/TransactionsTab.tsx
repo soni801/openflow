@@ -11,6 +11,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Download,
   Loader2,
   Lock,
   RotateCcw,
@@ -556,6 +557,9 @@ export function TransactionsTab() {
     useState<PendingRuleProposal | null>(null);
   const [ruleBannerNotice, setRuleBannerNotice] = useState<string | null>(null);
   const [inlineError, setInlineError] = useState<string | null>(null);
+  const [exportingFormat, setExportingFormat] = useState<'csv' | 'json' | null>(
+    null,
+  );
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -715,6 +719,29 @@ export function TransactionsTab() {
     setDebouncedSearch('');
   }
 
+  async function handleExport(format: 'csv' | 'json') {
+    setInlineError(null);
+    setExportingFormat(format);
+    try {
+      await api.exportTransactions({
+        format,
+        account_id: accountId || undefined,
+        status: status !== 'all' ? status : undefined,
+        kind: kind !== 'all' ? kind : undefined,
+        category_id: categoryId || undefined,
+        uncategorized: reviewFilter === 'uncategorized' ? true : undefined,
+        needs_review: reviewFilter === 'needs_review' ? true : undefined,
+        date_from: dateFrom || undefined,
+        date_to: dateTo || undefined,
+        search: debouncedSearch || undefined,
+      });
+    } catch (error) {
+      setInlineError(getErrorMessage(error));
+    } finally {
+      setExportingFormat(null);
+    }
+  }
+
   function renderCategoryCell(tx: TransactionItem) {
     const isRowUpdating =
       quickUpdateMutation.isPending &&
@@ -836,14 +863,38 @@ export function TransactionsTab() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-xl font-semibold tracking-tight text-slate-50 sm:text-2xl">
-          Transactions
-        </h1>
-        <p className="mt-1 text-sm text-slate-400">
-          Browse synced pending and booked transactions, review suggestions, and
-          refine categories across your accounts.
-        </p>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div>
+          <h1 className="text-xl font-semibold tracking-tight text-slate-50 sm:text-2xl">
+            Transactions
+          </h1>
+          <p className="mt-1 text-sm text-slate-400">
+            Browse synced pending and booked transactions, review suggestions, and
+            refine categories across your accounts.
+          </p>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2">
+          {(['csv', 'json'] as const).map((format) => {
+            const isExporting = exportingFormat === format;
+            return (
+              <button
+                key={format}
+                type="button"
+                disabled={exportingFormat !== null}
+                onClick={() => void handleExport(format)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-900/80 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-800 disabled:opacity-60"
+              >
+                {isExporting ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-400" />
+                ) : (
+                  <Download className="h-3.5 w-3.5 text-slate-400" />
+                )}
+                <span>Export {format.toUpperCase()}</span>
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* Dismissible Rule Proposal Banner */}

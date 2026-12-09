@@ -613,6 +613,15 @@ async function parseErrorResponse(response: Response): Promise<ApiError> {
   }
 }
 
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').replace(
+  /\/+$/,
+  '',
+);
+
+function resolveApiUrl(path: string): string {
+  return API_BASE_URL ? `${API_BASE_URL}${path}` : path;
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
   if (init?.body !== undefined && !headers.has('Content-Type')) {
@@ -620,7 +629,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   }
   headers.set('Accept', 'application/json, application/problem+json');
 
-  const response = await fetch(path, {
+  const response = await fetch(resolveApiUrl(path), {
     ...init,
     credentials: 'include',
     headers,
@@ -640,6 +649,59 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   }
 
   return JSON.parse(text) as T;
+}
+
+function appendTransactionFilterParams(
+  searchParams: URLSearchParams,
+  params?: ListTransactionsParams,
+): void {
+  if (!params) return;
+  if (params.account_id) searchParams.set('account_id', params.account_id);
+  if (params.status) searchParams.set('status', params.status);
+  if (params.kind) searchParams.set('kind', params.kind);
+  if (params.category_id) searchParams.set('category_id', params.category_id);
+  if (params.uncategorized !== undefined) {
+    searchParams.set('uncategorized', String(params.uncategorized));
+  }
+  if (params.needs_review !== undefined) {
+    searchParams.set('needs_review', String(params.needs_review));
+  }
+  if (params.date_from) searchParams.set('date_from', params.date_from);
+  if (params.date_to) searchParams.set('date_to', params.date_to);
+  if (params.search) searchParams.set('search', params.search);
+}
+
+/**
+ * Fetches a file export endpoint and triggers a browser file download.
+ */
+async function downloadExport(
+  path: string,
+  fallbackFilename: string,
+): Promise<void> {
+  const response = await fetch(resolveApiUrl(path), {
+    credentials: 'include',
+  });
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response);
+  }
+
+  const disposition = response.headers.get('content-disposition') ?? '';
+  const match = disposition.match(/filename="?([^";\n]+)"?/i);
+  const filename = match?.[1]?.trim() || fallbackFilename;
+
+  const blob = await response.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const link = document.createElement('a');
+    link.href = objectUrl;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
 }
 
 export interface SpendingBreakdownItem {
@@ -805,19 +867,7 @@ export const api = {
   ): Promise<ListTransactionsResponse> => {
     const searchParams = new URLSearchParams();
     if (params) {
-      if (params.account_id) searchParams.set('account_id', params.account_id);
-      if (params.status) searchParams.set('status', params.status);
-      if (params.kind) searchParams.set('kind', params.kind);
-      if (params.category_id) searchParams.set('category_id', params.category_id);
-      if (params.uncategorized !== undefined) {
-        searchParams.set('uncategorized', String(params.uncategorized));
-      }
-      if (params.needs_review !== undefined) {
-        searchParams.set('needs_review', String(params.needs_review));
-      }
-      if (params.date_from) searchParams.set('date_from', params.date_from);
-      if (params.date_to) searchParams.set('date_to', params.date_to);
-      if (params.search) searchParams.set('search', params.search);
+      appendTransactionFilterParams(searchParams, params);
       if (params.cursor) searchParams.set('cursor', params.cursor);
       if (params.limit !== undefined) {
         searchParams.set('limit', String(params.limit));
@@ -826,6 +876,18 @@ export const api = {
     const qs = searchParams.toString();
     return request<ListTransactionsResponse>(
       `/api/v1/transactions${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  exportTransactions: (
+    params?: ListTransactionsParams & { format?: 'csv' | 'json' },
+  ): Promise<void> => {
+    const format = params?.format ?? 'csv';
+    const searchParams = new URLSearchParams({ format });
+    appendTransactionFilterParams(searchParams, params);
+    return downloadExport(
+      `/api/v1/export/transactions?${searchParams.toString()}`,
+      `openflow-transactions.${format}`,
     );
   },
 
@@ -1080,6 +1142,21 @@ export const api = {
     const qs = searchParams.toString();
     return request<ListAuditLogsResponse>(
       `/api/v1/audit-logs${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  exportBudget: (params?: {
+    format?: 'csv' | 'json';
+    period_date?: string;
+  }): Promise<void> => {
+    const format = params?.format ?? 'csv';
+    const searchParams = new URLSearchParams({ format });
+    if (params?.period_date) {
+      searchParams.set('period_date', params.period_date);
+    }
+    return downloadExport(
+      `/api/v1/export/budget?${searchParams.toString()}`,
+      `openflow-budget.${format}`,
     );
   },
 };

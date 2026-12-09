@@ -67,7 +67,7 @@ const ROADMAP_PHASES: RoadmapPhase[] = [
   {
     phase: 5,
     title: 'API & MCP',
-    status: 'active',
+    status: 'completed',
     summary:
       'Complete /api/v1/* endpoints, rmcp Streamable HTTP /mcp server (tools, resources, prompts), and audit_logs viewer.',
     exitCriteria: 'External MCP agents query budget and categorize via PATs.',
@@ -75,7 +75,7 @@ const ROADMAP_PHASES: RoadmapPhase[] = [
   {
     phase: 6,
     title: 'Polish & Apple Path',
-    status: 'upcoming',
+    status: 'completed',
     summary:
       'PWA offline read caching, CSV/JSON export, automated database backup script, and optional Tauri 2 or SwiftUI client.',
     exitCriteria: 'Daily-driver web/mobile PWA with native Apple expansion.',
@@ -425,7 +425,7 @@ export function OverviewTab({
           </div>
           <span className="inline-flex w-fit items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-300">
             <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-            Phase 5 Active
+            v1.0 Complete
           </span>
         </div>
 

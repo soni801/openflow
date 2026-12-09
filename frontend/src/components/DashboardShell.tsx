@@ -10,6 +10,7 @@ import {
   PieChart,
   Tags,
   Wallet,
+  WifiOff,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { type AuthUserResponse, api } from '../lib/api';
@@ -83,6 +84,9 @@ export function DashboardShell({ user, onSignedOut }: DashboardShellProps) {
   const [bankingBanner, setBankingBanner] = useState<BankingBanner | null>(
     initialRoute.banner,
   );
+  const [isOnline, setIsOnline] = useState(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true,
+  );
 
   useEffect(() => {
     if (initialRoute.shouldCleanUrl) {
@@ -90,9 +94,23 @@ export function DashboardShell({ user, onSignedOut }: DashboardShellProps) {
     }
   }, [initialRoute.shouldCleanUrl]);
 
+  useEffect(() => {
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
+
   const logoutMutation = useMutation({
     mutationFn: api.logout,
     onSettled: () => {
+      if (typeof window !== 'undefined' && 'caches' in window) {
+        void window.caches.delete('openflow-api-read-v1');
+      }
       onSignedOut();
     },
   });
@@ -200,6 +218,21 @@ export function DashboardShell({ user, onSignedOut }: DashboardShellProps) {
           </div>
         </div>
       </header>
+
+      {!isOnline && (
+        <div
+          role="status"
+          className="border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-amber-200 sm:px-6"
+        >
+          <div className="mx-auto flex max-w-6xl items-center gap-2">
+            <WifiOff className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+            <span>
+              Offline mode — showing cached read-only data. Edits and sync
+              require a connection.
+            </span>
+          </div>
+        </div>
+      )}
 
       <main className="mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-8">
         {activeTab === 'overview' && (

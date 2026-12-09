@@ -16,6 +16,7 @@ pub struct Config {
     pub enable_banking_sandbox: bool,
     pub sync_interval_hours: u64,
     pub consent_valid_days: i64,
+    pub cors_allowed_origins: Vec<String>,
 }
 
 fn optional_non_empty_env(name: &str) -> Option<String> {
@@ -92,6 +93,16 @@ impl Config {
             None => 90,
         };
 
+        let cors_allowed_origins = optional_non_empty_env("CORS_ALLOWED_ORIGINS")
+            .map(|raw| {
+                raw.split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+
         Ok(Self {
             host,
             port,
@@ -107,6 +118,7 @@ impl Config {
             enable_banking_sandbox,
             sync_interval_hours,
             consent_valid_days,
+            cors_allowed_origins,
         })
     }
 

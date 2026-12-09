@@ -9,6 +9,8 @@ import {
   ChevronRight,
   ChevronUp,
   Coins,
+  Download,
+  Loader2,
   Pencil,
   PieChart,
   Plus,
@@ -799,6 +801,9 @@ export function BudgetTab() {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [spendingGroupBy, setSpendingGroupBy] =
     useState<SpendingGroupBy>('category');
+  const [exportingFormat, setExportingFormat] = useState<'csv' | 'json' | null>(
+    null,
+  );
 
   const overviewQuery = useQuery({
     queryKey: ['budget', 'overview', selectedPeriodDate ?? 'current'],
@@ -887,6 +892,24 @@ export function BudgetTab() {
 
   function invalidateBudgetQueries() {
     void queryClient.invalidateQueries({ queryKey: ['budget'] });
+  }
+
+  async function handleExport(format: 'csv' | 'json') {
+    setBanner(null);
+    setExportingFormat(format);
+    try {
+      await api.exportBudget({
+        format,
+        period_date: selectedPeriodDate,
+      });
+    } catch (error) {
+      setBanner({
+        type: 'error',
+        message: getErrorMessage(error),
+      });
+    } finally {
+      setExportingFormat(null);
+    }
   }
 
   const refreshFxMutation = useMutation({
@@ -1420,6 +1443,27 @@ export function BudgetTab() {
               <span>Refresh FX</span>
             </button>
           </div>
+
+          {/* Export JSON & CSV */}
+          {(['json', 'csv'] as const).map((format) => {
+            const isExporting = exportingFormat === format;
+            return (
+              <button
+                key={format}
+                type="button"
+                disabled={exportingFormat !== null}
+                onClick={() => void handleExport(format)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-800/70 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-800 disabled:opacity-60"
+              >
+                {isExporting ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-400" />
+                ) : (
+                  <Download className="h-3.5 w-3.5 text-slate-400" />
+                )}
+                <span>Export {format.toUpperCase()}</span>
+              </button>
+            );
+          })}
 
           {/* Plan & Buckets Settings toggle */}
           <button
