@@ -35,7 +35,7 @@ pub struct RegisterRequest {
     pub base_currency: String,
 }
 
-fn default_currency() -> String {
+pub(crate) fn default_currency() -> String {
     "NOK".to_string()
 }
 
@@ -58,6 +58,7 @@ pub struct AuthUserResponse {
     pub auth_method: String,
     pub totp_enabled: bool,
     pub email_verified: bool,
+    pub is_admin: bool,
     #[serde(default)]
     pub verification_required: bool,
     pub scopes: Vec<String>,
@@ -108,6 +109,7 @@ struct UserRow {
     totp_secret_encrypted: Option<String>,
     totp_last_used_step: Option<i64>,
     email_verified_at: Option<chrono::DateTime<Utc>>,
+    is_admin: bool,
 }
 
 pub fn extract_user_agent(headers: &HeaderMap) -> Option<String> {
@@ -139,7 +141,7 @@ pub fn build_clear_cookie(secure: bool) -> Cookie<'static> {
         .build()
 }
 
-fn validate_currency(code: &str) -> Result<String, AppError> {
+pub(crate) fn validate_currency(code: &str) -> Result<String, AppError> {
     let trimmed = code.trim().to_ascii_uppercase();
     if trimmed.len() == 3 && trimmed.bytes().all(|b| b.is_ascii_uppercase()) {
         Ok(trimmed)
@@ -148,6 +150,86 @@ fn validate_currency(code: &str) -> Result<String, AppError> {
             "base_currency must be a 3-letter ISO 4217 currency code (e.g. NOK).".to_string(),
         ))
     }
+}
+
+pub(crate) async fn provision_new_user_defaults(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    user_id: Uuid,
+) -> Result<(), AppError> {
+    // Seed default 50/30/20 budget buckets
+    let needs_id: (Uuid,) = sqlx::query_as(
+        r#"
+        INSERT INTO budget_buckets (user_id, name, slug, target_percentage_bps, color, sort_order)
+        VALUES ($1, 'Needs', 'needs', 5000, '#3b82f6', 1)
+        RETURNING id
+        "#,
+    )
+    .bind(user_id)
+    .fetch_one(&mut **tx)
+    .await?;
+
+    let wants_id: (Uuid,) = sqlx::query_as(
+        r#"
+        INSERT INTO budget_buckets (user_id, name, slug, target_percentage_bps, color, sort_order)
+        VALUES ($1, 'Wants', 'wants', 3000, '#8b5cf6', 2)
+        RETURNING id
+        "#,
+    )
+    .bind(user_id)
+    .fetch_one(&mut **tx)
+    .await?;
+
+    let savings_id: (Uuid,) = sqlx::query_as(
+        r#"
+        INSERT INTO budget_buckets (user_id, name, slug, target_percentage_bps, color, sort_order)
+        VALUES ($1, 'Savings', 'savings', 2000, '#10b981', 3)
+        RETURNING id
+        "#,
+    )
+    .bind(user_id)
+    .fetch_one(&mut **tx)
+    .await?;
+
+    // Seed starter categories
+    let starter_categories: &[(&str, Option<Uuid>, &str, &str)] = &[
+        ("Housing & Utilities", Some(needs_id.0), "expense", "#3b82f6"),
+        ("Groceries", Some(needs_id.0), "expense", "#2563eb"),
+        ("Transportation", Some(needs_id.0), "expense", "#0284c7"),
+        ("Dining & Entertainment", Some(wants_id.0), "expense", "#8b5cf6"),
+        ("Shopping", Some(wants_id.0), "expense", "#a855f7"),
+        ("Savings & Investments", Some(savings_id.0), "expense", "#10b981"),
+        ("Salary & Income", None, "income", "#22c55e"),
+        ("Internal Transfer", None, "transfer", "#64748b"),
+    ];
+
+    for (name, bucket_id, kind, color) in starter_categories {
+        sqlx::query(
+            r#"
+            INSERT INTO categories (user_id, bucket_id, name, kind, color, is_system)
+            VALUES ($1, $2, $3, $4, $5, true)
+            "#,
+        )
+        .bind(user_id)
+        .bind(*bucket_id)
+        .bind(*name)
+        .bind(*kind)
+        .bind(*color)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    // Seed default active 50/30/20 budget plan
+    sqlx::query(
+        r#"
+        INSERT INTO budget_plans (user_id, name, is_active, cycle_start_day, income_basis, expected_monthly_income_minor)
+        VALUES ($1, 'Default 50/30/20 Plan', true, 1, 'fixed', 0)
+        "#,
+    )
+    .bind(user_id)
+    .execute(&mut **tx)
+    .await?;
+
+    Ok(())
 }
 
 async fn issue_email_action_token(
@@ -258,10 +340,19 @@ pub async fn register(
         ));
     }
 
+    sqlx::query("SELECT pg_advisory_xact_lock(84920147291042)")
+        .execute(&mut *tx)
+        .await?;
+
+    let has_any_users: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users)")
+        .fetch_one(&mut *tx)
+        .await?;
+    let is_admin = !has_any_users;
+
     let user_id: (Uuid,) = sqlx::query_as(
         r#"
-        INSERT INTO users (email, password_hash, display_name, base_currency)
-        VALUES ($1, $2, $3, $4)
+        INSERT INTO users (email, password_hash, display_name, base_currency, is_admin)
+        VALUES ($1, $2, $3, $4, $5)
         RETURNING id
         "#,
     )
@@ -269,82 +360,12 @@ pub async fn register(
     .bind(&password_hash)
     .bind(&display_name)
     .bind(&base_currency)
+    .bind(is_admin)
     .fetch_one(&mut *tx)
     .await?;
     let user_id = user_id.0;
 
-    // Seed default 50/30/20 budget buckets
-    let needs_id: (Uuid,) = sqlx::query_as(
-        r#"
-        INSERT INTO budget_buckets (user_id, name, slug, target_percentage_bps, color, sort_order)
-        VALUES ($1, 'Needs', 'needs', 5000, '#3b82f6', 1)
-        RETURNING id
-        "#,
-    )
-    .bind(user_id)
-    .fetch_one(&mut *tx)
-    .await?;
-
-    let wants_id: (Uuid,) = sqlx::query_as(
-        r#"
-        INSERT INTO budget_buckets (user_id, name, slug, target_percentage_bps, color, sort_order)
-        VALUES ($1, 'Wants', 'wants', 3000, '#8b5cf6', 2)
-        RETURNING id
-        "#,
-    )
-    .bind(user_id)
-    .fetch_one(&mut *tx)
-    .await?;
-
-    let savings_id: (Uuid,) = sqlx::query_as(
-        r#"
-        INSERT INTO budget_buckets (user_id, name, slug, target_percentage_bps, color, sort_order)
-        VALUES ($1, 'Savings', 'savings', 2000, '#10b981', 3)
-        RETURNING id
-        "#,
-    )
-    .bind(user_id)
-    .fetch_one(&mut *tx)
-    .await?;
-
-    // Seed starter categories
-    let starter_categories: &[(&str, Option<Uuid>, &str, &str)] = &[
-        ("Housing & Utilities", Some(needs_id.0), "expense", "#3b82f6"),
-        ("Groceries", Some(needs_id.0), "expense", "#2563eb"),
-        ("Transportation", Some(needs_id.0), "expense", "#0284c7"),
-        ("Dining & Entertainment", Some(wants_id.0), "expense", "#8b5cf6"),
-        ("Shopping", Some(wants_id.0), "expense", "#a855f7"),
-        ("Savings & Investments", Some(savings_id.0), "expense", "#10b981"),
-        ("Salary & Income", None, "income", "#22c55e"),
-        ("Internal Transfer", None, "transfer", "#64748b"),
-    ];
-
-    for (name, bucket_id, kind, color) in starter_categories {
-        sqlx::query(
-            r#"
-            INSERT INTO categories (user_id, bucket_id, name, kind, color, is_system)
-            VALUES ($1, $2, $3, $4, $5, true)
-            "#,
-        )
-        .bind(user_id)
-        .bind(*bucket_id)
-        .bind(*name)
-        .bind(*kind)
-        .bind(*color)
-        .execute(&mut *tx)
-        .await?;
-    }
-
-    // Seed default active 50/30/20 budget plan
-    sqlx::query(
-        r#"
-        INSERT INTO budget_plans (user_id, name, is_active, cycle_start_day, income_basis, expected_monthly_income_minor)
-        VALUES ($1, 'Default 50/30/20 Plan', true, 1, 'fixed', 0)
-        "#,
-    )
-    .bind(user_id)
-    .execute(&mut *tx)
-    .await?;
+    provision_new_user_defaults(&mut tx, user_id).await?;
 
     let verify_token = if state.mailer.is_some() {
         Some(issue_email_action_token(&mut tx, user_id, "verify_email", "of_ev_", Duration::hours(24)).await?)
@@ -374,6 +395,7 @@ pub async fn register(
                 auth_method: "pending_verification".to_string(),
                 totp_enabled: false,
                 email_verified: false,
+                is_admin,
                 verification_required: true,
                 scopes: vec![],
             }),
@@ -425,6 +447,7 @@ pub async fn register(
             auth_method: "session".to_string(),
             totp_enabled: false,
             email_verified: false,
+            is_admin,
             verification_required: false,
             scopes: VALID_SCOPES.iter().map(|s| (*s).to_string()).collect(),
         }),
@@ -467,7 +490,8 @@ pub async fn login(
             totp_enabled,
             totp_secret_encrypted,
             totp_last_used_step,
-            email_verified_at
+            email_verified_at,
+            is_admin
         FROM users
         WHERE email = $1
         "#,
@@ -609,6 +633,7 @@ pub async fn login(
             auth_method: "session".to_string(),
             totp_enabled: user.totp_enabled,
             email_verified: user.email_verified_at.is_some(),
+            is_admin: user.is_admin,
             verification_required: false,
             scopes: VALID_SCOPES.iter().map(|s| (*s).to_string()).collect(),
         }),
@@ -664,6 +689,7 @@ pub async fn me(auth: AuthContext) -> Json<AuthUserResponse> {
         auth_method: auth_method.to_string(),
         totp_enabled: auth.totp_enabled,
         email_verified: auth.email_verified,
+        is_admin: auth.is_admin,
         verification_required: false,
         scopes: auth.scopes,
     })

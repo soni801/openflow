@@ -188,6 +188,11 @@ export function DashboardShell({
               <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-emerald-300">
                 {user.base_currency}
               </span>
+              {user.is_admin && (
+                <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-slate-300">
+                  Admin
+                </span>
+              )}
             </div>
 
             <a
@@ -348,6 +353,7 @@ export function DashboardShell({
         {activeTab === 'security' && (
           <SecurityTab
             userEmail={user.email}
+            isAdmin={user.is_admin}
             onSignedOut={() => {
               if (typeof window !== 'undefined' && 'caches' in window) {
                 void window.caches.delete('openflow-api-read-v1');

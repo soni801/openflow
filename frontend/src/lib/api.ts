@@ -24,6 +24,7 @@ export interface AuthUserResponse {
   scopes: string[];
   totp_enabled: boolean;
   email_verified: boolean;
+  is_admin: boolean;
   verification_required?: boolean;
 }
 
@@ -53,6 +54,42 @@ export interface MessageResponse {
 export interface ResetPasswordRequest {
   token: string;
   new_password: string;
+}
+
+export interface InvitationSummary {
+  id: string;
+  email: string;
+  status: 'pending' | 'accepted' | 'revoked' | 'expired' | string;
+  invited_by_name: string;
+  expires_at: string;
+  accepted_at: string | null;
+  revoked_at: string | null;
+  created_at: string;
+}
+
+export interface CreateInvitationRequest {
+  email: string;
+  expires_in_days?: number;
+}
+
+export interface CreateInvitationResponse {
+  invitation: InvitationSummary;
+  invite_url: string;
+  email_sent: boolean;
+  email_error: string | null;
+}
+
+export interface InvitationPreviewResponse {
+  email: string;
+  invited_by_name: string;
+  expires_at: string;
+}
+
+export interface AcceptInvitationRequest {
+  token: string;
+  display_name: string;
+  password: string;
+  base_currency: string;
 }
 
 export interface RegisterRequest {
@@ -905,6 +942,36 @@ export const api = {
     request<MessageResponse>('/api/v1/auth/reset-password', {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+
+  validateInvitation: (token: string): Promise<InvitationPreviewResponse> =>
+    request<InvitationPreviewResponse>('/api/v1/auth/invitations/validate', {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+    }),
+
+  acceptInvitation: (
+    payload: AcceptInvitationRequest,
+  ): Promise<AuthUserResponse> =>
+    request<AuthUserResponse>('/api/v1/auth/invitations/accept', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  listInvitations: (): Promise<InvitationSummary[]> =>
+    request<InvitationSummary[]>('/api/v1/admin/invitations'),
+
+  createInvitation: (
+    payload: CreateInvitationRequest,
+  ): Promise<CreateInvitationResponse> =>
+    request<CreateInvitationResponse>('/api/v1/admin/invitations', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  revokeInvitation: (id: string): Promise<void> =>
+    request<void>(`/api/v1/admin/invitations/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
     }),
 
   getMe: (): Promise<AuthUserResponse> =>

@@ -8,10 +8,16 @@ import {
   Loader2,
   Mail,
   ShieldCheck,
+  UserPlus,
   Wallet,
 } from 'lucide-react';
 import { type FormEvent, useEffect, useRef, useState } from 'react';
-import { ApiError, type AuthUserResponse, api } from '../lib/api';
+import {
+  ApiError,
+  type AuthUserResponse,
+  type InvitationPreviewResponse,
+  api,
+} from '../lib/api';
 
 type AuthMode =
   | 'signin'
@@ -19,7 +25,8 @@ type AuthMode =
   | 'verify-pending'
   | 'forgot-password'
   | 'reset-password'
-  | 'verify-token';
+  | 'verify-token'
+  | 'accept-invite';
 
 const TOTP_REQUIRED_ERROR_TYPE = 'https://openflow.local/errors/totp-required';
 const EMAIL_NOT_VERIFIED_ERROR_TYPE =
@@ -41,6 +48,8 @@ interface AuthViewProps {
   onVerifyHandled?: () => void;
   initialResetToken?: string | null;
   onResetComplete?: () => void;
+  initialInviteToken?: string | null;
+  onInviteHandled?: () => void;
 }
 
 function getErrorMessage(error: unknown): string {
@@ -59,15 +68,19 @@ export function AuthView({
   onVerifyHandled,
   initialResetToken,
   onResetComplete,
+  initialInviteToken,
+  onInviteHandled,
 }: AuthViewProps) {
   const [mode, setMode] = useState<AuthMode>(() => {
     if (initialResetToken) return 'reset-password';
+    if (initialInviteToken) return 'accept-invite';
     if (initialVerifyToken) return 'verify-token';
     return 'signin';
   });
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmResetPassword, setConfirmResetPassword] = useState('');
+  const [confirmInvitePassword, setConfirmInvitePassword] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [baseCurrency, setBaseCurrency] = useState('NOK');
   const [requiresTotp, setRequiresTotp] = useState(false);
@@ -76,9 +89,13 @@ export function AuthView({
   const [recoveryCode, setRecoveryCode] = useState('');
   const [pendingEmail, setPendingEmail] = useState('');
   const [needsEmailVerification, setNeedsEmailVerification] = useState(false);
+  const [invitePreview, setInvitePreview] =
+    useState<InvitationPreviewResponse | null>(null);
+  const [inviteLoading, setInviteLoading] = useState(Boolean(initialInviteToken));
   const [clientError, setClientError] = useState<string | null>(null);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
   const verifyProcessedRef = useRef<string | null>(null);
+  const inviteProcessedRef = useRef<string | null>(null);
 
   const authConfigQuery = useQuery({
     queryKey: ['auth', 'config'],
@@ -115,6 +132,34 @@ export function AuthView({
       cancelled = true;
     };
   }, [initialVerifyToken, onVerifyHandled]);
+
+  useEffect(() => {
+    if (!initialInviteToken) return;
+    if (inviteProcessedRef.current === initialInviteToken) return;
+    inviteProcessedRef.current = initialInviteToken;
+
+    let cancelled = false;
+    setInviteLoading(true);
+    void api
+      .validateInvitation(initialInviteToken)
+      .then((preview) => {
+        if (cancelled) return;
+        setInvitePreview(preview);
+        setInviteLoading(false);
+        setClientError(null);
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        setInviteLoading(false);
+        setClientError(getErrorMessage(error));
+        setMode('signin');
+        onInviteHandled?.();
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [initialInviteToken, onInviteHandled]);
 
   const loginMutation = useMutation({
     mutationFn: api.login,
@@ -206,12 +251,27 @@ export function AuthView({
     },
   });
 
+  const acceptInvitationMutation = useMutation({
+    mutationFn: api.acceptInvitation,
+    onSuccess: (user) => {
+      setPassword('');
+      setConfirmInvitePassword('');
+      setInvitePreview(null);
+      onInviteHandled?.();
+      onAuthenticated(user);
+    },
+    onError: (error) => {
+      setClientError(getErrorMessage(error));
+    },
+  });
+
   const isPending =
     loginMutation.isPending ||
     registerMutation.isPending ||
     resendMutation.isPending ||
     forgotPasswordMutation.isPending ||
-    resetPasswordMutation.isPending;
+    resetPasswordMutation.isPending ||
+    acceptInvitationMutation.isPending;
 
   const activeError =
     clientError ??
@@ -234,6 +294,7 @@ export function AuthView({
     resendMutation.reset();
     forgotPasswordMutation.reset();
     resetPasswordMutation.reset();
+    acceptInvitationMutation.reset();
   }
 
   function switchMode(nextMode: AuthMode) {
@@ -283,6 +344,33 @@ export function AuthView({
       resetPasswordMutation.mutate({
         token: initialResetToken,
         new_password: password,
+      });
+      return;
+    }
+
+    if (mode === 'accept-invite') {
+      if (!initialInviteToken || !invitePreview) {
+        setClientError('Invitation link is missing or invalid.');
+        return;
+      }
+      const trimmedInviteName = displayName.trim();
+      if (!trimmedInviteName) {
+        setClientError('Please enter a display name.');
+        return;
+      }
+      if (password.length < 10 || password.length > 128) {
+        setClientError('Password must be between 10 and 128 characters.');
+        return;
+      }
+      if (password !== confirmInvitePassword) {
+        setClientError('Passwords do not match.');
+        return;
+      }
+      acceptInvitationMutation.mutate({
+        token: initialInviteToken,
+        display_name: trimmedInviteName,
+        password,
+        base_currency: baseCurrency,
       });
       return;
     }
@@ -351,8 +439,11 @@ export function AuthView({
   }
 
   const emailEnabled = authConfigQuery.data?.email_enabled ?? false;
+  const allowRegistration = authConfigQuery.data?.allow_registration ?? true;
   const showModeTabs =
-    !requiresTotp && (mode === 'signin' || mode === 'register');
+    !requiresTotp &&
+    allowRegistration &&
+    (mode === 'signin' || mode === 'register');
 
   return (
     <div className="flex min-h-screen flex-col items-center justify-center bg-slate-950 px-4 py-12">
@@ -470,6 +561,32 @@ export function AuthView({
             </div>
           )}
 
+          {mode === 'accept-invite' && inviteLoading && (
+            <div className="flex items-center justify-center gap-2.5 py-8 text-sm text-slate-300">
+              <Loader2 className="h-4 w-4 animate-spin text-emerald-400" />
+              <span>Validating your invitation…</span>
+            </div>
+          )}
+
+          {mode === 'accept-invite' && !inviteLoading && invitePreview && (
+            <div className="mb-5 flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-400">
+                <UserPlus className="h-5 w-5" />
+              </div>
+              <div>
+                <h2 className="text-base font-semibold text-slate-50">
+                  You&apos;re Invited
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-400">
+                  <span className="font-medium text-slate-200">
+                    {invitePreview.invited_by_name}
+                  </span>{' '}
+                  invited you to join OpenFlow.
+                </p>
+              </div>
+            </div>
+          )}
+
           {infoMessage && (
             <div
               role="status"
@@ -557,7 +674,9 @@ export function AuthView({
             </div>
           )}
 
-          {mode !== 'verify-pending' && mode !== 'verify-token' && (
+          {mode !== 'verify-pending' &&
+            mode !== 'verify-token' &&
+            !(mode === 'accept-invite' && (inviteLoading || !invitePreview)) && (
             <form onSubmit={handleSubmit} className="space-y-4" noValidate>
               {requiresTotp ? (
                 <>
@@ -782,6 +901,148 @@ export function AuthView({
                     <span>Back to Sign In</span>
                   </button>
                 </>
+              ) : mode === 'accept-invite' && invitePreview ? (
+                <>
+                  <div>
+                    <label
+                      htmlFor="auth-invite-email"
+                      className="mb-1.5 block text-xs font-medium uppercase tracking-wider text-slate-400"
+                    >
+                      Invited Email
+                    </label>
+                    <input
+                      id="auth-invite-email"
+                      type="email"
+                      value={invitePreview.email}
+                      disabled
+                      className="w-full rounded-lg border border-slate-800 bg-slate-950/50 px-3.5 py-2.5 text-sm text-slate-400"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="auth-invite-display-name"
+                      className="mb-1.5 block text-xs font-medium uppercase tracking-wider text-slate-400"
+                    >
+                      Display Name
+                    </label>
+                    <input
+                      id="auth-invite-display-name"
+                      type="text"
+                      autoComplete="name"
+                      autoFocus
+                      required
+                      value={displayName}
+                      onChange={(e) => setDisplayName(e.target.value)}
+                      placeholder="Ola Nordmann"
+                      disabled={isPending}
+                      className="w-full rounded-lg border border-slate-700/80 bg-slate-950/70 px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 disabled:opacity-60"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="mb-1.5 flex items-center justify-between">
+                      <label
+                        htmlFor="auth-invite-password"
+                        className="block text-xs font-medium uppercase tracking-wider text-slate-400"
+                      >
+                        Password
+                      </label>
+                      <span className="text-xs text-slate-500">
+                        Min. 10 characters
+                      </span>
+                    </div>
+                    <input
+                      id="auth-invite-password"
+                      type="password"
+                      autoComplete="new-password"
+                      required
+                      minLength={10}
+                      maxLength={128}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="••••••••••••"
+                      disabled={isPending}
+                      className="w-full rounded-lg border border-slate-700/80 bg-slate-950/70 px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 disabled:opacity-60"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="auth-invite-password-confirm"
+                      className="mb-1.5 block text-xs font-medium uppercase tracking-wider text-slate-400"
+                    >
+                      Confirm Password
+                    </label>
+                    <input
+                      id="auth-invite-password-confirm"
+                      type="password"
+                      autoComplete="new-password"
+                      required
+                      minLength={10}
+                      maxLength={128}
+                      value={confirmInvitePassword}
+                      onChange={(e) => setConfirmInvitePassword(e.target.value)}
+                      placeholder="Repeat password"
+                      disabled={isPending}
+                      className="w-full rounded-lg border border-slate-700/80 bg-slate-950/70 px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 disabled:opacity-60"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="auth-invite-currency"
+                      className="mb-1.5 block text-xs font-medium uppercase tracking-wider text-slate-400"
+                    >
+                      Base Currency
+                    </label>
+                    <select
+                      id="auth-invite-currency"
+                      value={baseCurrency}
+                      onChange={(e) => setBaseCurrency(e.target.value)}
+                      disabled={isPending}
+                      className="w-full rounded-lg border border-slate-700/80 bg-slate-950/70 px-3.5 py-2.5 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 disabled:opacity-60"
+                    >
+                      {CURRENCY_OPTIONS.map((currency) => (
+                        <option key={currency.code} value={currency.code}>
+                          {currency.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={isPending}
+                    className="mt-2 flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-emerald-400 focus:outline-none focus:ring-2 focus:ring-emerald-400/40 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {acceptInvitationMutation.isPending ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        <span>Creating account…</span>
+                      </>
+                    ) : (
+                      <>
+                        <span>Accept Invitation &amp; Create Account</span>
+                        <ArrowRight className="h-4 w-4" />
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInvitePreview(null);
+                      onInviteHandled?.();
+                      handleBackToSignIn();
+                    }}
+                    disabled={isPending}
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-400 transition hover:text-slate-200 disabled:opacity-60"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                    <span>Back to Sign In</span>
+                  </button>
+                </>
               ) : (
                 <>
                   {mode === 'register' && (
@@ -913,6 +1174,12 @@ export function AuthView({
                       </>
                     )}
                   </button>
+
+                  {mode === 'signin' && !allowRegistration && (
+                    <p className="pt-1 text-center text-xs text-slate-500">
+                      New accounts are invite-only on this server.
+                    </p>
+                  )}
                 </>
               )}
             </form>

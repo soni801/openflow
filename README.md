@@ -113,7 +113,7 @@ SQLx database migrations in `backend/migrations/` run automatically on container
 
 ### 4. Create Your Account & Lock Down Registration
 
-1. Open `https://budget.example.com` and register your account(s).
+1. Open `https://budget.example.com` and register the first account (the first registered user automatically becomes an **Admin**).
 2. Immediately open the **Security** tab, enable **Two-Factor Authentication (2FA)**, and save your 8 one-time recovery codes in a password manager.
 3. Disable public sign-ups in `.env` and recreate the app container:
 
@@ -124,6 +124,8 @@ SQLx database migrations in `backend/migrations/` run automatically on container
    ```bash
    docker compose up -d openflow
    ```
+
+4. To onboard additional users (such as family members) while keeping `ALLOW_REGISTRATION=false`, invite them by email from **Security → User Invitations**. When SMTP is configured, OpenFlow emails them a one-time invitation link (`/?invite=...`); otherwise you can copy and share the generated link manually.
 
 ---
 
@@ -166,6 +168,7 @@ Manage account security in the **Security** tab after signing in:
 
 - **Two-Factor Authentication (TOTP):** Standard RFC 6238 HMAC-SHA1 (6 digits, 30s period) via QR code or manual Base32 secret, with replay protection (`totp_last_used_step`) and **8 single-use recovery codes** (`XXXX-XXXX`).
 - **Email Verification & Password Reset (Optional SMTP):** When `SMTP_HOST` is configured, new registrations receive a 24-hour verification link (`/?verify_email=...`) and users can request a 30-minute password reset link (`/?reset_password=...`) from the Sign In screen. Resetting a password revokes all active sessions while keeping any configured 2FA enabled.
+- **Admin Role & User Invitations:** The first registered user is automatically granted `is_admin = true`. Admins can create, inspect, and revoke single-use, email-bound invitations (`Security → User Invitations`), allowing invited users to register via `/?invite=...` even when `ALLOW_REGISTRATION=false`. Invited accounts have their email automatically marked verified.
 - **Password Management:** Argon2id password hashing (10–128 characters) with option to sign out all other active sessions on password change.
 - **Active Sessions:** Inspect active browser/device sessions (`User-Agent`, IP address, created/last-seen/expiry timestamps) and revoke individual sessions, all other sessions, or all sessions.
 - **Hardening Built In:** HTTP-only `SameSite=Lax` cookies, CSRF `Origin` / `Sec-Fetch-Site` validation on cookie-authenticated mutations (plus `Origin` DNS-rebinding protection on `/mcp`), sliding-window rate limiting on login and registration, strict CSP/security headers, and `audit_logs` tracking.
@@ -177,6 +180,13 @@ If you lose both your authenticator device and all recovery codes on your self-h
 ```bash
 docker compose exec postgres psql -U "${POSTGRES_USER:-openflow}" -d "${POSTGRES_DB:-openflow}" -c \
   "UPDATE users SET totp_enabled = false, totp_secret_encrypted = NULL, totp_enabled_at = NULL, totp_last_used_step = NULL WHERE email = 'you@example.com';"
+```
+
+To promote or demote an admin directly in PostgreSQL:
+
+```bash
+docker compose exec postgres psql -U "${POSTGRES_USER:-openflow}" -d "${POSTGRES_DB:-openflow}" -c \
+  "UPDATE users SET is_admin = true WHERE email = 'you@example.com';"
 ```
 
 ---

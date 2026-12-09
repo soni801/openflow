@@ -44,6 +44,7 @@ fn is_sensitive_path(path: &str) -> bool {
         || path.starts_with("/api/v1/tokens/")
         || path.starts_with("/api/v1/auth/")
         || path.starts_with("/api/v1/security/")
+        || path.starts_with("/api/v1/admin/")
 }
 
 /// Axum middleware providing `Idempotency-Key` replay & payload-conflict protection on mutating routes.
@@ -237,6 +238,8 @@ mod tests {
         assert!(is_sensitive_path("/api/v1/security/totp/setup"));
         assert!(is_sensitive_path("/api/v1/security/totp/confirm"));
         assert!(is_sensitive_path("/api/v1/auth/login"));
+        assert!(is_sensitive_path("/api/v1/auth/invitations/accept"));
+        assert!(is_sensitive_path("/api/v1/admin/invitations"));
         assert!(is_sensitive_path("/api/v1/tokens"));
         assert!(is_sensitive_path("/api/v1/tokens/123"));
 

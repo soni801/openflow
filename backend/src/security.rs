@@ -22,6 +22,7 @@ const DEFAULT_MAX_LOGIN_PER_IP: usize = 20;
 const DEFAULT_MAX_REGISTER_PER_IP: usize = 5;
 const DEFAULT_MAX_EMAIL_ACTION_PER_EMAIL: usize = 3;
 const DEFAULT_MAX_EMAIL_ACTION_PER_IP: usize = 5;
+const DEFAULT_MAX_INVITE_LOOKUP_PER_IP: usize = 20;
 const MAX_TRACKED_BUCKETS: usize = 1024;
 
 /// Extracts the remote client IP, optionally honoring proxy headers when `TRUST_PROXY=true`.
@@ -78,6 +79,7 @@ pub struct AuthRateLimiter {
     max_register_per_ip: usize,
     max_email_action_per_email: usize,
     max_email_action_per_ip: usize,
+    max_invite_lookup_per_ip: usize,
     buckets: Mutex<HashMap<String, VecDeque<Instant>>>,
 }
 
@@ -106,6 +108,7 @@ impl AuthRateLimiter {
             max_register_per_ip,
             max_email_action_per_email: DEFAULT_MAX_EMAIL_ACTION_PER_EMAIL,
             max_email_action_per_ip: DEFAULT_MAX_EMAIL_ACTION_PER_IP,
+            max_invite_lookup_per_ip: DEFAULT_MAX_INVITE_LOOKUP_PER_IP,
             buckets: Mutex::new(HashMap::new()),
         }
     }
@@ -222,6 +225,28 @@ impl AuthRateLimiter {
 
         buckets.entry(ip_key).or_default().push_back(now);
         buckets.entry(email_key).or_default().push_back(now);
+        Ok(())
+    }
+
+    pub fn check_invite_lookup(&self, client_ip: &str) -> Result<(), AppError> {
+        let now = Instant::now();
+        let cutoff = now.checked_sub(self.window).unwrap_or(now);
+        let ip_key = format!("invite_lookup:ip:{client_ip}");
+
+        let mut buckets = self
+            .buckets
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        Self::prune_if_oversized(&mut buckets, cutoff);
+
+        let queue = buckets.entry(ip_key).or_default();
+        Self::prune_queue(queue, cutoff);
+        if queue.len() >= self.max_invite_lookup_per_ip {
+            return Err(AppError::TooManyRequests(
+                "Too many invitation checks. Please try again later.".to_string(),
+            ));
+        }
+        queue.push_back(now);
         Ok(())
     }
 }
@@ -545,5 +570,18 @@ mod tests {
             validate_origin_and_fetch_site(&Method::POST, "/mcp", &HeaderMap::new(), &allowed)
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn rate_limiter_enforces_invite_lookup_limit() {
+        let limiter = AuthRateLimiter::default();
+        for _ in 0..DEFAULT_MAX_INVITE_LOOKUP_PER_IP {
+            assert!(limiter.check_invite_lookup("203.0.113.42").is_ok());
+        }
+        assert!(matches!(
+            limiter.check_invite_lookup("203.0.113.42"),
+            Err(AppError::TooManyRequests(_))
+        ));
+        assert!(limiter.check_invite_lookup("203.0.113.43").is_ok());
     }
 }

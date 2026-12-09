@@ -77,6 +77,22 @@ impl Mailer {
         Ok(())
     }
 
+    pub async fn send_invitation_email(
+        &self,
+        to_email: &str,
+        inviter_name: &str,
+        raw_token: &str,
+        expires_in_days: i64,
+    ) -> Result<(), AppError> {
+        let message =
+            self.build_invitation_message(to_email, inviter_name, raw_token, expires_in_days)?;
+        self.transport.send(message).await.map_err(|err| {
+            tracing::error!(error = %err, to = %to_email, "Failed to send invitation email");
+            AppError::Internal("Failed to send invitation email.".to_string())
+        })?;
+        Ok(())
+    }
+
     fn build_verification_message(
         &self,
         to_email: &str,
@@ -195,6 +211,67 @@ If you did not request a password reset, you can ignore this email.\n"
             )
             .map_err(|err| AppError::Internal(format!("Failed to build password reset email: {err}")))
     }
+
+    fn build_invitation_message(
+        &self,
+        to_email: &str,
+        inviter_name: &str,
+        raw_token: &str,
+        expires_in_days: i64,
+    ) -> Result<Message, AppError> {
+        let to_mailbox: Mailbox = to_email
+            .parse()
+            .map_err(|_| AppError::BadRequest("Invalid recipient email address.".to_string()))?;
+        let link = build_action_link(&self.public_base_url, "invite", raw_token);
+        let safe_inviter = escape_html(inviter_name);
+        let safe_link = escape_html(&link);
+        let day_word = if expires_in_days == 1 { "day" } else { "days" };
+
+        let text_body = format!(
+            "Hi,\n\n\
+{inviter_name} invited you to create an OpenFlow account.\n\n\
+Open the link below to set up your account:\n\n\
+{link}\n\n\
+This invitation expires in {expires_in_days} {day_word}. If you did not expect this invitation, you can ignore this email.\n"
+        );
+
+        let html_body = format!(
+            r#"<!DOCTYPE html>
+<html lang="en">
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #0f172a; color: #e2e8f0; padding: 24px;">
+  <div style="max-width: 520px; margin: 0 auto; background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 24px;">
+    <h2 style="margin: 0 0 12px; color: #f8fafc;">You're invited to join OpenFlow</h2>
+    <p style="margin: 0 0 16px; line-height: 1.5;"><strong>{safe_inviter}</strong> invited you to create an OpenFlow account.</p>
+    <p style="margin: 0 0 20px;">
+      <a href="{safe_link}" style="display: inline-block; background: #10b981; color: #020617; font-weight: 600; text-decoration: none; padding: 10px 18px; border-radius: 8px;">Create Your Account</a>
+    </p>
+    <p style="margin: 0 0 8px; font-size: 13px; color: #94a3b8;">Or copy this link into your browser:</p>
+    <p style="margin: 0 0 16px; font-size: 12px; word-break: break-all; color: #cbd5e1;">{safe_link}</p>
+    <p style="margin: 0; font-size: 12px; color: #94a3b8;">This invitation expires in {expires_in_days} {day_word}. If you were not expecting this invitation, you can safely ignore this message.</p>
+  </div>
+</body>
+</html>"#
+        );
+
+        Message::builder()
+            .from(self.from.clone())
+            .to(to_mailbox)
+            .subject("You're invited to join OpenFlow")
+            .multipart(
+                MultiPart::alternative()
+                    .singlepart(
+                        SinglePart::builder()
+                            .header(ContentType::TEXT_PLAIN)
+                            .body(text_body),
+                    )
+                    .singlepart(
+                        SinglePart::builder()
+                            .header(ContentType::TEXT_HTML)
+                            .body(html_body),
+                    ),
+            )
+            .map_err(|err| AppError::Internal(format!("Failed to build invitation email: {err}")))
+    }
 }
 
 pub fn escape_html(input: &str) -> String {
@@ -269,5 +346,15 @@ mod tests {
             .replace("=\r\n", "");
         assert!(reset_raw.contains("Reset your OpenFlow password"));
         assert!(reset_raw.contains("reset_password=3Dof_pr_tok456") || reset_raw.contains("reset_password=of_pr_tok456"));
+
+        let invite_msg = mailer
+            .build_invitation_message("guest@example.com", "Admin <Boss>", "of_inv_tok789", 7)
+            .unwrap();
+        let invite_raw = String::from_utf8(invite_msg.formatted())
+            .unwrap()
+            .replace("=\r\n", "");
+        assert!(invite_raw.contains("You're invited to join OpenFlow"));
+        assert!(invite_raw.contains("invite=3Dof_inv_tok789") || invite_raw.contains("invite=of_inv_tok789"));
+        assert!(invite_raw.contains("Admin &lt;Boss&gt;"));
     }
 }

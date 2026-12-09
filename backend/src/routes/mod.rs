@@ -7,6 +7,7 @@ pub mod budget;
 pub mod categories;
 pub mod export;
 pub mod health;
+pub mod invitations;
 pub mod recurring;
 pub mod rules;
 pub mod security;
@@ -79,6 +80,13 @@ pub fn build_router(state: AppState) -> Router {
         .routes(routes!(auth::resend_verification))
         .routes(routes!(auth::forgot_password))
         .routes(routes!(auth::reset_password))
+        .routes(routes!(invitations::validate_invitation))
+        .routes(routes!(invitations::accept_invitation))
+        .routes(routes!(
+            invitations::list_invitations,
+            invitations::create_invitation
+        ))
+        .routes(routes!(invitations::revoke_invitation))
         .routes(routes!(tokens::list_tokens, tokens::create_token))
         .routes(routes!(tokens::revoke_token))
         .routes(routes!(security::get_security_status))

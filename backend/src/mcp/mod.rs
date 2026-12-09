@@ -193,6 +193,7 @@ mod tests {
             token_id: Some(token_id),
             totp_enabled: false,
             email_verified: true,
+            is_admin: true,
             scopes: vec!["read:budget".to_string()],
         };
 
@@ -203,6 +204,7 @@ mod tests {
             Err(AppError::Forbidden(_))
         ));
         assert!(auth.require_session().is_err());
+        assert!(auth.require_admin_session().is_err());
     }
 
     #[test]

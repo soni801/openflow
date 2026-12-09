@@ -93,6 +93,11 @@ async fn run_scheduler_tick(state: &AppState) {
     )
     .execute(&state.db)
     .await;
+    let _ = sqlx::query(
+        "DELETE FROM user_invitations WHERE (revoked_at IS NOT NULL AND revoked_at < now() - interval '30 days') OR (accepted_at IS NULL AND expires_at < now() - interval '30 days')",
+    )
+    .execute(&state.db)
+    .await;
 
     if state.enable_banking.is_none() {
         return;

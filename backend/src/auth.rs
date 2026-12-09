@@ -54,6 +54,7 @@ pub struct AuthContext {
     pub token_id: Option<Uuid>,
     pub totp_enabled: bool,
     pub email_verified: bool,
+    pub is_admin: bool,
     pub scopes: Vec<String>,
 }
 
@@ -98,6 +99,17 @@ impl AuthContext {
             ))
         }
     }
+
+    pub fn require_admin_session(&self) -> Result<(), AppError> {
+        self.require_session()?;
+        if self.is_admin {
+            Ok(())
+        } else {
+            Err(AppError::Forbidden(
+                "Administrator privileges are required for this action.".to_string(),
+            ))
+        }
+    }
 }
 
 #[derive(sqlx::FromRow)]
@@ -109,6 +121,7 @@ struct SessionLookupRow {
     base_currency: String,
     totp_enabled: bool,
     email_verified_at: Option<chrono::DateTime<chrono::Utc>>,
+    is_admin: bool,
 }
 
 #[derive(sqlx::FromRow)]
@@ -120,6 +133,7 @@ struct TokenLookupRow {
     base_currency: String,
     totp_enabled: bool,
     email_verified_at: Option<chrono::DateTime<chrono::Utc>>,
+    is_admin: bool,
     scopes: Vec<String>,
 }
 
@@ -139,6 +153,7 @@ pub async fn authenticate_bearer_token(
             TRIM(u.base_currency) AS base_currency,
             u.totp_enabled,
             u.email_verified_at,
+            u.is_admin,
             t.scopes
         FROM api_tokens t
         JOIN users u ON u.id = t.user_id
@@ -173,6 +188,7 @@ pub async fn authenticate_bearer_token(
         token_id: Some(row.token_id),
         totp_enabled: row.totp_enabled,
         email_verified: row.email_verified_at.is_some(),
+        is_admin: row.is_admin,
         scopes: row.scopes,
     })
 }
@@ -191,7 +207,8 @@ pub async fn authenticate_session_cookie(
             u.display_name,
             TRIM(u.base_currency) AS base_currency,
             u.totp_enabled,
-            u.email_verified_at
+            u.email_verified_at,
+            u.is_admin
         FROM sessions s
         JOIN users u ON u.id = s.user_id
         WHERE s.token_hash = $1
@@ -229,6 +246,7 @@ pub async fn authenticate_session_cookie(
         token_id: None,
         totp_enabled: r.totp_enabled,
         email_verified: r.email_verified_at.is_some(),
+        is_admin: r.is_admin,
         scopes: VALID_SCOPES.iter().map(|s| (*s).to_string()).collect(),
     }))
 }

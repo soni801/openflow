@@ -9,21 +9,24 @@ import { getErrorMessage } from './lib/format';
 interface InitialEmailTokens {
   verifyToken: string | null;
   resetToken: string | null;
+  inviteToken: string | null;
 }
 
 function readInitialEmailTokens(): InitialEmailTokens {
   if (typeof window === 'undefined') {
-    return { verifyToken: null, resetToken: null };
+    return { verifyToken: null, resetToken: null, inviteToken: null };
   }
   const params = new URLSearchParams(window.location.search);
   const verifyToken = params.get('verify_email');
   const resetToken = params.get('reset_password');
-  if (verifyToken !== null || resetToken !== null) {
+  const inviteToken = params.get('invite');
+  if (verifyToken !== null || resetToken !== null || inviteToken !== null) {
     window.history.replaceState({}, '', window.location.pathname);
   }
   return {
     verifyToken: verifyToken?.trim() || null,
     resetToken: resetToken?.trim() || null,
+    inviteToken: inviteToken?.trim() || null,
   };
 }
 
@@ -35,6 +38,9 @@ export function App() {
   );
   const [resetToken, setResetToken] = useState<string | null>(
     initialTokens.resetToken,
+  );
+  const [inviteToken, setInviteToken] = useState<string | null>(
+    initialTokens.inviteToken,
   );
   const [emailNotice, setEmailNotice] = useState<{
     variant: 'success' | 'error';
@@ -92,6 +98,15 @@ export function App() {
     };
   }, [user, verifyToken, queryClient]);
 
+  useEffect(() => {
+    if (!user || !inviteToken) return;
+    setEmailNotice({
+      variant: 'error',
+      message: `You opened an invitation link while already signed in as ${user.email}. Sign out first to accept an invitation.`,
+    });
+    setInviteToken(null);
+  }, [user, inviteToken]);
+
   function handleAuthenticated(authenticatedUser: AuthUserResponse) {
     queryClient.setQueryData(['auth', 'me'], authenticatedUser);
   }
@@ -99,6 +114,7 @@ export function App() {
   function handleSignedOut() {
     queryClient.setQueryData(['auth', 'me'], null);
     queryClient.removeQueries({ queryKey: ['tokens'] });
+    queryClient.removeQueries({ queryKey: ['admin', 'invitations'] });
   }
 
   if (meQuery.isLoading) {
@@ -133,6 +149,8 @@ export function App() {
       <AuthView
         initialVerifyToken={verifyToken}
         onVerifyHandled={() => setVerifyToken(null)}
+        initialInviteToken={inviteToken}
+        onInviteHandled={() => setInviteToken(null)}
         onAuthenticated={handleAuthenticated}
       />
     );

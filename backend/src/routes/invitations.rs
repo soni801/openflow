@@ -1,0 +1,577 @@
+use axum::{
+    Json,
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
+};
+use axum_extra::extract::cookie::CookieJar;
+use chrono::{DateTime, Duration, Utc};
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+use uuid::Uuid;
+
+use crate::{
+    auth::{AppState, AuthContext, VALID_SCOPES},
+    crypto::{generate_random_token, hash_password, sha256_hex},
+    error::AppError,
+    routes::auth::{
+        AuthUserResponse, MAX_PASSWORD_LEN, MIN_PASSWORD_LEN, build_session_cookie,
+        default_currency, extract_user_agent, provision_new_user_defaults, validate_currency,
+    },
+    security::ClientIp,
+};
+
+fn default_invite_expires_days() -> i64 {
+    7
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct InvitationSummary {
+    pub id: Uuid,
+    pub email: String,
+    pub status: String,
+    pub invited_by_name: String,
+    pub expires_at: DateTime<Utc>,
+    pub accepted_at: Option<DateTime<Utc>>,
+    pub revoked_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateInvitationRequest {
+    pub email: String,
+    #[serde(default = "default_invite_expires_days")]
+    pub expires_in_days: i64,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CreateInvitationResponse {
+    pub invitation: InvitationSummary,
+    pub invite_url: String,
+    pub email_sent: bool,
+    pub email_error: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct ValidateInvitationRequest {
+    pub token: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct InvitationPreviewResponse {
+    pub email: String,
+    pub invited_by_name: String,
+    pub expires_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct AcceptInvitationRequest {
+    pub token: String,
+    pub display_name: String,
+    pub password: String,
+    #[serde(default = "default_currency")]
+    pub base_currency: String,
+}
+
+#[derive(sqlx::FromRow)]
+struct InvitationRow {
+    id: Uuid,
+    email: String,
+    invited_by_name: String,
+    expires_at: DateTime<Utc>,
+    accepted_at: Option<DateTime<Utc>>,
+    revoked_at: Option<DateTime<Utc>>,
+    created_at: DateTime<Utc>,
+}
+
+impl InvitationRow {
+    fn into_summary(self, now: DateTime<Utc>) -> InvitationSummary {
+        let status = if self.accepted_at.is_some() {
+            "accepted"
+        } else if self.revoked_at.is_some() {
+            "revoked"
+        } else if self.expires_at <= now {
+            "expired"
+        } else {
+            "pending"
+        };
+
+        InvitationSummary {
+            id: self.id,
+            email: self.email,
+            status: status.to_string(),
+            invited_by_name: self.invited_by_name,
+            expires_at: self.expires_at,
+            accepted_at: self.accepted_at,
+            revoked_at: self.revoked_at,
+            created_at: self.created_at,
+        }
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/admin/invitations",
+    tag = "Admin",
+    security(("cookie_auth" = [])),
+    responses(
+        (status = 200, description = "List recent user invitations", body = [InvitationSummary]),
+        (status = 401, description = "Unauthorized", body = crate::error::ProblemDetails),
+        (status = 403, description = "Admin session required", body = crate::error::ProblemDetails)
+    )
+)]
+pub async fn list_invitations(
+    State(state): State<AppState>,
+    auth: AuthContext,
+) -> Result<Json<Vec<InvitationSummary>>, AppError> {
+    auth.require_admin_session()?;
+
+    let rows = sqlx::query_as::<_, InvitationRow>(
+        r#"
+        SELECT
+            i.id,
+            i.email,
+            u.display_name AS invited_by_name,
+            i.expires_at,
+            i.accepted_at,
+            i.revoked_at,
+            i.created_at
+        FROM user_invitations i
+        JOIN users u ON u.id = i.invited_by_user_id
+        ORDER BY i.created_at DESC
+        LIMIT 100
+        "#,
+    )
+    .fetch_all(&state.db)
+    .await?;
+
+    let now = Utc::now();
+    Ok(Json(
+        rows.into_iter().map(|r| r.into_summary(now)).collect(),
+    ))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/admin/invitations",
+    tag = "Admin",
+    security(("cookie_auth" = [])),
+    request_body = CreateInvitationRequest,
+    responses(
+        (status = 201, description = "Invitation created", body = CreateInvitationResponse),
+        (status = 400, description = "Invalid email or expiry", body = crate::error::ProblemDetails),
+        (status = 401, description = "Unauthorized", body = crate::error::ProblemDetails),
+        (status = 403, description = "Admin session required", body = crate::error::ProblemDetails),
+        (status = 409, description = "User with email already exists", body = crate::error::ProblemDetails)
+    )
+)]
+pub async fn create_invitation(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Json(req): Json<CreateInvitationRequest>,
+) -> Result<(StatusCode, Json<CreateInvitationResponse>), AppError> {
+    auth.require_admin_session()?;
+
+    let email = req.email.trim().to_lowercase();
+    if email.len() < 5
+        || !email.contains('@')
+        || email.chars().any(char::is_whitespace)
+        || email.parse::<lettre::message::Mailbox>().is_err()
+    {
+        return Err(AppError::BadRequest(
+            "Please provide a valid email address.".to_string(),
+        ));
+    }
+
+    if !(1..=30).contains(&req.expires_in_days) {
+        return Err(AppError::BadRequest(
+            "expires_in_days must be between 1 and 30.".to_string(),
+        ));
+    }
+
+    let mut tx = state.db.begin().await?;
+
+    let existing_user: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM users WHERE email = $1")
+        .bind(&email)
+        .fetch_optional(&mut *tx)
+        .await?;
+    if existing_user.is_some() {
+        return Err(AppError::Conflict(
+            "An account with this email already exists.".to_string(),
+        ));
+    }
+
+    // Revoke any previous pending invitations for this email
+    sqlx::query(
+        r#"
+        UPDATE user_invitations
+        SET revoked_at = now()
+        WHERE email = $1 AND accepted_at IS NULL AND revoked_at IS NULL
+        "#,
+    )
+    .bind(&email)
+    .execute(&mut *tx)
+    .await?;
+
+    let (raw_token, _, token_hash) = generate_random_token("of_inv_");
+    let expires_at = Utc::now() + Duration::days(req.expires_in_days);
+
+    let (inv_id, created_at): (Uuid, DateTime<Utc>) = sqlx::query_as(
+        r#"
+        INSERT INTO user_invitations (email, token_hash, invited_by_user_id, expires_at)
+        VALUES ($1, $2, $3, $4)
+        RETURNING id, created_at
+        "#,
+    )
+    .bind(&email)
+    .bind(&token_hash)
+    .bind(auth.user_id)
+    .bind(expires_at)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO audit_logs (user_id, actor_type, actor_id, action, entity_type, entity_id, diff)
+        VALUES ($1, 'user', $1, 'admin.invitation_created', 'user_invitation', $2, $3)
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(inv_id)
+    .bind(serde_json::json!({
+        "email": email,
+        "expires_in_days": req.expires_in_days,
+    }))
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    let invite_url =
+        crate::services::email::build_action_link(&state.config.public_base_url, "invite", &raw_token);
+
+    let (email_sent, email_error) = if let Some(mailer) = state.mailer.as_ref() {
+        match mailer
+            .send_invitation_email(&email, &auth.display_name, &raw_token, req.expires_in_days)
+            .await
+        {
+            Ok(()) => (true, None),
+            Err(_) => (
+                false,
+                Some(
+                    "Invitation created, but sending the email failed. Copy and share the invite link manually."
+                        .to_string(),
+                ),
+            ),
+        }
+    } else {
+        (false, None)
+    };
+
+    Ok((
+        StatusCode::CREATED,
+        Json(CreateInvitationResponse {
+            invitation: InvitationSummary {
+                id: inv_id,
+                email,
+                status: "pending".to_string(),
+                invited_by_name: auth.display_name,
+                expires_at,
+                accepted_at: None,
+                revoked_at: None,
+                created_at,
+            },
+            invite_url,
+            email_sent,
+            email_error,
+        }),
+    ))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/v1/admin/invitations/{id}",
+    tag = "Admin",
+    security(("cookie_auth" = [])),
+    params(
+        ("id" = Uuid, Path, description = "Invitation ID")
+    ),
+    responses(
+        (status = 204, description = "Invitation revoked"),
+        (status = 401, description = "Unauthorized", body = crate::error::ProblemDetails),
+        (status = 403, description = "Admin session required", body = crate::error::ProblemDetails),
+        (status = 404, description = "Invitation not found", body = crate::error::ProblemDetails),
+        (status = 409, description = "Invitation already accepted or revoked", body = crate::error::ProblemDetails)
+    )
+)]
+pub async fn revoke_invitation(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, AppError> {
+    auth.require_admin_session()?;
+
+    let mut tx = state.db.begin().await?;
+
+    let revoked_email: Option<String> = sqlx::query_scalar(
+        r#"
+        UPDATE user_invitations
+        SET revoked_at = now()
+        WHERE id = $1 AND accepted_at IS NULL AND revoked_at IS NULL
+        RETURNING email
+        "#,
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let Some(email) = revoked_email else {
+        let existing: Option<(Option<DateTime<Utc>>, Option<DateTime<Utc>>)> = sqlx::query_as(
+            "SELECT accepted_at, revoked_at FROM user_invitations WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        return match existing {
+            None => Err(AppError::NotFound("Invitation not found.".to_string())),
+            Some(_) => Err(AppError::Conflict(
+                "Invitation has already been accepted or revoked.".to_string(),
+            )),
+        };
+    };
+
+    sqlx::query(
+        r#"
+        INSERT INTO audit_logs (user_id, actor_type, actor_id, action, entity_type, entity_id, diff)
+        VALUES ($1, 'user', $1, 'admin.invitation_revoked', 'user_invitation', $2, $3)
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(id)
+    .bind(serde_json::json!({ "email": email }))
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/invitations/validate",
+    tag = "Auth",
+    request_body = ValidateInvitationRequest,
+    responses(
+        (status = 200, description = "Invitation is valid", body = InvitationPreviewResponse),
+        (status = 400, description = "Invalid, revoked, or expired invitation", body = crate::error::ProblemDetails),
+        (status = 429, description = "Too many invitation checks", body = crate::error::ProblemDetails)
+    )
+)]
+pub async fn validate_invitation(
+    State(state): State<AppState>,
+    client_ip: ClientIp,
+    Json(req): Json<ValidateInvitationRequest>,
+) -> Result<Json<InvitationPreviewResponse>, AppError> {
+    state.auth_rate_limiter.check_invite_lookup(&client_ip.0)?;
+
+    let trimmed = req.token.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::BadRequest(
+            "This invitation link is invalid, revoked, or has expired.".to_string(),
+        ));
+    }
+
+    let token_hash = sha256_hex(trimmed);
+    let row: Option<(String, String, DateTime<Utc>)> = sqlx::query_as(
+        r#"
+        SELECT i.email, u.display_name, i.expires_at
+        FROM user_invitations i
+        JOIN users u ON u.id = i.invited_by_user_id
+        WHERE i.token_hash = $1
+          AND i.accepted_at IS NULL
+          AND i.revoked_at IS NULL
+          AND i.expires_at > now()
+          AND NOT EXISTS (SELECT 1 FROM users eu WHERE eu.email = i.email)
+        "#,
+    )
+    .bind(&token_hash)
+    .fetch_optional(&state.db)
+    .await?;
+
+    let Some((email, invited_by_name, expires_at)) = row else {
+        return Err(AppError::BadRequest(
+            "This invitation link is invalid, revoked, or has expired.".to_string(),
+        ));
+    };
+
+    Ok(Json(InvitationPreviewResponse {
+        email,
+        invited_by_name,
+        expires_at,
+    }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/invitations/accept",
+    tag = "Auth",
+    request_body = AcceptInvitationRequest,
+    responses(
+        (status = 201, description = "Account created from invitation and signed in", body = AuthUserResponse),
+        (status = 400, description = "Invalid input or expired invitation", body = crate::error::ProblemDetails),
+        (status = 409, description = "Email already registered", body = crate::error::ProblemDetails),
+        (status = 429, description = "Too many registration attempts", body = crate::error::ProblemDetails)
+    )
+)]
+pub async fn accept_invitation(
+    State(state): State<AppState>,
+    client_ip: ClientIp,
+    headers: HeaderMap,
+    jar: CookieJar,
+    Json(req): Json<AcceptInvitationRequest>,
+) -> Result<(StatusCode, CookieJar, Json<AuthUserResponse>), AppError> {
+    state.auth_rate_limiter.check_register(&client_ip.0)?;
+
+    let trimmed_token = req.token.trim();
+    if trimmed_token.is_empty() {
+        return Err(AppError::BadRequest(
+            "This invitation link is invalid, revoked, or has expired.".to_string(),
+        ));
+    }
+
+    let display_name = req.display_name.trim().to_string();
+    if display_name.is_empty() {
+        return Err(AppError::BadRequest(
+            "Display name is required.".to_string(),
+        ));
+    }
+    if req.password.len() < MIN_PASSWORD_LEN {
+        return Err(AppError::BadRequest(format!(
+            "Password must be at least {MIN_PASSWORD_LEN} characters long."
+        )));
+    }
+    if req.password.len() > MAX_PASSWORD_LEN {
+        return Err(AppError::BadRequest(format!(
+            "Password cannot exceed {MAX_PASSWORD_LEN} characters."
+        )));
+    }
+    let base_currency = validate_currency(&req.base_currency)?;
+    let password_hash = hash_password(&req.password)?;
+    let token_hash = sha256_hex(trimmed_token);
+
+    let mut tx = state.db.begin().await?;
+
+    let locked_invite: Option<(Uuid, String, Uuid)> = sqlx::query_as(
+        r#"
+        SELECT id, email, invited_by_user_id
+        FROM user_invitations
+        WHERE token_hash = $1
+          AND accepted_at IS NULL
+          AND revoked_at IS NULL
+          AND expires_at > now()
+        FOR UPDATE
+        "#,
+    )
+    .bind(&token_hash)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let Some((inv_id, email, inviter_id)) = locked_invite else {
+        return Err(AppError::BadRequest(
+            "This invitation link is invalid, revoked, or has expired.".to_string(),
+        ));
+    };
+
+    let existing_user: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM users WHERE email = $1")
+        .bind(&email)
+        .fetch_optional(&mut *tx)
+        .await?;
+    if existing_user.is_some() {
+        return Err(AppError::Conflict(
+            "An account with this email already exists.".to_string(),
+        ));
+    }
+
+    let (user_id,): (Uuid,) = sqlx::query_as(
+        r#"
+        INSERT INTO users (email, password_hash, display_name, base_currency, email_verified_at, is_admin)
+        VALUES ($1, $2, $3, $4, now(), false)
+        RETURNING id
+        "#,
+    )
+    .bind(&email)
+    .bind(&password_hash)
+    .bind(&display_name)
+    .bind(&base_currency)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    provision_new_user_defaults(&mut tx, user_id).await?;
+
+    let updated = sqlx::query(
+        r#"
+        UPDATE user_invitations
+        SET accepted_at = now(), accepted_user_id = $2
+        WHERE id = $1 AND accepted_at IS NULL AND revoked_at IS NULL
+        "#,
+    )
+    .bind(inv_id)
+    .bind(user_id)
+    .execute(&mut *tx)
+    .await?;
+
+    if updated.rows_affected() != 1 {
+        return Err(AppError::BadRequest(
+            "This invitation link is invalid, revoked, or has expired.".to_string(),
+        ));
+    }
+
+    let (session_token, _, session_hash) = generate_random_token("of_sess_");
+    let expires_at = Utc::now() + Duration::days(30);
+    let user_agent = extract_user_agent(&headers);
+    sqlx::query(
+        r#"
+        INSERT INTO sessions (user_id, token_hash, expires_at, user_agent, ip_address)
+        VALUES ($1, $2, $3, $4, $5)
+        "#,
+    )
+    .bind(user_id)
+    .bind(&session_hash)
+    .bind(expires_at)
+    .bind(&user_agent)
+    .bind(&client_ip.0)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO audit_logs (user_id, actor_type, actor_id, action, entity_type, entity_id, diff)
+        VALUES ($1, 'user', $1, 'auth.invitation_accepted', 'user_invitation', $2, $3)
+        "#,
+    )
+    .bind(user_id)
+    .bind(inv_id)
+    .bind(serde_json::json!({ "invited_by_user_id": inviter_id }))
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    let jar = jar.add(build_session_cookie(session_token, state.config.cookie_secure));
+    Ok((
+        StatusCode::CREATED,
+        jar,
+        Json(AuthUserResponse {
+            id: user_id,
+            email,
+            display_name,
+            base_currency,
+            auth_method: "session".to_string(),
+            totp_enabled: false,
+            email_verified: true,
+            is_admin: false,
+            verification_required: false,
+            scopes: VALID_SCOPES.iter().map(|s| (*s).to_string()).collect(),
+        }),
+    ))
+}
