@@ -110,12 +110,17 @@ pub async fn list_audit_logs(
         }
     };
 
-    let entity_type_filter = query
+    let entity_types_filter: Option<Vec<String>> = query
         .entity_type
         .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
+        .map(|raw| {
+            raw.split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect::<Vec<String>>()
+        })
+        .filter(|list| !list.is_empty());
 
     let action_filter = query
         .action
@@ -158,7 +163,7 @@ pub async fn list_audit_logs(
            AND u.id = al.actor_id
         WHERE al.user_id = $1
           AND ($2::TEXT IS NULL OR al.actor_type = $2)
-          AND ($3::TEXT IS NULL OR al.entity_type = $3)
+          AND ($3::TEXT[] IS NULL OR al.entity_type = ANY($3))
           AND ($4::TEXT IS NULL OR al.action = $4)
           AND (
               $5::TIMESTAMPTZ IS NULL
@@ -170,7 +175,7 @@ pub async fn list_audit_logs(
     )
     .bind(auth.user_id)
     .bind(actor_type_filter)
-    .bind(entity_type_filter)
+    .bind(entity_types_filter)
     .bind(action_filter)
     .bind(cursor_ts)
     .bind(cursor_id)
@@ -264,12 +269,17 @@ pub async fn list_admin_audit_logs(
         }
     };
 
-    let entity_type_filter = query
+    let entity_types_filter: Option<Vec<String>> = query
         .entity_type
         .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
+        .map(|raw| {
+            raw.split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect::<Vec<String>>()
+        })
+        .filter(|list| !list.is_empty());
 
     let action_filter = query
         .action
@@ -323,7 +333,7 @@ pub async fn list_admin_audit_logs(
            AND actor_u.id = al.actor_id
         WHERE ($1::UUID IS NULL OR al.user_id = $1)
           AND ($2::TEXT IS NULL OR al.actor_type = $2)
-          AND ($3::TEXT IS NULL OR al.entity_type = $3)
+          AND ($3::TEXT[] IS NULL OR al.entity_type = ANY($3))
           AND ($4::TEXT IS NULL OR al.action = $4)
           AND (
               $5::TIMESTAMPTZ IS NULL
@@ -335,7 +345,7 @@ pub async fn list_admin_audit_logs(
     )
     .bind(query.user_id)
     .bind(actor_type_filter)
-    .bind(entity_type_filter)
+    .bind(entity_types_filter)
     .bind(action_filter)
     .bind(cursor_ts)
     .bind(cursor_id)
