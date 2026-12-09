@@ -150,27 +150,12 @@ pub async fn get_plan(
     Ok(Json(BudgetPlanAndBucketsResponse { plan, buckets }))
 }
 
-#[utoipa::path(
-    patch,
-    path = "/api/v1/budget/plan",
-    tag = "Budget",
-    security(("bearer_auth" = []), ("cookie_auth" = [])),
-    request_body = UpdateBudgetPlanRequest,
-    responses(
-        (status = 200, description = "Budget plan updated", body = BudgetPlanSummary),
-        (status = 400, description = "Invalid plan input", body = crate::error::ProblemDetails),
-        (status = 401, description = "Unauthorized", body = crate::error::ProblemDetails),
-        (status = 403, description = "Insufficient scope", body = crate::error::ProblemDetails)
-    )
-)]
-pub async fn update_plan(
-    State(state): State<AppState>,
-    auth: AuthContext,
-    Json(req): Json<UpdateBudgetPlanRequest>,
-) -> Result<Json<BudgetPlanSummary>, AppError> {
-    auth.require_scope("write:budget")?;
-
-    let existing = ensure_active_plan(&state.db, auth.user_id).await?;
+pub async fn update_budget_plan_for_user(
+    db: &sqlx::PgPool,
+    auth: &AuthContext,
+    req: UpdateBudgetPlanRequest,
+) -> Result<BudgetPlanSummary, AppError> {
+    let existing = ensure_active_plan(db, auth.user_id).await?;
 
     let next_name = match req.name {
         Some(n) => {
@@ -234,7 +219,7 @@ pub async fn update_plan(
         None => existing.rolling_avg_months,
     };
 
-    let mut tx = state.db.begin().await?;
+    let mut tx = db.begin().await?;
     let updated = sqlx::query_as::<_, BudgetPlanSummary>(
         r#"
         UPDATE budget_plans
@@ -280,6 +265,29 @@ pub async fn update_plan(
     .await?;
 
     tx.commit().await?;
+    Ok(updated)
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/v1/budget/plan",
+    tag = "Budget",
+    security(("bearer_auth" = []), ("cookie_auth" = [])),
+    request_body = UpdateBudgetPlanRequest,
+    responses(
+        (status = 200, description = "Budget plan updated", body = BudgetPlanSummary),
+        (status = 400, description = "Invalid plan input", body = crate::error::ProblemDetails),
+        (status = 401, description = "Unauthorized", body = crate::error::ProblemDetails),
+        (status = 403, description = "Insufficient scope", body = crate::error::ProblemDetails)
+    )
+)]
+pub async fn update_plan(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Json(req): Json<UpdateBudgetPlanRequest>,
+) -> Result<Json<BudgetPlanSummary>, AppError> {
+    auth.require_scope("write:budget")?;
+    let updated = update_budget_plan_for_user(&state.db, &auth, req).await?;
     Ok(Json(updated))
 }
 

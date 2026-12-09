@@ -179,6 +179,29 @@ async fn fetch_rule_by_id(
     Ok(row.into())
 }
 
+pub async fn query_rules(
+    db: &PgPool,
+    user_id: Uuid,
+) -> Result<Vec<CategorizationRuleResponse>, AppError> {
+    let rows = sqlx::query_as::<_, RuleDbRow>(
+        r#"
+        SELECT r.id, r.name, r.source, r.priority, r.is_active, r.conditions,
+               r.target_category_id, c.name AS target_category_name, c.color AS target_category_color,
+               r.target_kind, r.confidence_score, r.hit_count, r.override_count,
+               r.last_matched_at, r.created_at
+        FROM categorization_rules r
+        LEFT JOIN categories c ON c.id = r.target_category_id
+        WHERE r.user_id = $1
+        ORDER BY r.priority ASC, r.created_at ASC
+        "#,
+    )
+    .bind(user_id)
+    .fetch_all(db)
+    .await?;
+
+    Ok(rows.into_iter().map(Into::into).collect())
+}
+
 #[utoipa::path(
     get,
     path = "/api/v1/categorization-rules",
@@ -195,45 +218,15 @@ pub async fn list_rules(
     auth: AuthContext,
 ) -> Result<Json<Vec<CategorizationRuleResponse>>, AppError> {
     auth.require_any_scope(&["read:transactions", "read:budget"])?;
-
-    let rows = sqlx::query_as::<_, RuleDbRow>(
-        r#"
-        SELECT r.id, r.name, r.source, r.priority, r.is_active, r.conditions,
-               r.target_category_id, c.name AS target_category_name, c.color AS target_category_color,
-               r.target_kind, r.confidence_score, r.hit_count, r.override_count,
-               r.last_matched_at, r.created_at
-        FROM categorization_rules r
-        LEFT JOIN categories c ON c.id = r.target_category_id
-        WHERE r.user_id = $1
-        ORDER BY r.priority ASC, r.created_at ASC
-        "#,
-    )
-    .bind(auth.user_id)
-    .fetch_all(&state.db)
-    .await?;
-
-    Ok(Json(rows.into_iter().map(Into::into).collect()))
+    let rules = query_rules(&state.db, auth.user_id).await?;
+    Ok(Json(rules))
 }
 
-#[utoipa::path(
-    post,
-    path = "/api/v1/categorization-rules",
-    tag = "Categorization Rules",
-    security(("bearer_auth" = []), ("cookie_auth" = [])),
-    request_body = CreateRuleRequest,
-    responses(
-        (status = 201, description = "Categorization rule created", body = CreateRuleResponse),
-        (status = 400, description = "Invalid rule definition", body = crate::error::ProblemDetails),
-        (status = 401, description = "Unauthorized", body = crate::error::ProblemDetails)
-    )
-)]
-pub async fn create_rule(
-    State(state): State<AppState>,
-    auth: AuthContext,
-    Json(req): Json<CreateRuleRequest>,
-) -> Result<(StatusCode, Json<CreateRuleResponse>), AppError> {
-    auth.require_scope("write:transactions")?;
-
+pub async fn create_rule_for_user(
+    db: &PgPool,
+    auth: &AuthContext,
+    req: CreateRuleRequest,
+) -> Result<CreateRuleResponse, AppError> {
     let name = req.name.trim().to_string();
     if name.is_empty() {
         return Err(AppError::BadRequest("Rule name is required.".to_string()));
@@ -253,7 +246,7 @@ pub async fn create_rule(
     let conditions_json = serde_json::to_value(&conditions)
         .map_err(|e| AppError::Internal(format!("Failed to serialize conditions: {e}")))?;
 
-    let mut tx = state.db.begin().await?;
+    let mut tx = db.begin().await?;
     if let Some(cat_id) = req.target_category_id {
         ensure_category_owned(&mut tx, auth.user_id, cat_id).await?;
     }
@@ -302,14 +295,14 @@ pub async fn create_rule(
     tx.commit().await?;
 
     let backfill = if req.apply_to_existing {
-        let summary = run_categorization_for_user(&state.db, auth.user_id).await?;
+        let summary = run_categorization_for_user(db, auth.user_id).await?;
         if let Some(source_tx_id) = req.source_transaction_id {
             let matched_for_rule: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM transactions WHERE user_id = $1 AND matched_rule_id = $2",
             )
             .bind(auth.user_id)
             .bind(rule_id)
-            .fetch_one(&state.db)
+            .fetch_one(db)
             .await?;
 
             let _ = sqlx::query(
@@ -328,7 +321,7 @@ pub async fn create_rule(
             .bind(matched_for_rule as i32)
             .bind(auth.user_id)
             .bind(source_tx_id)
-            .execute(&state.db)
+            .execute(db)
             .await;
         }
         Some(summary)
@@ -336,8 +329,30 @@ pub async fn create_rule(
         None
     };
 
-    let rule = fetch_rule_by_id(&state.db, auth.user_id, rule_id).await?;
-    Ok((StatusCode::CREATED, Json(CreateRuleResponse { rule, backfill })))
+    let rule = fetch_rule_by_id(db, auth.user_id, rule_id).await?;
+    Ok(CreateRuleResponse { rule, backfill })
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/categorization-rules",
+    tag = "Categorization Rules",
+    security(("bearer_auth" = []), ("cookie_auth" = [])),
+    request_body = CreateRuleRequest,
+    responses(
+        (status = 201, description = "Categorization rule created", body = CreateRuleResponse),
+        (status = 400, description = "Invalid rule definition", body = crate::error::ProblemDetails),
+        (status = 401, description = "Unauthorized", body = crate::error::ProblemDetails)
+    )
+)]
+pub async fn create_rule(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Json(req): Json<CreateRuleRequest>,
+) -> Result<(StatusCode, Json<CreateRuleResponse>), AppError> {
+    auth.require_scope("write:transactions")?;
+    let res = create_rule_for_user(&state.db, &auth, req).await?;
+    Ok((StatusCode::CREATED, Json(res)))
 }
 
 #[utoipa::path(

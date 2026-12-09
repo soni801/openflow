@@ -642,6 +642,64 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return JSON.parse(text) as T;
 }
 
+export interface SpendingBreakdownItem {
+  key: string;
+  label: string;
+  id: string | null;
+  bucket_name: string | null;
+  color: string | null;
+  spent_minor: number;
+  share_bps: number;
+  transaction_count: number;
+}
+
+export interface SpendingBreakdownResponse {
+  base_currency: string;
+  date_from: string;
+  date_to: string;
+  group_by: string;
+  total_spent_minor: number;
+  transaction_count: number;
+  items: SpendingBreakdownItem[];
+}
+
+export interface CashflowTrendPoint {
+  period_start: string;
+  period_end: string;
+  label: string;
+  income_minor: number;
+  expense_minor: number;
+  net_cashflow_minor: number;
+  savings_rate_bps: number | null;
+  transaction_count: number;
+}
+
+export interface CashflowTrendsResponse {
+  base_currency: string;
+  months: number;
+  points: CashflowTrendPoint[];
+  average_income_minor: number;
+  average_expense_minor: number;
+  average_net_cashflow_minor: number;
+}
+
+export interface AuditLogItem {
+  id: string;
+  actor_type: string;
+  actor_id: string | null;
+  actor_label: string | null;
+  action: string;
+  entity_type: string;
+  entity_id: string | null;
+  diff: unknown;
+  created_at: string;
+}
+
+export interface ListAuditLogsResponse {
+  items: AuditLogItem[];
+  next_cursor: string | null;
+}
+
 export const api = {
   getHealth: (): Promise<HealthResponse> =>
     request<HealthResponse>('/api/v1/health'),
@@ -945,4 +1003,83 @@ export const api = {
     request<void>(`/api/v1/recurring-items/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }),
+
+  getSpendingBreakdown: (params?: {
+    period_date?: string;
+    date_from?: string;
+    date_to?: string;
+    group_by?: 'category' | 'bucket' | 'merchant';
+    include_pending?: boolean;
+  }): Promise<SpendingBreakdownResponse> => {
+    const searchParams = new URLSearchParams();
+    if (params?.period_date) {
+      searchParams.set('period_date', params.period_date);
+    }
+    if (params?.date_from) {
+      searchParams.set('date_from', params.date_from);
+    }
+    if (params?.date_to) {
+      searchParams.set('date_to', params.date_to);
+    }
+    if (params?.group_by) {
+      searchParams.set('group_by', params.group_by);
+    }
+    if (params?.include_pending !== undefined) {
+      searchParams.set('include_pending', String(params.include_pending));
+    }
+    const qs = searchParams.toString();
+    return request<SpendingBreakdownResponse>(
+      `/api/v1/analytics/spending-breakdown${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  getCashflowTrends: (params?: {
+    months?: number;
+    period_date?: string;
+    include_pending?: boolean;
+  }): Promise<CashflowTrendsResponse> => {
+    const searchParams = new URLSearchParams();
+    if (params?.months !== undefined) {
+      searchParams.set('months', String(params.months));
+    }
+    if (params?.period_date) {
+      searchParams.set('period_date', params.period_date);
+    }
+    if (params?.include_pending !== undefined) {
+      searchParams.set('include_pending', String(params.include_pending));
+    }
+    const qs = searchParams.toString();
+    return request<CashflowTrendsResponse>(
+      `/api/v1/analytics/cashflow-trends${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  listAuditLogs: (params?: {
+    actor_type?: string;
+    entity_type?: string;
+    action?: string;
+    cursor?: string;
+    limit?: number;
+  }): Promise<ListAuditLogsResponse> => {
+    const searchParams = new URLSearchParams();
+    if (params?.actor_type) {
+      searchParams.set('actor_type', params.actor_type);
+    }
+    if (params?.entity_type) {
+      searchParams.set('entity_type', params.entity_type);
+    }
+    if (params?.action) {
+      searchParams.set('action', params.action);
+    }
+    if (params?.cursor) {
+      searchParams.set('cursor', params.cursor);
+    }
+    if (params?.limit !== undefined) {
+      searchParams.set('limit', String(params.limit));
+    }
+    const qs = searchParams.toString();
+    return request<ListAuditLogsResponse>(
+      `/api/v1/audit-logs${qs ? `?${qs}` : ''}`,
+    );
+  },
 };

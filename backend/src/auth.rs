@@ -38,6 +38,7 @@ pub struct AppState {
 pub enum ActorType {
     User,
     ApiToken,
+    Mcp,
 }
 
 #[derive(Clone, Debug)]
@@ -79,6 +80,7 @@ impl AuthContext {
         match self.actor_type {
             ActorType::User => ("user", self.user_id),
             ActorType::ApiToken => ("api_token", self.token_id.unwrap_or(self.user_id)),
+            ActorType::Mcp => ("mcp", self.token_id.unwrap_or(self.user_id)),
         }
     }
 
@@ -111,6 +113,138 @@ struct TokenLookupRow {
     scopes: Vec<String>,
 }
 
+pub async fn authenticate_bearer_token(
+    db: &PgPool,
+    raw_token: &str,
+    actor_type: ActorType,
+) -> Result<AuthContext, AppError> {
+    let token_hash = sha256_hex(raw_token.trim());
+    let row = sqlx::query_as::<_, TokenLookupRow>(
+        r#"
+        SELECT
+            t.id AS token_id,
+            u.id AS user_id,
+            u.email,
+            u.display_name,
+            TRIM(u.base_currency) AS base_currency,
+            t.scopes
+        FROM api_tokens t
+        JOIN users u ON u.id = t.user_id
+        WHERE t.token_hash = $1
+          AND t.revoked_at IS NULL
+          AND (t.expires_at IS NULL OR t.expires_at > now())
+        "#,
+    )
+    .bind(&token_hash)
+    .fetch_optional(db)
+    .await?;
+
+    let row = row.ok_or(AppError::Unauthorized)?;
+
+    // Update last_used_at without blocking the request
+    let db_clone = db.clone();
+    let token_id = row.token_id;
+    tokio::spawn(async move {
+        let _ = sqlx::query("UPDATE api_tokens SET last_used_at = now() WHERE id = $1")
+            .bind(token_id)
+            .execute(&db_clone)
+            .await;
+    });
+
+    Ok(AuthContext {
+        user_id: row.user_id,
+        email: row.email,
+        display_name: row.display_name,
+        base_currency: row.base_currency,
+        actor_type,
+        token_id: Some(row.token_id),
+        scopes: row.scopes,
+    })
+}
+
+pub async fn authenticate_session_cookie(
+    db: &PgPool,
+    raw_cookie: &str,
+) -> Result<Option<AuthContext>, AppError> {
+    let token_hash = sha256_hex(raw_cookie);
+    let row = sqlx::query_as::<_, SessionLookupRow>(
+        r#"
+        SELECT
+            u.id AS user_id,
+            u.email,
+            u.display_name,
+            TRIM(u.base_currency) AS base_currency
+        FROM sessions s
+        JOIN users u ON u.id = s.user_id
+        WHERE s.token_hash = $1
+          AND s.expires_at > now()
+        "#,
+    )
+    .bind(&token_hash)
+    .fetch_optional(db)
+    .await?;
+
+    Ok(row.map(|r| AuthContext {
+        user_id: r.user_id,
+        email: r.email,
+        display_name: r.display_name,
+        base_currency: r.base_currency,
+        actor_type: ActorType::User,
+        token_id: None,
+        scopes: VALID_SCOPES.iter().map(|s| (*s).to_string()).collect(),
+    }))
+}
+
+/// Resolves the authenticated `user_id` from request headers without mutating `last_used_at`.
+pub async fn resolve_user_id_from_headers(
+    db: &PgPool,
+    headers: &axum::http::HeaderMap,
+) -> Result<Option<Uuid>, AppError> {
+    if let Some(auth_header) = headers
+        .get(AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        && let Some(token) = auth_header.strip_prefix("Bearer ")
+    {
+        let token_hash = sha256_hex(token.trim());
+        let user_id: Option<Uuid> = sqlx::query_scalar(
+            r#"
+            SELECT t.user_id
+            FROM api_tokens t
+            WHERE t.token_hash = $1
+              AND t.revoked_at IS NULL
+              AND (t.expires_at IS NULL OR t.expires_at > now())
+            "#,
+        )
+        .bind(&token_hash)
+        .fetch_optional(db)
+        .await?;
+        if user_id.is_some() {
+            return Ok(user_id);
+        }
+    }
+
+    let jar = CookieJar::from_headers(headers);
+    if let Some(cookie) = jar.get(SESSION_COOKIE_NAME) {
+        let token_hash = sha256_hex(cookie.value());
+        let user_id: Option<Uuid> = sqlx::query_scalar(
+            r#"
+            SELECT s.user_id
+            FROM sessions s
+            WHERE s.token_hash = $1
+              AND s.expires_at > now()
+            "#,
+        )
+        .bind(&token_hash)
+        .fetch_optional(db)
+        .await?;
+        if user_id.is_some() {
+            return Ok(user_id);
+        }
+    }
+
+    Ok(None)
+}
+
 impl FromRequestParts<AppState> for AuthContext {
     type Rejection = AppError;
 
@@ -125,82 +259,15 @@ impl FromRequestParts<AppState> for AuthContext {
             .and_then(|v| v.to_str().ok())
             && let Some(token) = auth_header.strip_prefix("Bearer ")
         {
-            let token_hash = sha256_hex(token.trim());
-            let row = sqlx::query_as::<_, TokenLookupRow>(
-                r#"
-                SELECT
-                    t.id AS token_id,
-                    u.id AS user_id,
-                    u.email,
-                    u.display_name,
-                    TRIM(u.base_currency) AS base_currency,
-                    t.scopes
-                FROM api_tokens t
-                JOIN users u ON u.id = t.user_id
-                WHERE t.token_hash = $1
-                  AND t.revoked_at IS NULL
-                  AND (t.expires_at IS NULL OR t.expires_at > now())
-                "#,
-            )
-            .bind(&token_hash)
-            .fetch_optional(&state.db)
-            .await?;
-
-            let row = row.ok_or(AppError::Unauthorized)?;
-
-            // Update last_used_at without blocking the request
-            let db = state.db.clone();
-            let token_id = row.token_id;
-            tokio::spawn(async move {
-                let _ = sqlx::query("UPDATE api_tokens SET last_used_at = now() WHERE id = $1")
-                    .bind(token_id)
-                    .execute(&db)
-                    .await;
-            });
-
-            return Ok(Self {
-                user_id: row.user_id,
-                email: row.email,
-                display_name: row.display_name,
-                base_currency: row.base_currency,
-                actor_type: ActorType::ApiToken,
-                token_id: Some(row.token_id),
-                scopes: row.scopes,
-            });
+            return authenticate_bearer_token(&state.db, token, ActorType::ApiToken).await;
         }
 
         // 2. Fallback to HTTP-only session cookie
         let jar = CookieJar::from_headers(&parts.headers);
-        if let Some(cookie) = jar.get(SESSION_COOKIE_NAME) {
-            let token_hash = sha256_hex(cookie.value());
-            let row = sqlx::query_as::<_, SessionLookupRow>(
-                r#"
-                SELECT
-                    u.id AS user_id,
-                    u.email,
-                    u.display_name,
-                    TRIM(u.base_currency) AS base_currency
-                FROM sessions s
-                JOIN users u ON u.id = s.user_id
-                WHERE s.token_hash = $1
-                  AND s.expires_at > now()
-                "#,
-            )
-            .bind(&token_hash)
-            .fetch_optional(&state.db)
-            .await?;
-
-            if let Some(row) = row {
-                return Ok(Self {
-                    user_id: row.user_id,
-                    email: row.email,
-                    display_name: row.display_name,
-                    base_currency: row.base_currency,
-                    actor_type: ActorType::User,
-                    token_id: None,
-                    scopes: VALID_SCOPES.iter().map(|s| (*s).to_string()).collect(),
-                });
-            }
+        if let Some(cookie) = jar.get(SESSION_COOKIE_NAME)
+            && let Some(auth) = authenticate_session_cookie(&state.db, cookie.value()).await?
+        {
+            return Ok(auth);
         }
 
         Err(AppError::Unauthorized)

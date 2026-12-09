@@ -271,7 +271,7 @@ pub fn normalize_merchant(raw: &str) -> Option<String> {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema, schemars::JsonSchema)]
 pub struct RuleConditions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub counterparty_iban: Option<String>,

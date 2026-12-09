@@ -1,3 +1,4 @@
+pub mod analytics;
 pub mod budget;
 pub mod categorization;
 pub mod fx;

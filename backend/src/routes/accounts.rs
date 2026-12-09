@@ -8,7 +8,7 @@ use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use crate::{
-    auth::{ActorType, AppState, AuthContext},
+    auth::{AppState, AuthContext},
     error::AppError,
 };
 
@@ -45,6 +45,30 @@ pub struct UpdateAccountRequest {
     pub is_archived: Option<bool>,
 }
 
+pub async fn query_accounts(
+    db: &sqlx::PgPool,
+    user_id: Uuid,
+    include_archived: bool,
+) -> Result<Vec<AccountResponse>, AppError> {
+    let accounts = sqlx::query_as::<_, AccountResponse>(
+        r#"
+        SELECT id, connection_id, iban, bban, name, display_name, account_type,
+               TRIM(currency) AS currency, booked_balance_minor, available_balance_minor,
+               include_in_budget, include_in_safe_to_spend, is_archived, updated_at
+        FROM accounts
+        WHERE user_id = $1
+          AND ($2 = true OR is_archived = false)
+        ORDER BY is_archived ASC, created_at ASC
+        "#,
+    )
+    .bind(user_id)
+    .bind(include_archived)
+    .fetch_all(db)
+    .await?;
+
+    Ok(accounts)
+}
+
 #[utoipa::path(
     get,
     path = "/api/v1/accounts",
@@ -62,23 +86,7 @@ pub async fn list_accounts(
     Query(query): Query<ListAccountsQuery>,
 ) -> Result<Json<Vec<AccountResponse>>, AppError> {
     auth.require_scope("read:accounts")?;
-
-    let accounts = sqlx::query_as::<_, AccountResponse>(
-        r#"
-        SELECT id, connection_id, iban, bban, name, display_name, account_type,
-               TRIM(currency) AS currency, booked_balance_minor, available_balance_minor,
-               include_in_budget, include_in_safe_to_spend, is_archived, updated_at
-        FROM accounts
-        WHERE user_id = $1
-          AND ($2 = true OR is_archived = false)
-        ORDER BY is_archived ASC, created_at ASC
-        "#,
-    )
-    .bind(auth.user_id)
-    .bind(query.include_archived)
-    .fetch_all(&state.db)
-    .await?;
-
+    let accounts = query_accounts(&state.db, auth.user_id, query.include_archived).await?;
     Ok(Json(accounts))
 }
 
@@ -171,10 +179,7 @@ pub async fn update_account(
     .fetch_one(&mut *tx)
     .await?;
 
-    let (actor_type_str, actor_id) = match auth.actor_type {
-        ActorType::User => ("user", auth.user_id),
-        ActorType::ApiToken => ("api_token", auth.token_id.unwrap_or(auth.user_id)),
-    };
+    let (actor_type_str, actor_id) = auth.audit_actor();
     sqlx::query(
         r#"
         INSERT INTO audit_logs (user_id, actor_type, actor_id, action, entity_type, entity_id, diff)

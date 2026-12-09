@@ -78,6 +78,11 @@ async fn run_scheduler_tick(state: &AppState) {
     .execute(&state.db)
     .await;
 
+    // 3. Prune expired idempotency keys
+    let _ = sqlx::query("DELETE FROM idempotency_keys WHERE expires_at <= now()")
+        .execute(&state.db)
+        .await;
+
     if state.enable_banking.is_none() {
         return;
     }

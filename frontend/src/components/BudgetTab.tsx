@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
+  BarChart3,
   Calendar,
   CheckCircle2,
   ChevronDown,
@@ -18,14 +19,17 @@ import {
   Settings2,
   ShieldAlert,
   Trash2,
+  TrendingUp,
   X,
 } from 'lucide-react';
 import { type FormEvent, useEffect, useMemo, useState } from 'react';
 import {
   type BucketOverview,
   type BudgetOverviewResponse,
+  type CashflowTrendsResponse,
   type CreateRecurringItemRequest,
   type RecurringItemResponse,
+  type SpendingBreakdownResponse,
   type UpdateBudgetBucketItem,
   type UpdateRecurringItemRequest,
   api,
@@ -476,6 +480,277 @@ function FormulaRow({
   );
 }
 
+type SpendingGroupBy = 'category' | 'bucket' | 'merchant';
+
+const SPENDING_GROUP_OPTIONS: { value: SpendingGroupBy; label: string }[] = [
+  { value: 'category', label: 'Category' },
+  { value: 'bucket', label: 'Bucket' },
+  { value: 'merchant', label: 'Merchant' },
+];
+
+interface CashflowTrendsChartProps {
+  data: CashflowTrendsResponse;
+}
+
+function CashflowTrendsChart({ data }: CashflowTrendsChartProps) {
+  const points = data.points;
+  const maxMinor = Math.max(
+    1,
+    ...points.flatMap((pt) => [
+      Math.max(0, pt.income_minor),
+      Math.max(0, pt.expense_minor),
+    ]),
+  );
+
+  const chartWidth = 600;
+  const chartHeight = 216;
+  const topPad = 14;
+  const baselineY = 178;
+  const plotHeight = baselineY - topPad;
+  const slotWidth = points.length > 0 ? chartWidth / points.length : chartWidth;
+  const barWidth = Math.min(24, Math.max(10, slotWidth * 0.24));
+  const barGap = 4;
+
+  const gridRatios = [0.25, 0.5, 0.75, 1];
+
+  return (
+    <div className="space-y-4">
+      <div className="grid gap-2.5 sm:grid-cols-3">
+        <div className="rounded-lg border border-slate-800/90 bg-slate-950/60 px-3 py-2">
+          <div className="text-[11px] uppercase tracking-wider text-slate-400">
+            Avg Income
+          </div>
+          <div className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-emerald-300">
+            {formatMinorAmount(data.average_income_minor, data.base_currency)}
+          </div>
+        </div>
+
+        <div className="rounded-lg border border-slate-800/90 bg-slate-950/60 px-3 py-2">
+          <div className="text-[11px] uppercase tracking-wider text-slate-400">
+            Avg Expense
+          </div>
+          <div className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-rose-300">
+            {formatMinorAmount(data.average_expense_minor, data.base_currency)}
+          </div>
+        </div>
+
+        <div className="rounded-lg border border-slate-800/90 bg-slate-950/60 px-3 py-2">
+          <div className="text-[11px] uppercase tracking-wider text-slate-400">
+            Avg Net Cashflow
+          </div>
+          <div
+            className={`mt-0.5 font-mono text-sm font-semibold tabular-nums ${
+              data.average_net_cashflow_minor >= 0
+                ? 'text-emerald-300'
+                : 'text-rose-300'
+            }`}
+          >
+            {formatMinorAmount(
+              data.average_net_cashflow_minor,
+              data.base_currency,
+              { signed: true },
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div className="rounded-xl border border-slate-800/80 bg-slate-950/60 p-3">
+        <div className="mb-2 flex items-center justify-end gap-4 text-[11px] text-slate-400">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-xs bg-emerald-500" />
+            <span>Income</span>
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-xs bg-rose-500" />
+            <span>Expense</span>
+          </span>
+        </div>
+
+        <svg
+          viewBox={`0 0 ${chartWidth} ${chartHeight}`}
+          className="block h-52 w-full"
+          role="img"
+          aria-label="6-Month Cashflow Trends grouped bar chart"
+        >
+          {gridRatios.map((ratio) => {
+            const y = baselineY - plotHeight * ratio;
+            return (
+              <line
+                key={ratio}
+                x1="0"
+                y1={y}
+                x2={chartWidth}
+                y2={y}
+                stroke="#1e293b"
+                strokeDasharray="3 3"
+                strokeWidth="1"
+              />
+            );
+          })}
+          <line
+            x1="0"
+            y1={baselineY}
+            x2={chartWidth}
+            y2={baselineY}
+            stroke="#334155"
+            strokeWidth="1"
+          />
+
+          {points.map((pt, idx) => {
+            const centerX = slotWidth * idx + slotWidth / 2;
+            const incomeX = centerX - barGap / 2 - barWidth;
+            const expenseX = centerX + barGap / 2;
+
+            const rawIncomeH =
+              (Math.max(0, pt.income_minor) / maxMinor) * plotHeight;
+            const rawExpenseH =
+              (Math.max(0, pt.expense_minor) / maxMinor) * plotHeight;
+
+            const incomeH = pt.income_minor > 0 ? Math.max(3, rawIncomeH) : 0;
+            const expenseH =
+              pt.expense_minor > 0 ? Math.max(3, rawExpenseH) : 0;
+
+            const tooltip = [
+              `${pt.label} (${formatDate(pt.period_start)} – ${formatDate(pt.period_end)})`,
+              `Income: ${formatMinorAmount(pt.income_minor, data.base_currency)}`,
+              `Expense: ${formatMinorAmount(pt.expense_minor, data.base_currency)}`,
+              `Net: ${formatMinorAmount(pt.net_cashflow_minor, data.base_currency, { signed: true })}`,
+              pt.savings_rate_bps !== null
+                ? `Savings rate: ${formatBpsPercent(pt.savings_rate_bps)}`
+                : null,
+              `${pt.transaction_count} transactions`,
+            ]
+              .filter(Boolean)
+              .join('\n');
+
+            return (
+              <g key={pt.period_start}>
+                <title>{tooltip}</title>
+                <rect
+                  x={incomeX}
+                  y={baselineY - incomeH}
+                  width={barWidth}
+                  height={incomeH}
+                  rx="3"
+                  fill="#10b981"
+                />
+                <rect
+                  x={expenseX}
+                  y={baselineY - expenseH}
+                  width={barWidth}
+                  height={expenseH}
+                  rx="3"
+                  fill="#f43f5e"
+                />
+                <text
+                  x={centerX}
+                  y={baselineY + 20}
+                  textAnchor="middle"
+                  fill="#94a3b8"
+                  fontSize="11"
+                  fontFamily="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+                >
+                  {pt.label}
+                </text>
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+    </div>
+  );
+}
+
+interface SpendingBreakdownListProps {
+  data: SpendingBreakdownResponse;
+}
+
+function SpendingBreakdownList({ data }: SpendingBreakdownListProps) {
+  if (data.items.length === 0) {
+    return (
+      <div className="rounded-xl border border-dashed border-slate-800 bg-slate-950/40 p-6 text-center text-xs text-slate-400">
+        No spending transactions recorded for this cycle yet.
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+        <span>
+          {formatDate(data.date_from)} – {formatDate(data.date_to)}
+        </span>
+        <span>
+          Total:{' '}
+          <strong className="font-mono text-slate-100">
+            {formatMinorAmount(data.total_spent_minor, data.base_currency)}
+          </strong>{' '}
+          ({data.transaction_count}{' '}
+          {data.transaction_count === 1 ? 'transaction' : 'transactions'})
+        </span>
+      </div>
+
+      <div className="max-h-80 space-y-2.5 overflow-y-auto pr-1">
+        {data.items.map((item, idx) => {
+          const barColor =
+            item.color ||
+            BUCKET_COLOR_PRESETS[idx % BUCKET_COLOR_PRESETS.length];
+          const widthPct = Math.min(100, Math.max(0, item.share_bps / 100));
+
+          return (
+            <div
+              key={item.key}
+              className="rounded-lg border border-slate-800/80 bg-slate-950/60 p-3"
+            >
+              <div className="flex items-start justify-between gap-3 text-xs">
+                <div className="flex min-w-0 items-center gap-2">
+                  <span
+                    className="h-2.5 w-2.5 shrink-0 rounded-full"
+                    style={{ backgroundColor: barColor }}
+                  />
+                  <span className="truncate font-medium text-slate-100">
+                    {item.label}
+                  </span>
+                  {item.bucket_name && (
+                    <span className="hidden shrink-0 rounded border border-slate-800 bg-slate-900 px-1.5 py-0.5 text-[10px] text-slate-400 sm:inline">
+                      {item.bucket_name}
+                    </span>
+                  )}
+                </div>
+
+                <div className="shrink-0 text-right">
+                  <span className="font-mono font-semibold tabular-nums text-slate-100">
+                    {formatMinorAmount(item.spent_minor, data.base_currency)}
+                  </span>
+                  <span className="ml-2 font-mono text-[11px] text-slate-400">
+                    {formatBpsPercent(item.share_bps)}
+                  </span>
+                </div>
+              </div>
+
+              <div className="mt-2 flex items-center gap-3">
+                <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-900">
+                  <div
+                    className="h-full rounded-full transition-all"
+                    style={{
+                      width: `${widthPct}%`,
+                      backgroundColor: barColor,
+                    }}
+                  />
+                </div>
+                <span className="shrink-0 font-mono text-[11px] text-slate-500">
+                  {item.transaction_count}{' '}
+                  {item.transaction_count === 1 ? 'tx' : 'txs'}
+                </span>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 export function BudgetTab() {
   const queryClient = useQueryClient();
 
@@ -522,6 +797,8 @@ export function BudgetTab() {
     null,
   );
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [spendingGroupBy, setSpendingGroupBy] =
+    useState<SpendingGroupBy>('category');
 
   const overviewQuery = useQuery({
     queryKey: ['budget', 'overview', selectedPeriodDate ?? 'current'],
@@ -558,6 +835,26 @@ export function BudgetTab() {
     queryKey: ['categorization-rules'],
     queryFn: api.listRules,
     enabled: recurringFormOpen,
+  });
+
+  const cashflowTrendsQuery = useQuery({
+    queryKey: ['budget', 'analytics', 'cashflow-trends', 6],
+    queryFn: () => api.getCashflowTrends({ months: 6 }),
+  });
+
+  const spendingBreakdownQuery = useQuery({
+    queryKey: [
+      'budget',
+      'analytics',
+      'spending-breakdown',
+      selectedPeriodDate ?? 'current',
+      spendingGroupBy,
+    ],
+    queryFn: () =>
+      api.getSpendingBreakdown({
+        period_date: selectedPeriodDate ?? undefined,
+        group_by: spendingGroupBy,
+      }),
   });
 
   const baseCurrency = overviewQuery.data?.base_currency ?? 'NOK';
@@ -1795,6 +2092,80 @@ export function BudgetTab() {
               }
             />
           ))}
+        </div>
+      </section>
+
+      {/* Analytics Section */}
+      <section className="grid gap-6 lg:grid-cols-2">
+        {/* 6-Month Cashflow Trends */}
+        <div className="space-y-4 rounded-xl border border-slate-800 bg-slate-900/70 p-5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <TrendingUp className="h-4 w-4 text-emerald-400" />
+              <h2 className="text-base font-semibold text-slate-100">
+                6-Month Cashflow Trends
+              </h2>
+            </div>
+            <span className="text-xs text-slate-400">Income vs Expense</span>
+          </div>
+
+          {cashflowTrendsQuery.isLoading ? (
+            <div className="h-64 animate-pulse rounded-xl border border-slate-800 bg-slate-950/60" />
+          ) : cashflowTrendsQuery.isError || !cashflowTrendsQuery.data ? (
+            <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-200">
+              {getErrorMessage(cashflowTrendsQuery.error)}
+            </div>
+          ) : cashflowTrendsQuery.data.points.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-slate-800 bg-slate-950/40 p-6 text-center text-xs text-slate-400">
+              Not enough historical transaction data to plot monthly cashflow
+              trends yet.
+            </div>
+          ) : (
+            <CashflowTrendsChart data={cashflowTrendsQuery.data} />
+          )}
+        </div>
+
+        {/* Spending Breakdown */}
+        <div className="space-y-4 rounded-xl border border-slate-800 bg-slate-900/70 p-5">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-center gap-2">
+              <BarChart3 className="h-4 w-4 text-emerald-400" />
+              <h2 className="text-base font-semibold text-slate-100">
+                Spending Breakdown
+              </h2>
+            </div>
+
+            <div
+              role="group"
+              aria-label="Group spending breakdown by"
+              className="inline-flex w-fit rounded-lg border border-slate-800 bg-slate-950/70 p-0.5"
+            >
+              {SPENDING_GROUP_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => setSpendingGroupBy(opt.value)}
+                  className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                    spendingGroupBy === opt.value
+                      ? 'bg-slate-800 text-emerald-300'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {spendingBreakdownQuery.isLoading ? (
+            <div className="h-64 animate-pulse rounded-xl border border-slate-800 bg-slate-950/60" />
+          ) : spendingBreakdownQuery.isError || !spendingBreakdownQuery.data ? (
+            <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-200">
+              {getErrorMessage(spendingBreakdownQuery.error)}
+            </div>
+          ) : (
+            <SpendingBreakdownList data={spendingBreakdownQuery.data} />
+          )}
         </div>
       </section>
 

@@ -59,7 +59,7 @@ const ROADMAP_PHASES: RoadmapPhase[] = [
   {
     phase: 4,
     title: 'Budget & Safe-to-Spend',
-    status: 'active',
+    status: 'completed',
     summary:
       '50/30/20 budget buckets, configurable pay cycles & income basis, recurring items, multi-currency FX conversion, and Safe-to-Spend.',
     exitCriteria: 'Inspectable Safe-to-Spend and live bucket progress.',
@@ -67,7 +67,7 @@ const ROADMAP_PHASES: RoadmapPhase[] = [
   {
     phase: 5,
     title: 'API & MCP',
-    status: 'upcoming',
+    status: 'active',
     summary:
       'Complete /api/v1/* endpoints, rmcp Streamable HTTP /mcp server (tools, resources, prompts), and audit_logs viewer.',
     exitCriteria: 'External MCP agents query budget and categorize via PATs.',
@@ -425,7 +425,7 @@ export function OverviewTab({
           </div>
           <span className="inline-flex w-fit items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-300">
             <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-            Phase 4 Active
+            Phase 5 Active
           </span>
         </div>
 

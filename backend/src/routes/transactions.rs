@@ -151,25 +151,11 @@ fn decode_cursor(cursor: &str) -> Result<(NaiveDate, Uuid), AppError> {
     Ok((date, id))
 }
 
-#[utoipa::path(
-    get,
-    path = "/api/v1/transactions",
-    tag = "Transactions",
-    security(("bearer_auth" = []), ("cookie_auth" = [])),
-    params(ListTransactionsQuery),
-    responses(
-        (status = 200, description = "List transactions with keyset cursor pagination", body = ListTransactionsResponse),
-        (status = 400, description = "Invalid filter or cursor", body = crate::error::ProblemDetails),
-        (status = 401, description = "Unauthorized", body = crate::error::ProblemDetails)
-    )
-)]
-pub async fn list_transactions(
-    State(state): State<AppState>,
-    auth: AuthContext,
-    Query(query): Query<ListTransactionsQuery>,
-) -> Result<Json<ListTransactionsResponse>, AppError> {
-    auth.require_scope("read:transactions")?;
-
+pub async fn query_transactions(
+    db: &sqlx::PgPool,
+    user_id: Uuid,
+    query: &ListTransactionsQuery,
+) -> Result<ListTransactionsResponse, AppError> {
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
     let fetch_limit = limit + 1;
 
@@ -261,7 +247,7 @@ pub async fn list_transactions(
         LIMIT $10
         "#,
     )
-    .bind(auth.user_id)
+    .bind(user_id)
     .bind(query.account_id)
     .bind(status_filter)
     .bind(kind_filter)
@@ -274,7 +260,7 @@ pub async fn list_transactions(
     .bind(query.category_id)
     .bind(query.uncategorized)
     .bind(query.needs_review)
-    .fetch_all(&state.db)
+    .fetch_all(db)
     .await?;
 
     let next_cursor = if items.len() > limit as usize {
@@ -286,7 +272,29 @@ pub async fn list_transactions(
         None
     };
 
-    Ok(Json(ListTransactionsResponse { items, next_cursor }))
+    Ok(ListTransactionsResponse { items, next_cursor })
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/transactions",
+    tag = "Transactions",
+    security(("bearer_auth" = []), ("cookie_auth" = [])),
+    params(ListTransactionsQuery),
+    responses(
+        (status = 200, description = "List transactions with keyset cursor pagination", body = ListTransactionsResponse),
+        (status = 400, description = "Invalid filter or cursor", body = crate::error::ProblemDetails),
+        (status = 401, description = "Unauthorized", body = crate::error::ProblemDetails)
+    )
+)]
+pub async fn list_transactions(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Query(query): Query<ListTransactionsQuery>,
+) -> Result<Json<ListTransactionsResponse>, AppError> {
+    auth.require_scope("read:transactions")?;
+    let res = query_transactions(&state.db, auth.user_id, &query).await?;
+    Ok(Json(res))
 }
 
 #[utoipa::path(
@@ -387,14 +395,12 @@ struct UnlockedPeerRow {
         (status = 404, description = "Transaction not found", body = crate::error::ProblemDetails)
     )
 )]
-pub async fn update_transaction(
-    State(state): State<AppState>,
-    auth: AuthContext,
-    Path(id): Path<Uuid>,
-    Json(req): Json<UpdateTransactionRequest>,
-) -> Result<Json<UpdateTransactionResponse>, AppError> {
-    auth.require_scope("write:transactions")?;
-
+pub async fn apply_transaction_update(
+    db: &sqlx::PgPool,
+    auth: &AuthContext,
+    id: Uuid,
+    req: UpdateTransactionRequest,
+) -> Result<UpdateTransactionResponse, AppError> {
     if let Some(ref k) = req.kind
         && !matches!(k.as_str(), "expense" | "income" | "transfer" | "ignored")
     {
@@ -403,7 +409,7 @@ pub async fn update_transaction(
         ));
     }
 
-    let mut db_tx = state.db.begin().await?;
+    let mut db_tx = db.begin().await?;
 
     let existing = sqlx::query_as::<_, TransactionDetailResponse>(
         r#"
@@ -724,8 +730,33 @@ pub async fn update_transaction(
 
     db_tx.commit().await?;
 
-    Ok(Json(UpdateTransactionResponse {
+    Ok(UpdateTransactionResponse {
         transaction: updated,
         rule_proposal,
-    }))
+    })
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/v1/transactions/{id}",
+    tag = "Transactions",
+    security(("bearer_auth" = []), ("cookie_auth" = [])),
+    params(("id" = Uuid, Path, description = "Transaction ID")),
+    request_body = UpdateTransactionRequest,
+    responses(
+        (status = 200, description = "Transaction updated with optional rule proposal", body = UpdateTransactionResponse),
+        (status = 400, description = "Invalid transaction update", body = crate::error::ProblemDetails),
+        (status = 401, description = "Unauthorized", body = crate::error::ProblemDetails),
+        (status = 404, description = "Transaction not found", body = crate::error::ProblemDetails)
+    )
+)]
+pub async fn update_transaction(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<Uuid>,
+    Json(req): Json<UpdateTransactionRequest>,
+) -> Result<Json<UpdateTransactionResponse>, AppError> {
+    auth.require_scope("write:transactions")?;
+    let res = apply_transaction_update(&state.db, &auth, id, req).await?;
+    Ok(Json(res))
 }

@@ -1,4 +1,6 @@
 pub mod accounts;
+pub mod analytics;
+pub mod audit_logs;
 pub mod auth;
 pub mod bank_connections;
 pub mod budget;
@@ -98,20 +100,33 @@ pub fn build_router(state: AppState) -> Router {
             recurring::update_recurring_item,
             recurring::delete_recurring_item
         ))
+        .routes(routes!(analytics::get_spending_breakdown_handler))
+        .routes(routes!(analytics::get_cashflow_trends_handler))
+        .routes(routes!(audit_logs::list_audit_logs))
         .routes(routes!(transactions::list_transactions))
         .routes(routes!(transactions::get_transaction, transactions::update_transaction))
         .split_for_parts();
 
-    let mut app = api_router
+    let api_router = api_router.layer(axum::middleware::from_fn_with_state(
+        state.clone(),
+        crate::idempotency::idempotency_middleware,
+    ));
+
+    let mut rest_and_spa = api_router
         .merge(SwaggerUi::new("/api/docs").url("/api/openapi.json", openapi))
-        .with_state(state);
+        .with_state(state.clone());
 
     if static_dir.exists() {
         let index_html = static_dir.join("index.html");
         let spa_service = ServeDir::new(&static_dir).not_found_service(ServeFile::new(index_html));
-        app = app.fallback_service(spa_service);
+        rest_and_spa = rest_and_spa.fallback_service(spa_service);
     }
 
-    app.layer(CompressionLayer::new())
+    // Apply gzip compression only to REST + SPA; keep /mcp uncompressed for SSE streaming.
+    let compressed_app = rest_and_spa.layer(CompressionLayer::new());
+
+    Router::new()
+        .merge(crate::mcp::build_mcp_router(state))
+        .merge(compressed_app)
         .layer(TraceLayer::new_for_http())
 }

@@ -188,6 +188,16 @@ async fn validate_owned_refs(
     Ok(())
 }
 
+pub async fn query_recurring_items(
+    db: &PgPool,
+    user_id: Uuid,
+    base_currency: &str,
+    period_date: Option<NaiveDate>,
+    include_inactive: bool,
+) -> Result<ListRecurringItemsResponse, AppError> {
+    build_enriched_recurring_list(db, user_id, base_currency, period_date, include_inactive).await
+}
+
 async fn build_enriched_recurring_list(
     db: &PgPool,
     user_id: Uuid,

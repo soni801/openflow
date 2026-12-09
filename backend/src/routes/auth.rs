@@ -349,6 +349,7 @@ pub async fn me(auth: AuthContext) -> Json<AuthUserResponse> {
     let auth_method = match auth.actor_type {
         ActorType::User => "session",
         ActorType::ApiToken => "api_token",
+        ActorType::Mcp => "mcp",
     };
 
     Json(AuthUserResponse {

@@ -38,7 +38,7 @@ const NAV_ITEMS: {
   { id: 'banking', label: 'Banking', icon: Landmark },
   { id: 'transactions', label: 'Transactions', icon: ArrowLeftRight },
   { id: 'rules', label: 'Categories & Rules', icon: Tags },
-  { id: 'tokens', label: 'API Tokens', icon: KeyRound },
+  { id: 'tokens', label: 'API & MCP', icon: KeyRound },
 ];
 
 function parseInitialBankingRoute(): {

@@ -550,6 +550,42 @@ pub async fn complete_manual(
     Ok(Json(conn))
 }
 
+pub async fn trigger_sync_for_user(
+    state: &AppState,
+    auth: &AuthContext,
+    connection_id: Uuid,
+    psu: Option<PsuHeaders>,
+) -> Result<SyncRunSummary, AppError> {
+    let trigger = match auth.actor_type {
+        ActorType::User => "manual",
+        ActorType::ApiToken | ActorType::Mcp => "api",
+    };
+
+    let summary = sync_connection(state, auth.user_id, connection_id, trigger, psu).await?;
+
+    let (actor_type_str, actor_id) = auth.audit_actor();
+    let _ = sqlx::query(
+        r#"
+        INSERT INTO audit_logs (user_id, actor_type, actor_id, action, entity_type, entity_id, diff)
+        VALUES ($1, $2, $3, 'bank_connection.synced', 'bank_connection', $4, $5)
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(actor_type_str)
+    .bind(actor_id)
+    .bind(connection_id)
+    .bind(serde_json::json!({
+        "trigger": trigger,
+        "fetched_count": summary.fetched_count,
+        "inserted_count": summary.inserted_count,
+        "updated_count": summary.updated_count
+    }))
+    .execute(&state.db)
+    .await;
+
+    Ok(summary)
+}
+
 #[utoipa::path(
     post,
     path = "/api/v1/bank-connections/{id}/sync",
@@ -571,41 +607,13 @@ pub async fn trigger_sync(
 ) -> Result<Json<SyncRunSummary>, AppError> {
     auth.require_scope("sync:trigger")?;
 
-    let trigger = match auth.actor_type {
-        ActorType::User => "manual",
-        ActorType::ApiToken => "api",
-    };
     let psu = if auth.actor_type == ActorType::User {
         Some(extract_psu_headers(&headers))
     } else {
         None
     };
 
-    let summary = sync_connection(&state, auth.user_id, id, trigger, psu).await?;
-
-    let (actor_type_str, actor_id) = match auth.actor_type {
-        ActorType::User => ("user", auth.user_id),
-        ActorType::ApiToken => ("api_token", auth.token_id.unwrap_or(auth.user_id)),
-    };
-    let _ = sqlx::query(
-        r#"
-        INSERT INTO audit_logs (user_id, actor_type, actor_id, action, entity_type, entity_id, diff)
-        VALUES ($1, $2, $3, 'bank_connection.synced', 'bank_connection', $4, $5)
-        "#,
-    )
-    .bind(auth.user_id)
-    .bind(actor_type_str)
-    .bind(actor_id)
-    .bind(id)
-    .bind(serde_json::json!({
-        "trigger": trigger,
-        "fetched_count": summary.fetched_count,
-        "inserted_count": summary.inserted_count,
-        "updated_count": summary.updated_count
-    }))
-    .execute(&state.db)
-    .await;
-
+    let summary = trigger_sync_for_user(&state, &auth, id, psu).await?;
     Ok(Json(summary))
 }
 

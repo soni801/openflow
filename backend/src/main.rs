@@ -4,6 +4,8 @@ mod crypto;
 mod db;
 mod enable_banking;
 mod error;
+mod idempotency;
+mod mcp;
 mod routes;
 mod services;
 

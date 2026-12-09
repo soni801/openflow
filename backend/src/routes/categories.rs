@@ -126,6 +126,42 @@ async fn fetch_category_by_id(
     .ok_or_else(|| AppError::NotFound("Category not found.".to_string()))
 }
 
+pub async fn query_categories_and_buckets(
+    db: &sqlx::PgPool,
+    user_id: Uuid,
+    include_archived: bool,
+) -> Result<ListCategoriesResponse, AppError> {
+    let categories = sqlx::query_as::<_, CategoryResponse>(
+        r#"
+        SELECT c.id, c.bucket_id, b.name AS bucket_name, c.name, c.kind,
+               c.icon, c.color, c.is_system, c.is_archived, c.created_at
+        FROM categories c
+        LEFT JOIN budget_buckets b ON b.id = c.bucket_id
+        WHERE c.user_id = $1
+          AND ($2 = true OR c.is_archived = false)
+        ORDER BY c.is_archived ASC, c.is_system DESC, c.name ASC
+        "#,
+    )
+    .bind(user_id)
+    .bind(include_archived)
+    .fetch_all(db)
+    .await?;
+
+    let buckets = sqlx::query_as::<_, BudgetBucketSummary>(
+        r#"
+        SELECT id, name, slug, target_percentage_bps, color, sort_order
+        FROM budget_buckets
+        WHERE user_id = $1
+        ORDER BY sort_order ASC, name ASC
+        "#,
+    )
+    .bind(user_id)
+    .fetch_all(db)
+    .await?;
+
+    Ok(ListCategoriesResponse { categories, buckets })
+}
+
 #[utoipa::path(
     get,
     path = "/api/v1/categories",
@@ -144,36 +180,8 @@ pub async fn list_categories(
     Query(query): Query<ListCategoriesQuery>,
 ) -> Result<Json<ListCategoriesResponse>, AppError> {
     auth.require_any_scope(&["read:budget", "read:transactions"])?;
-
-    let categories = sqlx::query_as::<_, CategoryResponse>(
-        r#"
-        SELECT c.id, c.bucket_id, b.name AS bucket_name, c.name, c.kind,
-               c.icon, c.color, c.is_system, c.is_archived, c.created_at
-        FROM categories c
-        LEFT JOIN budget_buckets b ON b.id = c.bucket_id
-        WHERE c.user_id = $1
-          AND ($2 = true OR c.is_archived = false)
-        ORDER BY c.is_archived ASC, c.is_system DESC, c.name ASC
-        "#,
-    )
-    .bind(auth.user_id)
-    .bind(query.include_archived)
-    .fetch_all(&state.db)
-    .await?;
-
-    let buckets = sqlx::query_as::<_, BudgetBucketSummary>(
-        r#"
-        SELECT id, name, slug, target_percentage_bps, color, sort_order
-        FROM budget_buckets
-        WHERE user_id = $1
-        ORDER BY sort_order ASC, name ASC
-        "#,
-    )
-    .bind(auth.user_id)
-    .fetch_all(&state.db)
-    .await?;
-
-    Ok(Json(ListCategoriesResponse { categories, buckets }))
+    let res = query_categories_and_buckets(&state.db, auth.user_id, query.include_archived).await?;
+    Ok(Json(res))
 }
 
 #[utoipa::path(
