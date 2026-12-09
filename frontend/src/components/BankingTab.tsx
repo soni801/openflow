@@ -10,6 +10,7 @@ import {
   Clock,
   Copy,
   CreditCard,
+  Eye,
   History,
   Landmark,
   Loader2,
@@ -47,6 +48,8 @@ export interface BankingBanner {
 interface BankingTabProps {
   initialBanner?: BankingBanner | null;
   onDismissInitialBanner?: () => void;
+  canWrite?: boolean;
+  isOwner?: boolean;
 }
 
 const COUNTRIES = [
@@ -223,10 +226,11 @@ function SyncRunsPanel({ connectionId }: { connectionId: string }) {
 
 interface AccountRowProps {
   account: BankAccount;
+  canWrite?: boolean;
   onUpdated: (message: string) => void;
 }
 
-function AccountRow({ account, onUpdated }: AccountRowProps) {
+function AccountRow({ account, canWrite = true, onUpdated }: AccountRowProps) {
   const queryClient = useQueryClient();
   const [isEditing, setIsEditing] = useState(false);
   const [displayName, setDisplayName] = useState(account.display_name ?? '');
@@ -250,6 +254,7 @@ function AccountRow({ account, onUpdated }: AccountRowProps) {
   });
 
   function startEditing() {
+    if (!canWrite) return;
     setDisplayName(account.display_name ?? '');
     setAccountType(account.account_type);
     setIncludeInBudget(account.include_in_budget);
@@ -260,6 +265,7 @@ function AccountRow({ account, onUpdated }: AccountRowProps) {
 
   function handleSave(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!canWrite) return;
     const trimmed = displayName.trim();
     updateMutation.mutate({
       display_name: trimmed ? trimmed : null,
@@ -339,7 +345,7 @@ function AccountRow({ account, onUpdated }: AccountRowProps) {
             </div>
           </div>
 
-          {!isEditing && (
+          {canWrite && !isEditing && (
             <button
               type="button"
               onClick={startEditing}
@@ -352,7 +358,7 @@ function AccountRow({ account, onUpdated }: AccountRowProps) {
         </div>
       </div>
 
-      {isEditing && (
+      {canWrite && isEditing && (
         <form
           onSubmit={handleSave}
           className="mt-4 space-y-3 border-t border-slate-800 pt-4"
@@ -455,6 +461,8 @@ function AccountRow({ account, onUpdated }: AccountRowProps) {
 export function BankingTab({
   initialBanner = null,
   onDismissInitialBanner,
+  canWrite = true,
+  isOwner = true,
 }: BankingTabProps) {
   const queryClient = useQueryClient();
 
@@ -489,7 +497,7 @@ export function BankingTab({
   const aspspsQuery = useQuery({
     queryKey: ['aspsps', country],
     queryFn: () => api.listAspsps(country),
-    enabled: isConfigured,
+    enabled: isOwner && isConfigured,
   });
 
   const connectionsQuery = useQuery({
@@ -603,7 +611,7 @@ export function BankingTab({
   }
 
   function handleConnectBank() {
-    if (!selectedAspsp) return;
+    if (!isOwner || !selectedAspsp) return;
     setActionBanner(null);
     setReconnectingId(null);
     authorizeMutation.mutate({
@@ -613,6 +621,7 @@ export function BankingTab({
   }
 
   function handleReconnect(conn: BankConnection) {
+    if (!isOwner) return;
     setActionBanner(null);
     setReconnectingId(conn.id);
     authorizeMutation.mutate({
@@ -624,6 +633,7 @@ export function BankingTab({
 
   function handleCompleteSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!isOwner) return;
     const trimmed = callbackUrlOrCode.trim();
     if (!trimmed) return;
     completeMutation.mutate({
@@ -657,6 +667,19 @@ export function BankingTab({
           configure account budgeting rules.
         </p>
       </div>
+
+      {!canWrite && (
+        <div
+          role="status"
+          className="flex items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs font-medium text-amber-200"
+        >
+          <Eye className="h-4 w-4 shrink-0 text-amber-400" />
+          <span>
+            Read-only workspace — bank syncs, connections, and account settings
+            cannot be modified.
+          </span>
+        </div>
+      )}
 
       {/* Dismissible Callback / Action Banner */}
       {activeBanner && (
@@ -820,8 +843,8 @@ export function BankingTab({
         ) : null}
       </section>
 
-      {/* Connect Bank Section (when configured) */}
-      {isConfigured && (
+      {/* Connect Bank Section (owner only, when configured) */}
+      {isOwner && isConfigured && (
         <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
           <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
             <div>
@@ -1124,7 +1147,9 @@ export function BankingTab({
             </p>
             <p className="mt-1 text-xs text-slate-500">
               {isConfigured
-                ? 'Choose a country and bank above to connect your first account.'
+                ? isOwner
+                  ? 'Choose a country and bank above to connect your first account.'
+                  : 'Ask the workspace owner to connect a bank.'
                 : 'Configure Enable Banking credentials above to connect a bank.'}
             </p>
           </div>
@@ -1186,35 +1211,39 @@ export function BankingTab({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActionBanner(null);
-                          setSyncingConnectionId(conn.id);
-                          syncMutation.mutate(conn.id);
-                        }}
-                        disabled={syncMutation.isPending}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-medium text-emerald-300 transition hover:bg-emerald-500/20 disabled:opacity-50"
-                      >
-                        <RefreshCw
-                          className={`h-3.5 w-3.5 ${isSyncing ? 'animate-spin' : ''}`}
-                        />
-                        <span>{isSyncing ? 'Syncing…' : 'Sync Now'}</span>
-                      </button>
+                      {canWrite && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActionBanner(null);
+                            setSyncingConnectionId(conn.id);
+                            syncMutation.mutate(conn.id);
+                          }}
+                          disabled={syncMutation.isPending}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-medium text-emerald-300 transition hover:bg-emerald-500/20 disabled:opacity-50"
+                        >
+                          <RefreshCw
+                            className={`h-3.5 w-3.5 ${isSyncing ? 'animate-spin' : ''}`}
+                          />
+                          <span>{isSyncing ? 'Syncing…' : 'Sync Now'}</span>
+                        </button>
+                      )}
 
-                      <button
-                        type="button"
-                        onClick={() => handleReconnect(conn)}
-                        disabled={!isConfigured || authorizeMutation.isPending}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-800 disabled:opacity-50"
-                      >
-                        {isReconnecting ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <RotateCcw className="h-3.5 w-3.5" />
-                        )}
-                        <span>Reconnect</span>
-                      </button>
+                      {isOwner && (
+                        <button
+                          type="button"
+                          onClick={() => handleReconnect(conn)}
+                          disabled={!isConfigured || authorizeMutation.isPending}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-800 disabled:opacity-50"
+                        >
+                          {isReconnecting ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <RotateCcw className="h-3.5 w-3.5" />
+                          )}
+                          <span>Reconnect</span>
+                        </button>
+                      )}
 
                       <button
                         type="button"
@@ -1230,38 +1259,39 @@ export function BankingTab({
                         )}
                       </button>
 
-                      {isConfirmingDelete ? (
-                        <div className="flex items-center gap-1.5">
+                      {isOwner &&
+                        (isConfirmingDelete ? (
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => deleteMutation.mutate(conn.id)}
+                              disabled={deleteMutation.isPending}
+                              className="inline-flex items-center gap-1 rounded-lg bg-rose-500 px-2.5 py-1.5 text-xs font-semibold text-white transition hover:bg-rose-400 disabled:opacity-60"
+                            >
+                              {deleteMutation.isPending && (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              )}
+                              <span>Confirm</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(null)}
+                              disabled={deleteMutation.isPending}
+                              className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
                           <button
                             type="button"
-                            onClick={() => deleteMutation.mutate(conn.id)}
-                            disabled={deleteMutation.isPending}
-                            className="inline-flex items-center gap-1 rounded-lg bg-rose-500 px-2.5 py-1.5 text-xs font-semibold text-white transition hover:bg-rose-400 disabled:opacity-60"
+                            onClick={() => setConfirmDeleteId(conn.id)}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-400 transition hover:border-rose-500/30 hover:bg-rose-500/10 hover:text-rose-300"
                           >
-                            {deleteMutation.isPending && (
-                              <Loader2 className="h-3 w-3 animate-spin" />
-                            )}
-                            <span>Confirm</span>
+                            <Trash2 className="h-3.5 w-3.5" />
+                            <span>Delete</span>
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteId(null)}
-                            disabled={deleteMutation.isPending}
-                            className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
-                          >
-                            Cancel
-                          </button>
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteId(conn.id)}
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-400 transition hover:border-rose-500/30 hover:bg-rose-500/10 hover:text-rose-300"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                          <span>Delete</span>
-                        </button>
-                      )}
+                        ))}
                     </div>
                   </div>
 
@@ -1340,6 +1370,7 @@ export function BankingTab({
               <AccountRow
                 key={account.id}
                 account={account}
+                canWrite={canWrite}
                 onUpdated={(message) =>
                   setActionBanner({ type: 'success', message })
                 }

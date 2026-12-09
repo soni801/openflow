@@ -124,6 +124,35 @@ export interface FinancialHealthResponse {
   insights: string[];
 }
 
+export type SharePermission = 'read' | 'write';
+
+export interface OwnedShareItem {
+  id: string;
+  user_id: string;
+  email: string;
+  display_name: string;
+  base_currency: string;
+  avatar_url: string | null;
+  permission: SharePermission | string;
+  created_at: string;
+}
+
+export interface SharedWorkspaceItem {
+  id: string;
+  owner_user_id: string;
+  owner_email: string;
+  owner_display_name: string;
+  owner_base_currency: string;
+  owner_avatar_url: string | null;
+  permission: SharePermission | string;
+  created_at: string;
+}
+
+export interface ListSharesResponse {
+  owned_shares: OwnedShareItem[];
+  shared_with_me: SharedWorkspaceItem[];
+}
+
 export interface AuthConfigResponse {
   allow_registration: boolean;
   email_enabled: boolean;
@@ -848,6 +877,50 @@ const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').replace(
   '',
 );
 
+const WORKSPACE_STORAGE_KEY = 'openflow_workspace_owner';
+
+let activeWorkspaceOwnerId: string | null = (() => {
+  if (typeof window === 'undefined') return null;
+  try {
+    const val = window.sessionStorage.getItem(WORKSPACE_STORAGE_KEY);
+    return val && val.trim() ? val.trim() : null;
+  } catch {
+    return null;
+  }
+})();
+
+export function getActiveWorkspaceOwnerId(): string | null {
+  return activeWorkspaceOwnerId;
+}
+
+export function setActiveWorkspaceOwnerId(ownerId: string | null): void {
+  activeWorkspaceOwnerId = ownerId && ownerId.trim() ? ownerId.trim() : null;
+  if (typeof window === 'undefined') return;
+  try {
+    if (activeWorkspaceOwnerId) {
+      window.sessionStorage.setItem(WORKSPACE_STORAGE_KEY, activeWorkspaceOwnerId);
+    } else {
+      window.sessionStorage.removeItem(WORKSPACE_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function shouldAttachWorkspaceHeader(path: string): boolean {
+  if (!activeWorkspaceOwnerId) return false;
+  return !(
+    path.startsWith('/api/v1/auth/') ||
+    path.startsWith('/api/v1/profile') ||
+    path.startsWith('/api/v1/security') ||
+    path.startsWith('/api/v1/tokens') ||
+    path.startsWith('/api/v1/shares') ||
+    path.startsWith('/api/v1/admin') ||
+    path.startsWith('/api/v1/health') ||
+    path.startsWith('/api/v1/changelog')
+  );
+}
+
 function resolveApiUrl(path: string): string {
   return API_BASE_URL ? `${API_BASE_URL}${path}` : path;
 }
@@ -858,6 +931,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     headers.set('Content-Type', 'application/json');
   }
   headers.set('Accept', 'application/json, application/problem+json');
+  if (shouldAttachWorkspaceHeader(path) && activeWorkspaceOwnerId) {
+    headers.set('X-Workspace-Owner', activeWorkspaceOwnerId);
+  }
 
   const response = await fetch(resolveApiUrl(path), {
     ...init,
@@ -908,8 +984,13 @@ async function downloadExport(
   path: string,
   fallbackFilename: string,
 ): Promise<void> {
+  const headers = new Headers();
+  if (shouldAttachWorkspaceHeader(path) && activeWorkspaceOwnerId) {
+    headers.set('X-Workspace-Owner', activeWorkspaceOwnerId);
+  }
   const response = await fetch(resolveApiUrl(path), {
     credentials: 'include',
+    headers,
   });
 
   if (!response.ok) {
@@ -1551,4 +1632,30 @@ export const api = {
 
   listAdminUsers: (): Promise<AdminUserSummary[]> =>
     request<AdminUserSummary[]>('/api/v1/admin/users'),
+
+  listShares: (): Promise<ListSharesResponse> =>
+    request<ListSharesResponse>('/api/v1/shares'),
+
+  createShare: (body: {
+    email: string;
+    permission: SharePermission;
+  }): Promise<OwnedShareItem> =>
+    request<OwnedShareItem>('/api/v1/shares', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  updateShare: (
+    id: string,
+    body: { permission: SharePermission },
+  ): Promise<OwnedShareItem> =>
+    request<OwnedShareItem>(`/api/v1/shares/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+
+  deleteShare: (id: string): Promise<void> =>
+    request<void>(`/api/v1/shares/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
 };

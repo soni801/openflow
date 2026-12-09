@@ -54,7 +54,7 @@ pub async fn list_tokens(
     State(state): State<AppState>,
     auth: AuthContext,
 ) -> Result<Json<Vec<ApiTokenSummary>>, AppError> {
-    auth.require_session()?;
+    auth.require_owner_session()?;
 
     let tokens = sqlx::query_as::<_, ApiTokenSummary>(
         r#"
@@ -89,7 +89,7 @@ pub async fn create_token(
     auth: AuthContext,
     Json(req): Json<CreateTokenRequest>,
 ) -> Result<(StatusCode, Json<CreateTokenResponse>), AppError> {
-    auth.require_session()?;
+    auth.require_owner_session()?;
 
     let name = req.name.trim().to_string();
     if name.is_empty() {
@@ -180,7 +180,7 @@ pub async fn revoke_token(
     auth: AuthContext,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, AppError> {
-    auth.require_session()?;
+    auth.require_owner_session()?;
 
     let mut tx = state.db.begin().await?;
 

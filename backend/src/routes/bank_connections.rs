@@ -288,7 +288,7 @@ pub async fn start_authorize(
     auth: AuthContext,
     Json(req): Json<AuthorizeBankRequest>,
 ) -> Result<Json<AuthorizeBankResponse>, AppError> {
-    auth.require_session()?;
+    auth.require_owner_session()?;
 
     let client = state.enable_banking.as_ref().ok_or_else(|| {
         AppError::ServiceUnavailable("Enable Banking is not configured on this server.".to_string())
@@ -512,7 +512,7 @@ pub async fn complete_manual(
     headers: HeaderMap,
     Json(req): Json<CompleteBankRequest>,
 ) -> Result<Json<BankConnectionResponse>, AppError> {
-    auth.require_session()?;
+    auth.require_owner_session()?;
 
     let input = req.callback_url_or_code.trim();
     if input.is_empty() {
@@ -729,7 +729,7 @@ pub async fn delete_connection(
     auth: AuthContext,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, AppError> {
-    auth.require_session()?;
+    auth.require_owner_session()?;
 
     let mut tx = state.db.begin().await?;
     let res = sqlx::query("DELETE FROM bank_connections WHERE id = $1 AND user_id = $2")

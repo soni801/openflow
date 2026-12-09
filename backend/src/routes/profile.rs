@@ -126,7 +126,7 @@ pub async fn update_profile(
     auth: AuthContext,
     Json(req): Json<UpdateProfileRequest>,
 ) -> Result<Json<AuthUserResponse>, AppError> {
-    auth.require_session()?;
+    auth.require_owner_session()?;
 
     let existing = fetch_profile_user(&state.db, auth.user_id).await?;
 
@@ -211,7 +211,7 @@ pub async fn upload_avatar(
     auth: AuthContext,
     body: Bytes,
 ) -> Result<Json<AuthUserResponse>, AppError> {
-    auth.require_session()?;
+    auth.require_owner_session()?;
 
     let content_type = detect_avatar_mime(&body)?;
 
@@ -266,7 +266,7 @@ pub async fn delete_avatar(
     State(state): State<AppState>,
     auth: AuthContext,
 ) -> Result<Json<AuthUserResponse>, AppError> {
-    auth.require_session()?;
+    auth.require_owner_session()?;
 
     let mut tx = state.db.begin().await?;
     sqlx::query(
@@ -306,10 +306,25 @@ pub async fn get_user_avatar(
     auth: AuthContext,
     Path(id): Path<Uuid>,
 ) -> Result<Response, AppError> {
-    if id != auth.user_id && !auth.is_admin {
-        return Err(AppError::Forbidden(
-            "You do not have permission to view this avatar.".to_string(),
-        ));
+    if id != auth.actor_user_id && !auth.is_admin {
+        let has_share: Option<Uuid> = sqlx::query_scalar(
+            r#"
+            SELECT id FROM workspace_shares
+            WHERE (owner_user_id = $1 AND shared_with_user_id = $2)
+               OR (owner_user_id = $2 AND shared_with_user_id = $1)
+            LIMIT 1
+            "#,
+        )
+        .bind(id)
+        .bind(auth.actor_user_id)
+        .fetch_optional(&state.db)
+        .await?;
+
+        if has_share.is_none() {
+            return Err(AppError::Forbidden(
+                "You do not have permission to view this avatar.".to_string(),
+            ));
+        }
     }
 
     let row = sqlx::query_as::<_, AvatarRow>(

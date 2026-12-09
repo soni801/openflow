@@ -1,9 +1,12 @@
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertCircle,
+  ArrowLeft,
   ArrowLeftRight,
+  Check,
   CheckCircle2,
   ChevronDown,
+  Eye,
   HeartPulse,
   History,
   Landmark,
@@ -11,16 +14,23 @@ import {
   Loader2,
   LogOut,
   Mail,
+  Pencil,
   PieChart,
   Settings,
   Shield,
   Tags,
+  Users,
   Wallet,
   WifiOff,
   X,
 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
-import { type AuthUserResponse, api } from '../lib/api';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  type AuthUserResponse,
+  api,
+  getActiveWorkspaceOwnerId,
+  setActiveWorkspaceOwnerId,
+} from '../lib/api';
 import { AdminTab } from './AdminTab';
 import { type BankingBanner, BankingTab } from './BankingTab';
 import { BudgetTab } from './BudgetTab';
@@ -54,6 +64,20 @@ const NAV_ITEMS: {
   { id: 'rules', label: 'Categories & Rules', icon: Tags },
   { id: 'health', label: 'Health', icon: HeartPulse },
 ];
+
+const WORKSPACE_QUERY_KEYS = [
+  'accounts',
+  'transactions',
+  'transaction-detail',
+  'budget',
+  'categories',
+  'categorization-rules',
+  'recurring-items',
+  'bank-connections',
+  'sync-runs',
+  'analytics',
+  'audit-logs',
+] as const;
 
 function parseInitialBankingRoute(): {
   tab: NavTab;
@@ -99,6 +123,7 @@ export function DashboardShell({
   onDismissEmailNotice,
   onSignedOut,
 }: DashboardShellProps) {
+  const queryClient = useQueryClient();
   const [initialRoute] = useState(parseInitialBankingRoute);
   const [activeTab, setActiveTab] = useState<NavTab>(initialRoute.tab);
   const [bankingBanner, setBankingBanner] = useState<BankingBanner | null>(
@@ -106,11 +131,17 @@ export function DashboardShell({
   );
   const [resendMessage, setResendMessage] = useState<string | null>(null);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
   const [changelogOpen, setChangelogOpen] = useState(false);
+  const [workspaceOwnerId, setWorkspaceOwnerId] = useState<string | null>(() =>
+    getActiveWorkspaceOwnerId(),
+  );
   const [isOnline, setIsOnline] = useState(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true,
   );
+
   const userMenuRef = useRef<HTMLDivElement>(null);
+  const workspaceMenuRef = useRef<HTMLDivElement>(null);
 
   const authConfigQuery = useQuery({
     queryKey: ['auth', 'config'],
@@ -124,6 +155,65 @@ export function DashboardShell({
     staleTime: 300_000,
     retry: 1,
   });
+
+  const sharesQuery = useQuery({
+    queryKey: ['shares'],
+    queryFn: api.listShares,
+    staleTime: 60_000,
+  });
+
+  const sharedWithMe = sharesQuery.data?.shared_with_me ?? [];
+
+  const activeShare = useMemo(
+    () =>
+      workspaceOwnerId
+        ? sharedWithMe.find((s) => s.owner_user_id === workspaceOwnerId) ?? null
+        : null,
+    [sharedWithMe, workspaceOwnerId],
+  );
+
+  // Reset if a shared workspace was revoked or no longer exists once shares have loaded
+  useEffect(() => {
+    if (
+      workspaceOwnerId &&
+      sharesQuery.isSuccess &&
+      !sharedWithMe.some((s) => s.owner_user_id === workspaceOwnerId)
+    ) {
+      setActiveWorkspaceOwnerId(null);
+      setWorkspaceOwnerId(null);
+      for (const key of WORKSPACE_QUERY_KEYS) {
+        void queryClient.invalidateQueries({ queryKey: [key] });
+      }
+    }
+  }, [workspaceOwnerId, sharesQuery.isSuccess, sharedWithMe, queryClient]);
+
+  const isOwner = !activeShare;
+  const canWrite = isOwner || activeShare.permission === 'write';
+  const effectiveUser = useMemo<AuthUserResponse>(
+    () =>
+      activeShare
+        ? {
+            ...user,
+            display_name: activeShare.owner_display_name,
+            email: activeShare.owner_email,
+            base_currency: activeShare.owner_base_currency,
+            avatar_url: activeShare.owner_avatar_url,
+          }
+        : user,
+    [activeShare, user],
+  );
+
+  function switchWorkspace(nextOwnerId: string | null) {
+    setActiveWorkspaceOwnerId(nextOwnerId);
+    setWorkspaceOwnerId(nextOwnerId);
+    setWorkspaceMenuOpen(false);
+    if (nextOwnerId && (activeTab === 'settings' || activeTab === 'admin')) {
+      setActiveTab('overview');
+    }
+    for (const key of WORKSPACE_QUERY_KEYS) {
+      void queryClient.invalidateQueries({ queryKey: [key] });
+    }
+  }
 
   const resendMutation = useMutation({
     mutationFn: () => api.resendVerification({ email: user.email }),
@@ -150,17 +240,28 @@ export function DashboardShell({
   }, []);
 
   useEffect(() => {
-    if (!userMenuOpen) return;
+    if (!userMenuOpen && !workspaceMenuOpen) return;
     function handleOutsideClick(event: MouseEvent) {
       if (
+        userMenuOpen &&
         userMenuRef.current &&
         !userMenuRef.current.contains(event.target as Node)
       ) {
         setUserMenuOpen(false);
       }
+      if (
+        workspaceMenuOpen &&
+        workspaceMenuRef.current &&
+        !workspaceMenuRef.current.contains(event.target as Node)
+      ) {
+        setWorkspaceMenuOpen(false);
+      }
     }
     function handleEscape(event: KeyboardEvent) {
-      if (event.key === 'Escape') setUserMenuOpen(false);
+      if (event.key === 'Escape') {
+        setUserMenuOpen(false);
+        setWorkspaceMenuOpen(false);
+      }
     }
     document.addEventListener('mousedown', handleOutsideClick);
     window.addEventListener('keydown', handleEscape);
@@ -168,11 +269,12 @@ export function DashboardShell({
       document.removeEventListener('mousedown', handleOutsideClick);
       window.removeEventListener('keydown', handleEscape);
     };
-  }, [userMenuOpen]);
+  }, [userMenuOpen, workspaceMenuOpen]);
 
   const logoutMutation = useMutation({
     mutationFn: api.logout,
     onSettled: () => {
+      setActiveWorkspaceOwnerId(null);
       if (typeof window !== 'undefined' && 'caches' in window) {
         void window.caches.delete('openflow-api-read-v1');
       }
@@ -202,7 +304,7 @@ export function DashboardShell({
 
             <nav
               aria-label="Primary navigation"
-              className="hidden items-center gap-1 md:flex"
+              className="hidden items-center gap-1 lg:flex"
             >
               {NAV_ITEMS.map(({ id, label, icon: Icon }) => (
                 <button
@@ -223,6 +325,123 @@ export function DashboardShell({
           </div>
 
           <div className="flex items-center gap-2.5">
+            {/* Workspace Switcher (visible when other users share workspaces with you) */}
+            {sharedWithMe.length > 0 && (
+              <div className="relative" ref={workspaceMenuRef}>
+                <button
+                  type="button"
+                  onClick={() => setWorkspaceMenuOpen((prev) => !prev)}
+                  aria-expanded={workspaceMenuOpen}
+                  aria-haspopup="menu"
+                  className={`inline-flex items-center gap-2 rounded-xl border py-1 pr-2.5 pl-1.5 text-xs transition ${
+                    activeShare
+                      ? 'border-sky-500/40 bg-sky-500/10 text-sky-100 hover:bg-sky-500/15'
+                      : 'border-slate-800 bg-slate-900/90 text-slate-200 hover:border-slate-700'
+                  }`}
+                >
+                  <Users className="ml-1 h-3.5 w-3.5 text-sky-400" />
+                  <span className="hidden max-w-28 truncate font-medium sm:inline">
+                    {activeShare ? activeShare.owner_display_name : 'My Finances'}
+                  </span>
+                  <ChevronDown
+                    className={`h-3.5 w-3.5 text-slate-400 transition-transform ${
+                      workspaceMenuOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+
+                {workspaceMenuOpen && (
+                  <div
+                    role="menu"
+                    className="animate-dropdown-enter absolute right-0 mt-2 w-72 origin-top-right overflow-hidden rounded-xl border border-slate-800 bg-slate-900 p-1.5 shadow-2xl"
+                  >
+                    <div className="px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                      Switch Workspace
+                    </div>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => switchWorkspace(null)}
+                      className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition ${
+                        isOwner
+                          ? 'bg-emerald-500/15 text-emerald-200'
+                          : 'text-slate-300 hover:bg-slate-800/70'
+                      }`}
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <UserAvatar
+                          name={user.display_name}
+                          avatarUrl={user.avatar_url}
+                          size="sm"
+                        />
+                        <div className="min-w-0">
+                          <div className="truncate font-semibold">
+                            {user.display_name}
+                          </div>
+                          <div className="text-[10px] text-slate-400">
+                            My Finances · Owner ({user.base_currency})
+                          </div>
+                        </div>
+                      </div>
+                      {isOwner && <Check className="h-3.5 w-3.5 shrink-0 text-emerald-400" />}
+                    </button>
+
+                    <div className="my-1.5 border-t border-slate-800" />
+
+                    {sharedWithMe.map((share) => {
+                      const isSelected =
+                        activeShare?.owner_user_id === share.owner_user_id;
+                      return (
+                        <button
+                          key={share.id}
+                          type="button"
+                          role="menuitem"
+                          onClick={() => switchWorkspace(share.owner_user_id)}
+                          className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition ${
+                            isSelected
+                              ? 'bg-sky-500/15 text-sky-200'
+                              : 'text-slate-300 hover:bg-slate-800/70'
+                          }`}
+                        >
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <UserAvatar
+                              name={share.owner_display_name}
+                              avatarUrl={share.owner_avatar_url}
+                              size="sm"
+                            />
+                            <div className="min-w-0">
+                              <div className="truncate font-semibold">
+                                {share.owner_display_name}
+                              </div>
+                              <div className="flex items-center gap-1.5 text-[10px] text-slate-400">
+                                <span>{share.owner_base_currency}</span>
+                                <span>·</span>
+                                <span
+                                  className={
+                                    share.permission === 'write'
+                                      ? 'text-emerald-300'
+                                      : 'text-amber-300'
+                                  }
+                                >
+                                  {share.permission === 'write'
+                                    ? 'Can modify'
+                                    : 'Read-only'}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                          {isSelected && (
+                            <Check className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* User Account Menu */}
             <div className="relative" ref={userMenuRef}>
               <button
@@ -285,6 +504,9 @@ export function DashboardShell({
                       type="button"
                       role="menuitem"
                       onClick={() => {
+                        if (!isOwner) {
+                          switchWorkspace(null);
+                        }
                         setActiveTab('settings');
                         setUserMenuOpen(false);
                       }}
@@ -323,6 +545,9 @@ export function DashboardShell({
                           type="button"
                           role="menuitem"
                           onClick={() => {
+                            if (!isOwner) {
+                              switchWorkspace(null);
+                            }
                             setActiveTab('admin');
                             setUserMenuOpen(false);
                           }}
@@ -364,7 +589,7 @@ export function DashboardShell({
         </div>
 
         {/* Mobile navigation */}
-        <div className="flex items-center justify-between gap-2 border-t border-slate-800/70 px-4 py-2 md:hidden">
+        <div className="flex items-center justify-between gap-2 border-t border-slate-800/70 px-4 py-2 lg:hidden">
           <div className="flex items-center gap-1 overflow-x-auto">
             {NAV_ITEMS.map(({ id, label, icon: Icon }) => (
               <button
@@ -385,12 +610,65 @@ export function DashboardShell({
         </div>
       </header>
 
+      {/* Shared Workspace Banner */}
+      {activeShare && (
+        <div
+          role="status"
+          className="border-b border-sky-500/30 bg-sky-500/10 px-5 py-2.5 text-xs text-sky-100 sm:px-8"
+        >
+          <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <UserAvatar
+                name={activeShare.owner_display_name}
+                avatarUrl={activeShare.owner_avatar_url}
+                size="xs"
+              />
+              <span>
+                Viewing{' '}
+                <strong className="font-semibold text-white">
+                  {activeShare.owner_display_name}
+                </strong>
+                &apos;s finances ({activeShare.owner_base_currency})
+              </span>
+              <span
+                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${
+                  activeShare.permission === 'write'
+                    ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-200'
+                    : 'border-amber-500/35 bg-amber-500/15 text-amber-200'
+                }`}
+              >
+                {activeShare.permission === 'write' ? (
+                  <>
+                    <Pencil className="h-3 w-3" />
+                    Can modify
+                  </>
+                ) : (
+                  <>
+                    <Eye className="h-3 w-3" />
+                    Read-only
+                  </>
+                )}
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => switchWorkspace(null)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-sky-400/30 bg-sky-500/15 px-2.5 py-1 text-xs font-medium text-sky-100 transition hover:bg-sky-500/25"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>Back to my finances</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {!isOnline && (
         <div
           role="status"
-          className="border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-amber-200 sm:px-6"
+          className="border-b border-amber-500/30 bg-amber-500/10 px-5 py-2 text-xs text-amber-200 sm:px-8"
         >
-          <div className="mx-auto flex max-w-6xl items-center gap-2">
+          <div className="mx-auto flex max-w-7xl items-center gap-2">
             <WifiOff className="h-3.5 w-3.5 shrink-0 text-amber-400" />
             <span>
               Offline mode — showing cached read-only data. Edits and sync
@@ -403,13 +681,13 @@ export function DashboardShell({
       {emailNotice && (
         <div
           role={emailNotice.variant === 'error' ? 'alert' : 'status'}
-          className={`border-b px-4 py-2.5 text-xs sm:px-6 ${
+          className={`border-b px-5 py-2.5 text-xs sm:px-8 ${
             emailNotice.variant === 'error'
               ? 'border-rose-500/30 bg-rose-500/10 text-rose-200'
               : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
           }`}
         >
-          <div className="mx-auto flex max-w-6xl items-center justify-between gap-3">
+          <div className="mx-auto flex max-w-7xl items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               {emailNotice.variant === 'error' ? (
                 <AlertCircle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
@@ -435,9 +713,9 @@ export function DashboardShell({
       {!user.email_verified && authConfigQuery.data?.email_enabled && (
         <div
           role="status"
-          className="border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-amber-200 sm:px-6"
+          className="border-b border-amber-500/30 bg-amber-500/10 px-5 py-2 text-xs text-amber-200 sm:px-8"
         >
-          <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2">
+          <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Mail className="h-3.5 w-3.5 shrink-0 text-amber-400" />
               <span>
@@ -465,39 +743,51 @@ export function DashboardShell({
       )}
 
       <main className="mx-auto w-full max-w-7xl flex-1 px-5 py-7 sm:px-8 sm:py-10">
-        <div key={activeTab} className="animate-tab-enter">
-        {activeTab === 'overview' && (
-          <OverviewTab
-            user={user}
-            onNavigateToBudget={() => setActiveTab('budget')}
-            onNavigateToTransactions={() => setActiveTab('transactions')}
-            onNavigateToBanking={() => setActiveTab('banking')}
-          />
-        )}
-        {activeTab === 'budget' && <BudgetTab />}
-        {activeTab === 'banking' && (
-          <BankingTab
-            initialBanner={bankingBanner}
-            onDismissInitialBanner={() => setBankingBanner(null)}
-          />
-        )}
-        {activeTab === 'transactions' && <TransactionsTab />}
-        {activeTab === 'rules' && <RulesTab />}
-        {activeTab === 'health' && <HealthTab />}
-        {activeTab === 'settings' && (
-          <SettingsTab
-            user={user}
-            onSignedOut={() => {
-              if (typeof window !== 'undefined' && 'caches' in window) {
-                void window.caches.delete('openflow-api-read-v1');
-              }
-              onSignedOut();
-            }}
-          />
-        )}
-        {activeTab === 'admin' && user.is_admin && (
-          <AdminTab currentUserEmail={user.email} />
-        )}
+        <div
+          key={`${activeTab}:${workspaceOwnerId ?? 'self'}`}
+          className="animate-tab-enter"
+        >
+          {activeTab === 'overview' && (
+            <OverviewTab
+              user={effectiveUser}
+              onNavigateToBudget={() => setActiveTab('budget')}
+              onNavigateToTransactions={() => setActiveTab('transactions')}
+              onNavigateToBanking={() => setActiveTab('banking')}
+            />
+          )}
+          {activeTab === 'budget' && <BudgetTab canWrite={canWrite} />}
+          {activeTab === 'banking' && (
+            <BankingTab
+              initialBanner={bankingBanner}
+              onDismissInitialBanner={() => setBankingBanner(null)}
+              canWrite={canWrite}
+              isOwner={isOwner}
+            />
+          )}
+          {activeTab === 'transactions' && (
+            <TransactionsTab canWrite={canWrite} />
+          )}
+          {activeTab === 'rules' && <RulesTab canWrite={canWrite} />}
+          {activeTab === 'health' && <HealthTab />}
+          {activeTab === 'settings' && (
+            <SettingsTab
+              user={user}
+              onSelectWorkspace={(ownerId) => {
+                switchWorkspace(ownerId);
+                setActiveTab('overview');
+              }}
+              onSignedOut={() => {
+                setActiveWorkspaceOwnerId(null);
+                if (typeof window !== 'undefined' && 'caches' in window) {
+                  void window.caches.delete('openflow-api-read-v1');
+                }
+                onSignedOut();
+              }}
+            />
+          )}
+          {activeTab === 'admin' && user.is_admin && (
+            <AdminTab currentUserEmail={user.email} />
+          )}
         </div>
       </main>
 

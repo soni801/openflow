@@ -5,6 +5,7 @@ import {
   Archive,
   ArchiveRestore,
   CheckCircle2,
+  Eye,
   Loader2,
   Pencil,
   Play,
@@ -252,7 +253,7 @@ function buildConditionsFromForm(form: RuleFormState): RuleConditions {
   return conditions;
 }
 
-export function RulesTab() {
+export function RulesTab({ canWrite = true }: { canWrite?: boolean }) {
   const queryClient = useQueryClient();
 
   const [runSummary, setRunSummary] = useState<CategorizationRunSummary | null>(
@@ -677,20 +678,29 @@ export function RulesTab() {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => applyCategorizationMutation.mutate()}
-          disabled={applyCategorizationMutation.isPending}
-          className="inline-flex w-fit items-center gap-2 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-60"
-        >
-          {applyCategorizationMutation.isPending ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          ) : (
-            <Play className="h-3.5 w-3.5" />
-          )}
-          <span>Re-run Categorization</span>
-        </button>
+        {canWrite && (
+          <button
+            type="button"
+            onClick={() => applyCategorizationMutation.mutate()}
+            disabled={applyCategorizationMutation.isPending}
+            className="inline-flex w-fit items-center gap-2 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-60"
+          >
+            {applyCategorizationMutation.isPending ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Play className="h-3.5 w-3.5" />
+            )}
+            <span>Re-run Categorization</span>
+          </button>
+        )}
       </div>
+
+      {!canWrite && (
+        <div className="flex items-center gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs font-medium text-amber-200">
+          <Eye className="h-4 w-4 shrink-0 text-amber-300" />
+          <span>Read-only access — viewing categories &amp; rules</span>
+        </div>
+      )}
 
       {applyCategorizationMutation.isError && (
         <div className="flex items-start gap-2.5 rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-sm text-rose-200">
@@ -769,33 +779,35 @@ export function RulesTab() {
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              if (isRuleFormOpen && !editingRuleId) {
-                closeRuleForm();
-              } else {
-                openCreateRuleForm();
-              }
-            }}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-emerald-500/40 hover:bg-slate-800 hover:text-emerald-300"
-          >
-            {isRuleFormOpen && !editingRuleId ? (
-              <>
-                <X className="h-3.5 w-3.5" />
-                <span>Cancel</span>
-              </>
-            ) : (
-              <>
-                <Plus className="h-3.5 w-3.5" />
-                <span>New Rule</span>
-              </>
-            )}
-          </button>
+          {canWrite && (
+            <button
+              type="button"
+              onClick={() => {
+                if (isRuleFormOpen && !editingRuleId) {
+                  closeRuleForm();
+                } else {
+                  openCreateRuleForm();
+                }
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-emerald-500/40 hover:bg-slate-800 hover:text-emerald-300"
+            >
+              {isRuleFormOpen && !editingRuleId ? (
+                <>
+                  <X className="h-3.5 w-3.5" />
+                  <span>Cancel</span>
+                </>
+              ) : (
+                <>
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>New Rule</span>
+                </>
+              )}
+            </button>
+          )}
         </div>
 
         {/* Create / Edit Rule Form */}
-        {isRuleFormOpen && (
+        {canWrite && isRuleFormOpen && (
           <form
             onSubmit={handleRuleSubmit}
             className="mt-4 space-y-4 rounded-xl border border-slate-800 bg-slate-950/70 p-4"
@@ -1297,48 +1309,50 @@ export function RulesTab() {
                       </div>
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={isToggling}
-                        onClick={() =>
-                          updateRuleMutation.mutate({
-                            id: rule.id,
-                            payload: { is_active: !rule.is_active },
-                          })
-                        }
-                        className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition disabled:opacity-50 ${
-                          rule.is_active
-                            ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
-                            : 'border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200'
-                        }`}
-                      >
-                        {rule.is_active ? 'Active' : 'Paused'}
-                      </button>
+                    {canWrite && (
+                      <div className="flex shrink-0 items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={isToggling}
+                          onClick={() =>
+                            updateRuleMutation.mutate({
+                              id: rule.id,
+                              payload: { is_active: !rule.is_active },
+                            })
+                          }
+                          className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition disabled:opacity-50 ${
+                            rule.is_active
+                              ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+                              : 'border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          {rule.is_active ? 'Active' : 'Paused'}
+                        </button>
 
-                      <button
-                        type="button"
-                        onClick={() => openEditRuleForm(rule)}
-                        aria-label={`Edit rule ${rule.name}`}
-                        className="rounded-lg border border-slate-700/80 bg-slate-900 p-1.5 text-slate-300 transition hover:border-slate-600 hover:bg-slate-800 hover:text-slate-100"
-                      >
-                        <Pencil className="h-3.5 w-3.5" />
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => openEditRuleForm(rule)}
+                          aria-label={`Edit rule ${rule.name}`}
+                          className="rounded-lg border border-slate-700/80 bg-slate-900 p-1.5 text-slate-300 transition hover:border-slate-600 hover:bg-slate-800 hover:text-slate-100"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
 
-                      <button
-                        type="button"
-                        disabled={isDeleting}
-                        onClick={() => deleteRuleMutation.mutate(rule.id)}
-                        aria-label={`Delete rule ${rule.name}`}
-                        className="rounded-lg border border-slate-700/80 bg-slate-900 p-1.5 text-slate-400 transition hover:border-rose-500/35 hover:bg-rose-500/10 hover:text-rose-300 disabled:opacity-50"
-                      >
-                        {isDeleting ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <Trash2 className="h-3.5 w-3.5" />
-                        )}
-                      </button>
-                    </div>
+                        <button
+                          type="button"
+                          disabled={isDeleting}
+                          onClick={() => deleteRuleMutation.mutate(rule.id)}
+                          aria-label={`Delete rule ${rule.name}`}
+                          className="rounded-lg border border-slate-700/80 bg-slate-900 p-1.5 text-slate-400 transition hover:border-rose-500/35 hover:bg-rose-500/10 hover:text-rose-300 disabled:opacity-50"
+                        >
+                          {isDeleting ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Trash2 className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -1382,10 +1396,11 @@ export function RulesTab() {
         </div>
 
         {/* Create Category Form */}
-        <form
-          onSubmit={handleCreateCategory}
-          className="mt-5 grid gap-4 rounded-xl border border-slate-800 bg-slate-950/60 p-4 sm:grid-cols-2 lg:grid-cols-5 sm:p-5"
-        >
+        {canWrite && (
+          <form
+            onSubmit={handleCreateCategory}
+            className="mt-5 grid gap-4 rounded-xl border border-slate-800 bg-slate-950/60 p-4 sm:grid-cols-2 lg:grid-cols-5 sm:p-5"
+          >
           <div className="lg:col-span-2">
             <label
               htmlFor="cat-name"
@@ -1504,6 +1519,7 @@ export function RulesTab() {
             </button>
           </div>
         </form>
+        )}
 
         {/* Categories List */}
         <div className="mt-5">
@@ -1588,63 +1604,65 @@ export function RulesTab() {
                       </div>
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => openEditCategoryModal(cat)}
-                        title="Edit category"
-                        aria-label={`Edit category ${cat.name}`}
-                        className="rounded-lg border border-slate-700/80 bg-slate-900 p-1.5 text-slate-300 transition hover:border-slate-600 hover:bg-slate-800 hover:text-slate-100"
-                      >
-                        <Pencil className="h-3.5 w-3.5" />
-                      </button>
-
-                      <button
-                        type="button"
-                        disabled={isArchiving}
-                        onClick={() =>
-                          updateCategoryMutation.mutate({
-                            id: cat.id,
-                            payload: { is_archived: !cat.is_archived },
-                          })
-                        }
-                        title={
-                          cat.is_archived
-                            ? 'Restore category'
-                            : 'Archive category'
-                        }
-                        aria-label={
-                          cat.is_archived
-                            ? `Restore category ${cat.name}`
-                            : `Archive category ${cat.name}`
-                        }
-                        className="rounded-lg border border-slate-700/80 bg-slate-900 p-1.5 text-slate-300 transition hover:border-slate-600 hover:bg-slate-800 hover:text-slate-100 disabled:opacity-50"
-                      >
-                        {isArchiving ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : cat.is_archived ? (
-                          <ArchiveRestore className="h-3.5 w-3.5" />
-                        ) : (
-                          <Archive className="h-3.5 w-3.5" />
-                        )}
-                      </button>
-
-                      {!cat.is_system && (
+                    {canWrite && (
+                      <div className="flex shrink-0 items-center gap-1.5">
                         <button
                           type="button"
-                          disabled={isDeleting}
-                          onClick={() => deleteCategoryMutation.mutate(cat.id)}
-                          aria-label={`Delete category ${cat.name}`}
-                          className="rounded-lg border border-slate-700/80 bg-slate-900 p-1.5 text-slate-400 transition hover:border-rose-500/35 hover:bg-rose-500/10 hover:text-rose-300 disabled:opacity-50"
+                          onClick={() => openEditCategoryModal(cat)}
+                          title="Edit category"
+                          aria-label={`Edit category ${cat.name}`}
+                          className="rounded-lg border border-slate-700/80 bg-slate-900 p-1.5 text-slate-300 transition hover:border-slate-600 hover:bg-slate-800 hover:text-slate-100"
                         >
-                          {isDeleting ? (
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={isArchiving}
+                          onClick={() =>
+                            updateCategoryMutation.mutate({
+                              id: cat.id,
+                              payload: { is_archived: !cat.is_archived },
+                            })
+                          }
+                          title={
+                            cat.is_archived
+                              ? 'Restore category'
+                              : 'Archive category'
+                          }
+                          aria-label={
+                            cat.is_archived
+                              ? `Restore category ${cat.name}`
+                              : `Archive category ${cat.name}`
+                          }
+                          className="rounded-lg border border-slate-700/80 bg-slate-900 p-1.5 text-slate-300 transition hover:border-slate-600 hover:bg-slate-800 hover:text-slate-100 disabled:opacity-50"
+                        >
+                          {isArchiving ? (
                             <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : cat.is_archived ? (
+                            <ArchiveRestore className="h-3.5 w-3.5" />
                           ) : (
-                            <Trash2 className="h-3.5 w-3.5" />
+                            <Archive className="h-3.5 w-3.5" />
                           )}
                         </button>
-                      )}
-                    </div>
+
+                        {!cat.is_system && (
+                          <button
+                            type="button"
+                            disabled={isDeleting}
+                            onClick={() => deleteCategoryMutation.mutate(cat.id)}
+                            aria-label={`Delete category ${cat.name}`}
+                            className="rounded-lg border border-slate-700/80 bg-slate-900 p-1.5 text-slate-400 transition hover:border-rose-500/35 hover:bg-rose-500/10 hover:text-rose-300 disabled:opacity-50"
+                          >
+                            {isDeleting ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Trash2 className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -1654,7 +1672,7 @@ export function RulesTab() {
       </section>
 
       {/* Edit Category Modal */}
-      {editingCategory && (
+      {canWrite && editingCategory && (
         <div
           className="animate-fade-in fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm"
           role="dialog"

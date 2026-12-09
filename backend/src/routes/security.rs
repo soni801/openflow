@@ -182,7 +182,7 @@ pub async fn get_security_status(
     State(state): State<AppState>,
     auth: AuthContext,
 ) -> Result<Json<SecurityStatusResponse>, AppError> {
-    auth.require_session()?;
+    auth.require_owner_session()?;
     let user = load_user_security(&state, auth.user_id).await?;
 
     let recovery_codes_remaining: i64 = sqlx::query_scalar(
@@ -227,7 +227,7 @@ pub async fn change_password(
     auth: AuthContext,
     Json(req): Json<ChangePasswordRequest>,
 ) -> Result<StatusCode, AppError> {
-    auth.require_session()?;
+    auth.require_owner_session()?;
     let user = load_user_security(&state, auth.user_id).await?;
     verify_current_password(&req.current_password, &user.password_hash)?;
 
@@ -295,7 +295,7 @@ pub async fn list_sessions(
     State(state): State<AppState>,
     auth: AuthContext,
 ) -> Result<Json<Vec<SessionSummary>>, AppError> {
-    auth.require_session()?;
+    auth.require_owner_session()?;
 
     let rows = sqlx::query_as::<_, SessionRow>(
         r#"
@@ -344,7 +344,7 @@ pub async fn revoke_session(
     jar: CookieJar,
     Path(id): Path<Uuid>,
 ) -> Result<(StatusCode, CookieJar), AppError> {
-    auth.require_session()?;
+    auth.require_owner_session()?;
 
     let mut tx = state.db.begin().await?;
     let res = sqlx::query("DELETE FROM sessions WHERE id = $1 AND user_id = $2")
@@ -393,7 +393,7 @@ pub async fn revoke_other_sessions(
     State(state): State<AppState>,
     auth: AuthContext,
 ) -> Result<Json<RevokeSessionsResponse>, AppError> {
-    auth.require_session()?;
+    auth.require_owner_session()?;
     let current_sid = auth.session_id.ok_or(AppError::Unauthorized)?;
 
     let mut tx = state.db.begin().await?;
@@ -435,7 +435,7 @@ pub async fn revoke_all_sessions(
     auth: AuthContext,
     jar: CookieJar,
 ) -> Result<(StatusCode, CookieJar), AppError> {
-    auth.require_session()?;
+    auth.require_owner_session()?;
 
     let mut tx = state.db.begin().await?;
     let res = sqlx::query("DELETE FROM sessions WHERE user_id = $1")
@@ -477,7 +477,7 @@ pub async fn setup_totp(
     auth: AuthContext,
     Json(req): Json<TotpSetupRequest>,
 ) -> Result<Json<TotpSetupResponse>, AppError> {
-    auth.require_session()?;
+    auth.require_owner_session()?;
     let user = load_user_security(&state, auth.user_id).await?;
     verify_current_password(&req.current_password, &user.password_hash)?;
 
@@ -529,7 +529,7 @@ pub async fn confirm_totp(
     auth: AuthContext,
     Json(req): Json<TotpConfirmRequest>,
 ) -> Result<Json<RecoveryCodesResponse>, AppError> {
-    auth.require_session()?;
+    auth.require_owner_session()?;
     let user = load_user_security(&state, auth.user_id).await?;
 
     if user.totp_enabled {
@@ -605,7 +605,7 @@ pub async fn disable_totp(
     auth: AuthContext,
     Json(req): Json<TotpDisableRequest>,
 ) -> Result<StatusCode, AppError> {
-    auth.require_session()?;
+    auth.require_owner_session()?;
     let user = load_user_security(&state, auth.user_id).await?;
     verify_current_password(&req.current_password, &user.password_hash)?;
 
@@ -714,7 +714,7 @@ pub async fn regenerate_recovery_codes(
     auth: AuthContext,
     Json(req): Json<TotpRegenerateRequest>,
 ) -> Result<Json<RecoveryCodesResponse>, AppError> {
-    auth.require_session()?;
+    auth.require_owner_session()?;
     let user = load_user_security(&state, auth.user_id).await?;
     verify_current_password(&req.current_password, &user.password_hash)?;
 

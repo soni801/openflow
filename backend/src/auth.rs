@@ -50,13 +50,23 @@ pub fn format_avatar_url(
     avatar_updated_at.map(|ts| format!("/api/v1/users/{user_id}/avatar?v={}", ts.timestamp_millis()))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkspacePermission {
+    Owner,
+    Write,
+    Read,
+}
+
 #[derive(Clone, Debug)]
 pub struct AuthContext {
     pub user_id: Uuid,
+    pub actor_user_id: Uuid,
     pub email: String,
     pub display_name: String,
     pub base_currency: String,
+    pub actor_base_currency: String,
     pub actor_type: ActorType,
+    pub workspace_permission: WorkspacePermission,
     pub session_id: Option<Uuid>,
     pub token_id: Option<Uuid>,
     pub totp_enabled: bool,
@@ -68,8 +78,15 @@ pub struct AuthContext {
 
 impl AuthContext {
     pub fn require_scope(&self, scope: &str) -> Result<(), AppError> {
-        if self.actor_type == ActorType::User || self.scopes.iter().any(|s| s == scope) {
+        if (self.actor_type == ActorType::User
+            && self.workspace_permission == WorkspacePermission::Owner)
+            || self.scopes.iter().any(|s| s == scope)
+        {
             Ok(())
+        } else if self.workspace_permission == WorkspacePermission::Read {
+            Err(AppError::Forbidden(
+                "You have read-only access to this shared workspace.".to_string(),
+            ))
         } else {
             Err(AppError::Forbidden(format!(
                 "Token is missing required scope '{scope}'."
@@ -78,10 +95,15 @@ impl AuthContext {
     }
 
     pub fn require_any_scope(&self, scopes: &[&str]) -> Result<(), AppError> {
-        if self.actor_type == ActorType::User
+        if (self.actor_type == ActorType::User
+            && self.workspace_permission == WorkspacePermission::Owner)
             || scopes.iter().any(|req| self.scopes.iter().any(|s| s == req))
         {
             Ok(())
+        } else if self.workspace_permission == WorkspacePermission::Read {
+            Err(AppError::Forbidden(
+                "You have read-only access to this shared workspace.".to_string(),
+            ))
         } else {
             Err(AppError::Forbidden(format!(
                 "Token requires one of scopes: {}.",
@@ -92,9 +114,9 @@ impl AuthContext {
 
     pub fn audit_actor(&self) -> (&'static str, Uuid) {
         match self.actor_type {
-            ActorType::User => ("user", self.user_id),
-            ActorType::ApiToken => ("api_token", self.token_id.unwrap_or(self.user_id)),
-            ActorType::Mcp => ("mcp", self.token_id.unwrap_or(self.user_id)),
+            ActorType::User => ("user", self.actor_user_id),
+            ActorType::ApiToken => ("api_token", self.token_id.unwrap_or(self.actor_user_id)),
+            ActorType::Mcp => ("mcp", self.token_id.unwrap_or(self.actor_user_id)),
         }
     }
 
@@ -104,6 +126,17 @@ impl AuthContext {
         } else {
             Err(AppError::Forbidden(
                 "This endpoint requires an interactive user session.".to_string(),
+            ))
+        }
+    }
+
+    pub fn require_owner_session(&self) -> Result<(), AppError> {
+        self.require_session()?;
+        if self.workspace_permission == WorkspacePermission::Owner {
+            Ok(())
+        } else {
+            Err(AppError::Forbidden(
+                "Only the workspace owner can perform this action.".to_string(),
             ))
         }
     }
@@ -191,10 +224,13 @@ pub async fn authenticate_bearer_token(
 
     Ok(AuthContext {
         user_id: row.user_id,
+        actor_user_id: row.user_id,
         email: row.email,
         display_name: row.display_name,
+        actor_base_currency: row.base_currency.clone(),
         base_currency: row.base_currency,
         actor_type,
+        workspace_permission: WorkspacePermission::Owner,
         session_id: None,
         token_id: Some(row.token_id),
         totp_enabled: row.totp_enabled,
@@ -251,10 +287,13 @@ pub async fn authenticate_session_cookie(
 
     Ok(row.map(|r| AuthContext {
         user_id: r.user_id,
+        actor_user_id: r.user_id,
         email: r.email,
         display_name: r.display_name,
+        actor_base_currency: r.base_currency.clone(),
         base_currency: r.base_currency,
         actor_type: ActorType::User,
+        workspace_permission: WorkspacePermission::Owner,
         session_id: Some(r.session_id),
         token_id: None,
         totp_enabled: r.totp_enabled,
@@ -315,6 +354,12 @@ pub async fn resolve_user_id_from_headers(
     Ok(None)
 }
 
+#[derive(sqlx::FromRow)]
+struct SharedWorkspaceLookupRow {
+    permission: String,
+    base_currency: String,
+}
+
 impl FromRequestParts<AppState> for AuthContext {
     type Rejection = AppError;
 
@@ -322,6 +367,18 @@ impl FromRequestParts<AppState> for AuthContext {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
+        let requested_workspace = parts
+            .headers
+            .get("x-workspace-owner")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|raw| {
+                Uuid::parse_str(raw)
+                    .map_err(|_| AppError::BadRequest("Invalid X-Workspace-Owner header.".to_string()))
+            })
+            .transpose()?;
+
         // 1. Check Authorization: Bearer <token>
         if let Some(auth_header) = parts
             .headers
@@ -329,17 +386,128 @@ impl FromRequestParts<AppState> for AuthContext {
             .and_then(|v| v.to_str().ok())
             && let Some(token) = auth_header.strip_prefix("Bearer ")
         {
-            return authenticate_bearer_token(&state.db, token, ActorType::ApiToken).await;
+            let auth = authenticate_bearer_token(&state.db, token, ActorType::ApiToken).await?;
+            if let Some(owner_id) = requested_workspace
+                && owner_id != auth.actor_user_id
+            {
+                return Err(AppError::Forbidden(
+                    "API tokens cannot access shared workspaces.".to_string(),
+                ));
+            }
+            return Ok(auth);
         }
 
         // 2. Fallback to HTTP-only session cookie
         let jar = CookieJar::from_headers(&parts.headers);
         if let Some(cookie) = jar.get(SESSION_COOKIE_NAME)
-            && let Some(auth) = authenticate_session_cookie(&state.db, cookie.value()).await?
+            && let Some(mut auth) = authenticate_session_cookie(&state.db, cookie.value()).await?
         {
+            if let Some(owner_id) = requested_workspace
+                && owner_id != auth.actor_user_id
+            {
+                let share = sqlx::query_as::<_, SharedWorkspaceLookupRow>(
+                    r#"
+                    SELECT s.permission, TRIM(u.base_currency) AS base_currency
+                    FROM workspace_shares s
+                    JOIN users u ON u.id = s.owner_user_id
+                    WHERE s.owner_user_id = $1 AND s.shared_with_user_id = $2
+                    "#,
+                )
+                .bind(owner_id)
+                .bind(auth.actor_user_id)
+                .fetch_optional(&state.db)
+                .await?
+                .ok_or_else(|| {
+                    AppError::Forbidden("You do not have access to this workspace.".to_string())
+                })?;
+
+                auth.user_id = owner_id;
+                auth.base_currency = share.base_currency;
+                if share.permission == "write" {
+                    auth.workspace_permission = WorkspacePermission::Write;
+                    auth.scopes = VALID_SCOPES.iter().map(|s| (*s).to_string()).collect();
+                } else {
+                    auth.workspace_permission = WorkspacePermission::Read;
+                    auth.scopes = vec![
+                        "read:accounts".to_string(),
+                        "read:transactions".to_string(),
+                        "read:budget".to_string(),
+                    ];
+                }
+            }
             return Ok(auth);
         }
 
         Err(AppError::Unauthorized)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_shared_auth(permission: WorkspacePermission) -> (AuthContext, Uuid, Uuid) {
+        let owner_id = Uuid::new_v4();
+        let actor_id = Uuid::new_v4();
+        let scopes = match permission {
+            WorkspacePermission::Owner | WorkspacePermission::Write => {
+                VALID_SCOPES.iter().map(|s| (*s).to_string()).collect()
+            }
+            WorkspacePermission::Read => vec![
+                "read:accounts".to_string(),
+                "read:transactions".to_string(),
+                "read:budget".to_string(),
+            ],
+        };
+        let auth = AuthContext {
+            user_id: owner_id,
+            actor_user_id: actor_id,
+            email: "guest@openflow.local".to_string(),
+            display_name: "Guest".to_string(),
+            base_currency: "EUR".to_string(),
+            actor_base_currency: "NOK".to_string(),
+            actor_type: ActorType::User,
+            workspace_permission: permission,
+            session_id: Some(Uuid::new_v4()),
+            token_id: None,
+            totp_enabled: false,
+            email_verified: true,
+            is_admin: false,
+            avatar_url: None,
+            scopes,
+        };
+        (auth, owner_id, actor_id)
+    }
+
+    #[test]
+    fn shared_read_blocks_writes_and_owner_actions() {
+        let (auth, _owner_id, actor_id) = sample_shared_auth(WorkspacePermission::Read);
+        assert!(auth.require_scope("read:transactions").is_ok());
+        assert!(matches!(
+            auth.require_scope("write:transactions"),
+            Err(AppError::Forbidden(_))
+        ));
+        assert!(matches!(
+            auth.require_scope("sync:trigger"),
+            Err(AppError::Forbidden(_))
+        ));
+        assert!(matches!(
+            auth.require_owner_session(),
+            Err(AppError::Forbidden(_))
+        ));
+        assert_eq!(auth.audit_actor(), ("user", actor_id));
+    }
+
+    #[test]
+    fn shared_write_allows_finance_writes_and_sync_but_blocks_owner_actions() {
+        let (auth, _owner_id, actor_id) = sample_shared_auth(WorkspacePermission::Write);
+        assert!(auth.require_scope("write:transactions").is_ok());
+        assert!(auth.require_scope("write:budget").is_ok());
+        assert!(auth.require_scope("sync:trigger").is_ok());
+        assert!(matches!(
+            auth.require_owner_session(),
+            Err(AppError::Forbidden(_))
+        ));
+        assert_eq!(auth.audit_actor(), ("user", actor_id));
     }
 }

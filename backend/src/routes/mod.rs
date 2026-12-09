@@ -12,6 +12,7 @@ pub mod profile;
 pub mod recurring;
 pub mod rules;
 pub mod security;
+pub mod shares;
 pub mod tokens;
 pub mod transactions;
 
@@ -80,6 +81,8 @@ pub fn build_router(state: AppState) -> Router {
         .routes(routes!(auth::me))
         .routes(routes!(profile::update_profile))
         .routes(routes!(profile::delete_avatar))
+        .routes(routes!(shares::list_shares, shares::create_share))
+        .routes(routes!(shares::update_share, shares::delete_share))
         .routes(routes!(auth::verify_email))
         .routes(routes!(auth::resend_verification))
         .routes(routes!(auth::forgot_password))
@@ -215,6 +218,7 @@ pub fn build_router(state: AppState) -> Router {
                 header::ACCEPT,
                 HeaderName::from_static("idempotency-key"),
                 HeaderName::from_static("mcp-session-id"),
+                HeaderName::from_static("x-workspace-owner"),
             ]);
         router = router.layer(cors);
     }

@@ -10,6 +10,7 @@ import {
   ChevronUp,
   Coins,
   Download,
+  Eye,
   Loader2,
   Pencil,
   PieChart,
@@ -923,7 +924,7 @@ function SpendingBreakdownList({ data }: SpendingBreakdownListProps) {
   );
 }
 
-export function BudgetTab() {
+export function BudgetTab({ canWrite = true }: { canWrite?: boolean }) {
   const queryClient = useQueryClient();
 
   const [selectedPeriodDate, setSelectedPeriodDate] = useState<
@@ -989,7 +990,7 @@ export function BudgetTab() {
   const planQuery = useQuery({
     queryKey: ['budget', 'plan'],
     queryFn: api.getBudgetPlan,
-    enabled: settingsOpen,
+    enabled: canWrite && settingsOpen,
   });
 
   const recurringQuery = useQuery({
@@ -1014,13 +1015,13 @@ export function BudgetTab() {
   const categoriesQuery = useQuery({
     queryKey: ['categories', false],
     queryFn: () => api.listCategories(false),
-    enabled: recurringFormOpen,
+    enabled: canWrite && recurringFormOpen,
   });
 
   const rulesQuery = useQuery({
     queryKey: ['categorization-rules'],
     queryFn: api.listRules,
-    enabled: recurringFormOpen,
+    enabled: canWrite && recurringFormOpen,
   });
 
   const cashflowTrendsQuery = useQuery({
@@ -1236,6 +1237,7 @@ export function BudgetTab() {
 
   function handleSaveIncomeOverride(e: FormEvent) {
     e.preventDefault();
+    if (!canWrite) return;
     const data = overviewQuery.data;
     if (!data) return;
 
@@ -1254,6 +1256,7 @@ export function BudgetTab() {
   }
 
   function handleClearIncomeOverride() {
+    if (!canWrite) return;
     const data = overviewQuery.data;
     if (!data) return;
     periodOverrideMutation.mutate({
@@ -1264,6 +1267,7 @@ export function BudgetTab() {
 
   function handleSavePlan(e: FormEvent) {
     e.preventDefault();
+    if (!canWrite) return;
     setSettingsError(null);
 
     const parsedCycleDay = Number(cycleStartDay);
@@ -1325,6 +1329,7 @@ export function BudgetTab() {
   }
 
   function handleSaveBuckets() {
+    if (!canWrite) return;
     setSettingsError(null);
     if (!bucketsValid) {
       setSettingsError(
@@ -1359,6 +1364,7 @@ export function BudgetTab() {
   }
 
   function openCreateRecurring() {
+    if (!canWrite) return;
     setEditingRecurringId(null);
     setRecurringForm(emptyRecurringForm(baseCurrency));
     setRecurringFormError(null);
@@ -1366,6 +1372,7 @@ export function BudgetTab() {
   }
 
   function openEditRecurring(item: RecurringItemResponse) {
+    if (!canWrite) return;
     setEditingRecurringId(item.id);
     setRecurringForm(recurringItemToForm(item));
     setRecurringFormError(null);
@@ -1373,6 +1380,7 @@ export function BudgetTab() {
   }
 
   function openCustomizeSuggestion(suggestion: RecurringSuggestion) {
+    if (!canWrite) return;
     setEditingRecurringId(null);
     setRecurringForm({
       name: suggestion.name,
@@ -1394,6 +1402,7 @@ export function BudgetTab() {
   }
 
   function handleAddSuggestion(suggestion: RecurringSuggestion) {
+    if (!canWrite) return;
     setAddingSuggestionKey(suggestion.key);
     createRecurringMutation.mutate({
       name: suggestion.name,
@@ -1415,6 +1424,7 @@ export function BudgetTab() {
 
   function handleSubmitRecurring(e: FormEvent) {
     e.preventDefault();
+    if (!canWrite) return;
     setRecurringFormError(null);
 
     const trimmedName = recurringForm.name.trim();
@@ -1487,6 +1497,7 @@ export function BudgetTab() {
   }
 
   function handleToggleRecurringActive(item: RecurringItemResponse) {
+    if (!canWrite) return;
     updateRecurringMutation.mutate({
       id: item.id,
       body: { is_active: !item.is_active },
@@ -1553,6 +1564,19 @@ export function BudgetTab() {
 
   return (
     <div className="space-y-6">
+      {!canWrite && (
+        <div
+          role="status"
+          className="flex items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs font-medium text-amber-200"
+        >
+          <Eye className="h-4 w-4 shrink-0 text-amber-400" />
+          <span>
+            Read-only workspace — budget settings, FX refresh, income overrides,
+            and recurring items cannot be modified.
+          </span>
+        </div>
+      )}
+
       {/* Feedback banner */}
       {banner && (
         <div
@@ -1670,17 +1694,19 @@ export function BudgetTab() {
                 Fallback
               </span>
             )}
-            <button
-              type="button"
-              onClick={() => refreshFxMutation.mutate()}
-              disabled={refreshFxMutation.isPending}
-              className="ml-1 inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-700 disabled:opacity-60"
-            >
-              <RefreshCw
-                className={`h-3 w-3 ${refreshFxMutation.isPending ? 'animate-spin' : ''}`}
-              />
-              <span>Refresh FX</span>
-            </button>
+            {canWrite && (
+              <button
+                type="button"
+                onClick={() => refreshFxMutation.mutate()}
+                disabled={refreshFxMutation.isPending}
+                className="ml-1 inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-700 disabled:opacity-60"
+              >
+                <RefreshCw
+                  className={`h-3 w-3 ${refreshFxMutation.isPending ? 'animate-spin' : ''}`}
+                />
+                <span>Refresh FX</span>
+              </button>
+            )}
           </div>
 
           {/* Export JSON & CSV */}
@@ -1705,23 +1731,25 @@ export function BudgetTab() {
           })}
 
           {/* Plan & Buckets Settings toggle */}
-          <button
-            type="button"
-            onClick={() => setSettingsOpen((prev) => !prev)}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
-              settingsOpen
-                ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200'
-                : 'border-slate-700/80 bg-slate-800/70 text-slate-200 hover:border-slate-600 hover:bg-slate-800'
-            }`}
-          >
-            <Settings2 className="h-3.5 w-3.5" />
-            <span>Plan &amp; Buckets Settings</span>
-          </button>
+          {canWrite && (
+            <button
+              type="button"
+              onClick={() => setSettingsOpen((prev) => !prev)}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+                settingsOpen
+                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200'
+                  : 'border-slate-700/80 bg-slate-800/70 text-slate-200 hover:border-slate-600 hover:bg-slate-800'
+              }`}
+            >
+              <Settings2 className="h-3.5 w-3.5" />
+              <span>Plan &amp; Buckets Settings</span>
+            </button>
+          )}
         </div>
       </section>
 
       {/* Collapsible Plan & Buckets Settings Panel */}
-      {settingsOpen && (
+      {canWrite && settingsOpen && (
         <section className="rounded-xl border border-emerald-500/30 bg-slate-900/90 p-5">
           <div className="mb-4 flex items-center justify-between">
             <div>
@@ -2173,69 +2201,70 @@ export function BudgetTab() {
               )}
             </div>
 
-            {editingIncomeOverride ? (
-              <form
-                onSubmit={handleSaveIncomeOverride}
-                className="mt-2.5 flex items-center gap-1.5"
-              >
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  value={incomeOverrideInput}
-                  onChange={(e) => setIncomeOverrideInput(e.target.value)}
-                  placeholder={`Amount (${overview.base_currency})`}
-                  className="min-w-0 flex-1 rounded-md border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
-                />
-                <button
-                  type="submit"
-                  disabled={periodOverrideMutation.isPending}
-                  className="rounded-md bg-emerald-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-emerald-500 disabled:opacity-60"
+            {canWrite &&
+              (editingIncomeOverride ? (
+                <form
+                  onSubmit={handleSaveIncomeOverride}
+                  className="mt-2.5 flex items-center gap-1.5"
                 >
-                  Save
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setEditingIncomeOverride(false)}
-                  className="rounded-md border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
-                >
-                  Cancel
-                </button>
-              </form>
-            ) : (
-              <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px]">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIncomeOverrideInput(
-                      minorToMajorString(
-                        income.income_override_minor ??
-                          income.effective_income_minor,
-                        overview.base_currency,
-                      ),
-                    );
-                    setEditingIncomeOverride(true);
-                  }}
-                  className="inline-flex items-center gap-1 text-emerald-400 hover:text-emerald-300"
-                >
-                  <Pencil className="h-3 w-3" />
-                  <span>
-                    {income.income_override_minor !== null
-                      ? 'Edit override'
-                      : 'Override cycle income'}
-                  </span>
-                </button>
-                {income.income_override_minor !== null && (
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={incomeOverrideInput}
+                    onChange={(e) => setIncomeOverrideInput(e.target.value)}
+                    placeholder={`Amount (${overview.base_currency})`}
+                    className="min-w-0 flex-1 rounded-md border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={periodOverrideMutation.isPending}
+                    className="rounded-md bg-emerald-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-emerald-500 disabled:opacity-60"
+                  >
+                    Save
+                  </button>
                   <button
                     type="button"
-                    disabled={periodOverrideMutation.isPending}
-                    onClick={handleClearIncomeOverride}
-                    className="text-slate-400 hover:text-rose-300"
+                    onClick={() => setEditingIncomeOverride(false)}
+                    className="rounded-md border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
                   >
-                    Clear
+                    Cancel
                   </button>
-                )}
-              </div>
-            )}
+                </form>
+              ) : (
+                <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIncomeOverrideInput(
+                        minorToMajorString(
+                          income.income_override_minor ??
+                            income.effective_income_minor,
+                          overview.base_currency,
+                        ),
+                      );
+                      setEditingIncomeOverride(true);
+                    }}
+                    className="inline-flex items-center gap-1 text-emerald-400 hover:text-emerald-300"
+                  >
+                    <Pencil className="h-3 w-3" />
+                    <span>
+                      {income.income_override_minor !== null
+                        ? 'Edit override'
+                        : 'Override cycle income'}
+                    </span>
+                  </button>
+                  {income.income_override_minor !== null && (
+                    <button
+                      type="button"
+                      disabled={periodOverrideMutation.isPending}
+                      onClick={handleClearIncomeOverride}
+                      className="text-slate-400 hover:text-rose-300"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+              ))}
           </div>
 
           {/* Actual Income */}
@@ -2509,14 +2538,16 @@ export function BudgetTab() {
               <span>Show inactive</span>
             </label>
 
-            <button
-              type="button"
-              onClick={openCreateRecurring}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-500"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>Add Recurring Item</span>
-            </button>
+            {canWrite && (
+              <button
+                type="button"
+                onClick={openCreateRecurring}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-500"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Add Recurring Item</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -2575,29 +2606,33 @@ export function BudgetTab() {
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => handleAddSuggestion(suggestion)}
-                        disabled={createRecurringMutation.isPending}
-                        className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-60"
-                      >
-                        {isAddingThis ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <Plus className="h-3.5 w-3.5" />
-                        )}
-                        <span>{isAddingThis ? 'Adding…' : 'Add'}</span>
-                      </button>
+                      {canWrite && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleAddSuggestion(suggestion)}
+                            disabled={createRecurringMutation.isPending}
+                            className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-60"
+                          >
+                            {isAddingThis ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Plus className="h-3.5 w-3.5" />
+                            )}
+                            <span>{isAddingThis ? 'Adding…' : 'Add'}</span>
+                          </button>
 
-                      <button
-                        type="button"
-                        onClick={() => openCustomizeSuggestion(suggestion)}
-                        disabled={createRecurringMutation.isPending}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-medium text-slate-200 transition hover:bg-slate-800 disabled:opacity-60"
-                      >
-                        <Pencil className="h-3 w-3" />
-                        <span>Customize</span>
-                      </button>
+                          <button
+                            type="button"
+                            onClick={() => openCustomizeSuggestion(suggestion)}
+                            disabled={createRecurringMutation.isPending}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-medium text-slate-200 transition hover:bg-slate-800 disabled:opacity-60"
+                          >
+                            <Pencil className="h-3 w-3" />
+                            <span>Customize</span>
+                          </button>
+                        </>
+                      )}
 
                       <button
                         type="button"
@@ -2616,7 +2651,7 @@ export function BudgetTab() {
         )}
 
         {/* Create / Edit Recurring Item Form */}
-        {recurringFormOpen && (
+        {canWrite && recurringFormOpen && (
           <form
             onSubmit={handleSubmitRecurring}
             className="space-y-4 rounded-xl border border-emerald-500/30 bg-slate-950/80 p-4"
@@ -3019,61 +3054,63 @@ export function BudgetTab() {
                       )}
                     </div>
 
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => openEditRecurring(item)}
-                        className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
-                        title="Edit item"
-                      >
-                        <Pencil className="h-3.5 w-3.5" />
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => handleToggleRecurringActive(item)}
-                        disabled={updateRecurringMutation.isPending}
-                        className={`rounded-lg p-1.5 transition ${
-                          item.is_active
-                            ? 'text-emerald-400 hover:bg-slate-800'
-                            : 'text-slate-500 hover:bg-slate-800 hover:text-slate-200'
-                        }`}
-                        title={item.is_active ? 'Deactivate' : 'Activate'}
-                      >
-                        <Power className="h-3.5 w-3.5" />
-                      </button>
-
-                      {confirmDeleteId === item.id ? (
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              deleteRecurringMutation.mutate(item.id)
-                            }
-                            disabled={deleteRecurringMutation.isPending}
-                            className="rounded-md bg-rose-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-rose-500"
-                          >
-                            Delete
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteId(null)}
-                            className="rounded-md border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
-                          >
-                            Cancel
-                          </button>
-                        </div>
-                      ) : (
+                    {canWrite && (
+                      <div className="flex items-center gap-1">
                         <button
                           type="button"
-                          onClick={() => setConfirmDeleteId(item.id)}
-                          className="rounded-lg p-1.5 text-slate-400 transition hover:bg-rose-500/15 hover:text-rose-300"
-                          title="Delete item"
+                          onClick={() => openEditRecurring(item)}
+                          className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
+                          title="Edit item"
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
+                          <Pencil className="h-3.5 w-3.5" />
                         </button>
-                      )}
-                    </div>
+
+                        <button
+                          type="button"
+                          onClick={() => handleToggleRecurringActive(item)}
+                          disabled={updateRecurringMutation.isPending}
+                          className={`rounded-lg p-1.5 transition ${
+                            item.is_active
+                              ? 'text-emerald-400 hover:bg-slate-800'
+                              : 'text-slate-500 hover:bg-slate-800 hover:text-slate-200'
+                          }`}
+                          title={item.is_active ? 'Deactivate' : 'Activate'}
+                        >
+                          <Power className="h-3.5 w-3.5" />
+                        </button>
+
+                        {confirmDeleteId === item.id ? (
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                deleteRecurringMutation.mutate(item.id)
+                              }
+                              disabled={deleteRecurringMutation.isPending}
+                              className="rounded-md bg-rose-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-rose-500"
+                            >
+                              Delete
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="rounded-md border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(item.id)}
+                            className="rounded-lg p-1.5 text-slate-400 transition hover:bg-rose-500/15 hover:text-rose-300"
+                            title="Delete item"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
               );

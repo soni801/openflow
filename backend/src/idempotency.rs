@@ -45,6 +45,7 @@ fn is_sensitive_path(path: &str) -> bool {
         || path.starts_with("/api/v1/auth/")
         || path.starts_with("/api/v1/security/")
         || path.starts_with("/api/v1/profile")
+        || path.starts_with("/api/v1/shares")
         || path.starts_with("/api/v1/admin/")
 }
 
@@ -91,6 +92,18 @@ pub async fn idempotency_middleware(
         .map(|pq| pq.as_str().to_string())
         .unwrap_or_else(|| parts.uri.path().to_string());
 
+    let workspace_owner = parts
+        .headers
+        .get("x-workspace-owner")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .unwrap_or("");
+    let hash_path = if workspace_owner.is_empty() {
+        path_and_query.clone()
+    } else {
+        format!("{path_and_query}|ws={workspace_owner}")
+    };
+
     let body_bytes = match to_bytes(body, MAX_BODY_BYTES).await {
         Ok(bytes) => bytes,
         Err(_) => {
@@ -99,7 +112,7 @@ pub async fn idempotency_middleware(
         }
     };
 
-    let request_hash = compute_request_hash(&method, &path_and_query, &body_bytes);
+    let request_hash = compute_request_hash(&method, &hash_path, &body_bytes);
 
     let existing = sqlx::query_as::<_, IdempotencyRecordRow>(
         r#"

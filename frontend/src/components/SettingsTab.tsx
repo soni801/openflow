@@ -14,19 +14,28 @@ import {
   Sparkles,
   Trash2,
   User,
+  UserPlus,
+  Users,
 } from 'lucide-react';
 import { type ChangeEvent, type FormEvent, useEffect, useRef, useState } from 'react';
-import { type AuthUserResponse, api } from '../lib/api';
+import { type AuthUserResponse, type SharePermission, api } from '../lib/api';
 import { getErrorMessage } from '../lib/format';
 import { SecurityTab } from './SecurityTab';
+import { SelectDropdown, type SelectOption } from './SelectDropdown';
 import { TokensTab } from './TokensTab';
 import { UserAvatar } from './UserAvatar';
 
-export type SettingsSection = 'profile' | 'security' | 'api' | 'about';
+export type SettingsSection =
+  | 'profile'
+  | 'sharing'
+  | 'security'
+  | 'api'
+  | 'about';
 
 interface SettingsTabProps {
   user: AuthUserResponse;
   onSignedOut: () => void;
+  onSelectWorkspace?: (ownerId: string) => void;
 }
 
 const SECTIONS: {
@@ -40,6 +49,12 @@ const SECTIONS: {
     label: 'Profile & Currency',
     description: 'Avatar, name, and FX base',
     icon: User,
+  },
+  {
+    id: 'sharing',
+    label: 'Sharing',
+    description: 'Share finances & access',
+    icon: Users,
   },
   {
     id: 'security',
@@ -518,6 +533,459 @@ function ProfileSection({ user }: { user: AuthUserResponse }) {
   );
 }
 
+const SHARE_PERMISSION_FORM_OPTIONS: SelectOption[] = [
+  {
+    value: 'read',
+    label: 'Read-only — View accounts, transactions, budget & health',
+  },
+  {
+    value: 'write',
+    label: 'Can modify — Categorize transactions, edit budget, rules & sync',
+  },
+];
+
+const SHARE_PERMISSION_ROW_OPTIONS: SelectOption[] = [
+  {
+    value: 'read',
+    label: 'Read-only',
+    subtitle: 'View accounts, transactions, budget & health',
+  },
+  {
+    value: 'write',
+    label: 'Can modify',
+    subtitle: 'Categorize transactions, edit budget, rules & sync',
+  },
+];
+
+function formatSharePermissionLabel(permission: string): string {
+  return permission === 'write' ? 'Can modify' : 'Read-only';
+}
+
+function SharingSection({
+  onSelectWorkspace,
+}: {
+  onSelectWorkspace?: (ownerId: string) => void;
+}) {
+  const queryClient = useQueryClient();
+
+  const [email, setEmail] = useState('');
+  const [permission, setPermission] = useState<SharePermission>('read');
+  const [formError, setFormError] = useState<string | null>(null);
+  const [formSuccess, setFormSuccess] = useState<string | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
+  const [listSuccess, setListSuccess] = useState<string | null>(null);
+
+  const sharesQuery = useQuery({
+    queryKey: ['shares'],
+    queryFn: api.listShares,
+  });
+
+  const createShareMutation = useMutation({
+    mutationFn: api.createShare,
+    onSuccess: (created) => {
+      void queryClient.invalidateQueries({ queryKey: ['shares'] });
+      setEmail('');
+      setPermission('read');
+      setFormError(null);
+      setFormSuccess(`Workspace shared with ${created.display_name || created.email}.`);
+    },
+    onError: (error) => {
+      setFormSuccess(null);
+      setFormError(getErrorMessage(error));
+    },
+  });
+
+  const updateShareMutation = useMutation({
+    mutationFn: ({
+      id,
+      permission: nextPermission,
+    }: {
+      id: string;
+      permission: SharePermission;
+    }) => api.updateShare(id, { permission: nextPermission }),
+    onSuccess: (updated) => {
+      void queryClient.invalidateQueries({ queryKey: ['shares'] });
+      setListError(null);
+      setListSuccess(
+        `Updated access for ${updated.display_name || updated.email} to ${formatSharePermissionLabel(updated.permission)}.`,
+      );
+    },
+    onError: (error) => {
+      setListSuccess(null);
+      setListError(getErrorMessage(error));
+    },
+  });
+
+  const deleteShareMutation = useMutation({
+    mutationFn: ({ id }: { id: string; action: 'revoke' | 'leave'; label: string }) =>
+      api.deleteShare(id),
+    onSuccess: (_data, variables) => {
+      void queryClient.invalidateQueries({ queryKey: ['shares'] });
+      setListError(null);
+      setListSuccess(
+        variables.action === 'leave'
+          ? `Left ${variables.label}'s workspace.`
+          : `Revoked access for ${variables.label}.`,
+      );
+    },
+    onError: (error) => {
+      setListSuccess(null);
+      setListError(getErrorMessage(error));
+    },
+  });
+
+  function handleCreateSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setFormError(null);
+    setFormSuccess(null);
+
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail) {
+      setFormError('Email address is required.');
+      return;
+    }
+
+    createShareMutation.mutate({
+      email: trimmedEmail,
+      permission,
+    });
+  }
+
+  const ownedShares = sharesQuery.data?.owned_shares ?? [];
+  const sharedWithMe = sharesQuery.data?.shared_with_me ?? [];
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-xl font-semibold tracking-tight text-slate-50 sm:text-2xl">
+          Sharing
+        </h1>
+        <p className="mt-1 text-sm text-slate-400">
+          Share your financial workspace with trusted people or open workspaces
+          shared with you.
+        </p>
+      </div>
+
+      {/* Share your workspace */}
+      <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 sm:p-6">
+        <div className="mb-4">
+          <h2 className="text-base font-semibold text-slate-100">
+            Share your workspace
+          </h2>
+          <p className="mt-1 text-xs leading-relaxed text-slate-400">
+            Security settings, 2FA, sessions, API tokens, and bank connections
+            always remain private to you.
+          </p>
+        </div>
+
+        <form onSubmit={handleCreateSubmit} className="space-y-4">
+          <div className="grid gap-4 sm:grid-cols-[1fr_1.4fr]">
+            <div>
+              <label
+                htmlFor="share-guest-email"
+                className="mb-1.5 block text-xs font-medium uppercase tracking-wider text-slate-400"
+              >
+                Email Address
+              </label>
+              <input
+                id="share-guest-email"
+                type="email"
+                required
+                value={email}
+                onChange={(e) => {
+                  setEmail(e.target.value);
+                  setFormSuccess(null);
+                }}
+                placeholder="partner@example.com"
+                disabled={createShareMutation.isPending}
+                className={INPUT_CLASS}
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="share-guest-permission"
+                className="mb-1.5 block text-xs font-medium uppercase tracking-wider text-slate-400"
+              >
+                Permission
+              </label>
+              <SelectDropdown
+                id="share-guest-permission"
+                ariaLabel="Share permission"
+                value={permission}
+                onChange={(val) => {
+                  setPermission(val === 'write' ? 'write' : 'read');
+                  setFormSuccess(null);
+                }}
+                options={SHARE_PERMISSION_FORM_OPTIONS}
+                disabled={createShareMutation.isPending}
+              />
+            </div>
+          </div>
+
+          {formError && <InlineBanner variant="error" message={formError} />}
+          {formSuccess && (
+            <InlineBanner variant="success" message={formSuccess} />
+          )}
+
+          <div className="flex justify-end border-t border-slate-800/80 pt-4">
+            <button
+              type="submit"
+              disabled={createShareMutation.isPending || !email.trim()}
+              className="inline-flex items-center gap-2 rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 transition hover:bg-emerald-400 focus:outline-none focus:ring-2 focus:ring-emerald-400/40 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {createShareMutation.isPending ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <span>Sharing…</span>
+                </>
+              ) : (
+                <>
+                  <UserPlus className="h-4 w-4" />
+                  <span>Share Workspace</span>
+                </>
+              )}
+            </button>
+          </div>
+        </form>
+      </section>
+
+      {listError && <InlineBanner variant="error" message={listError} />}
+      {listSuccess && <InlineBanner variant="success" message={listSuccess} />}
+
+      {sharesQuery.isLoading ? (
+        <div className="flex items-center justify-center gap-2.5 rounded-xl border border-slate-800 bg-slate-900/70 py-12 text-sm text-slate-400">
+          <Loader2 className="h-4 w-4 animate-spin text-emerald-400" />
+          <span>Loading sharing settings…</span>
+        </div>
+      ) : sharesQuery.isError ? (
+        <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-900/70 p-6">
+          <InlineBanner
+            variant="error"
+            message={getErrorMessage(sharesQuery.error)}
+          />
+          <button
+            type="button"
+            onClick={() => void sharesQuery.refetch()}
+            className="rounded-lg border border-slate-700 bg-slate-800 px-3.5 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-700"
+          >
+            Retry
+          </button>
+        </div>
+      ) : (
+        <>
+          {/* People with access to your account */}
+          <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 sm:p-6">
+            <div className="mb-4 flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-semibold text-slate-100">
+                  People with access to your account
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-400">
+                  Manage permissions or revoke access at any time.
+                </p>
+              </div>
+              <span className="rounded-full border border-slate-700/80 bg-slate-950/60 px-2.5 py-0.5 font-mono text-xs text-slate-300">
+                {ownedShares.length}
+              </span>
+            </div>
+
+            {ownedShares.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-slate-800 bg-slate-950/40 px-4 py-6 text-center text-xs text-slate-400">
+                You haven&apos;t shared your workspace with anyone yet.
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-800/80">
+                {ownedShares.map((share) => {
+                  const isUpdating =
+                    updateShareMutation.isPending &&
+                    updateShareMutation.variables?.id === share.id;
+                  const isDeleting =
+                    deleteShareMutation.isPending &&
+                    deleteShareMutation.variables?.id === share.id;
+                  const rowBusy = isUpdating || isDeleting;
+                  const normalizedPerm: SharePermission =
+                    share.permission === 'write' ? 'write' : 'read';
+
+                  return (
+                    <div
+                      key={share.id}
+                      className="flex flex-col gap-3 py-3.5 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between"
+                    >
+                      <div className="flex min-w-0 items-center gap-3">
+                        <UserAvatar
+                          name={share.display_name || share.email}
+                          avatarUrl={share.avatar_url}
+                          size="md"
+                        />
+                        <div className="min-w-0">
+                          <div className="truncate text-sm font-medium text-slate-100">
+                            {share.display_name}
+                          </div>
+                          <div className="truncate text-xs text-slate-400">
+                            {share.email}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 self-end sm:self-auto">
+                        <SelectDropdown
+                          compact
+                          ariaLabel={`Permission for ${share.display_name || share.email}`}
+                          value={normalizedPerm}
+                          onChange={(val) => {
+                            const nextPermission: SharePermission =
+                              val === 'write' ? 'write' : 'read';
+                            if (nextPermission === normalizedPerm) return;
+                            setListError(null);
+                            setListSuccess(null);
+                            updateShareMutation.mutate({
+                              id: share.id,
+                              permission: nextPermission,
+                            });
+                          }}
+                          options={SHARE_PERMISSION_ROW_OPTIONS}
+                          disabled={rowBusy}
+                          className="w-36"
+                        />
+
+                        <button
+                          type="button"
+                          disabled={rowBusy}
+                          aria-label={`Revoke access for ${share.display_name || share.email}`}
+                          onClick={() => {
+                            setListError(null);
+                            setListSuccess(null);
+                            deleteShareMutation.mutate({
+                              id: share.id,
+                              action: 'revoke',
+                              label: share.display_name || share.email,
+                            });
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-800/70 px-2.5 py-1.5 text-xs font-medium text-slate-300 transition hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-200 disabled:cursor-not-allowed disabled:opacity-60"
+                        >
+                          {isDeleting ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Trash2 className="h-3.5 w-3.5" />
+                          )}
+                          <span>Revoke</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          {/* Accounts shared with you */}
+          <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 sm:p-6">
+            <div className="mb-4 flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-semibold text-slate-100">
+                  Accounts shared with you
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-400">
+                  Switch into another person&apos;s workspace or leave access
+                  you no longer need.
+                </p>
+              </div>
+              <span className="rounded-full border border-slate-700/80 bg-slate-950/60 px-2.5 py-0.5 font-mono text-xs text-slate-300">
+                {sharedWithMe.length}
+              </span>
+            </div>
+
+            {sharedWithMe.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-slate-800 bg-slate-950/40 px-4 py-6 text-center text-xs text-slate-400">
+                No workspaces have been shared with you yet.
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-800/80">
+                {sharedWithMe.map((item) => {
+                  const isLeaving =
+                    deleteShareMutation.isPending &&
+                    deleteShareMutation.variables?.id === item.id;
+                  const isWrite = item.permission === 'write';
+
+                  return (
+                    <div
+                      key={item.id}
+                      className="flex flex-col gap-3 py-3.5 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between"
+                    >
+                      <div className="flex min-w-0 items-center gap-3">
+                        <UserAvatar
+                          name={item.owner_display_name || item.owner_email}
+                          avatarUrl={item.owner_avatar_url}
+                          size="md"
+                        />
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="truncate text-sm font-medium text-slate-100">
+                              {item.owner_display_name}
+                            </span>
+                            <span className="rounded border border-slate-700/80 bg-slate-950/80 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-slate-300">
+                              {item.owner_base_currency}
+                            </span>
+                            <span
+                              className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${
+                                isWrite
+                                  ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300'
+                                  : 'border-slate-700 bg-slate-800 text-slate-300'
+                              }`}
+                            >
+                              {formatSharePermissionLabel(item.permission)}
+                            </span>
+                          </div>
+                          <div className="truncate text-xs text-slate-400">
+                            {item.owner_email}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 self-end sm:self-auto">
+                        <button
+                          type="button"
+                          disabled={isLeaving}
+                          onClick={() => onSelectWorkspace?.(item.owner_user_id)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-200 transition hover:bg-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-60"
+                        >
+                          <span>Open</span>
+                          <ExternalLink className="h-3.5 w-3.5" />
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={isLeaving}
+                          onClick={() => {
+                            setListError(null);
+                            setListSuccess(null);
+                            deleteShareMutation.mutate({
+                              id: item.id,
+                              action: 'leave',
+                              label: item.owner_display_name || item.owner_email,
+                            });
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-800/70 px-3 py-1.5 text-xs font-medium text-slate-300 transition hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-200 disabled:cursor-not-allowed disabled:opacity-60"
+                        >
+                          {isLeaving ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : null}
+                          <span>Leave</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </>
+      )}
+    </div>
+  );
+}
+
 function AboutSection() {
   const changelogQuery = useQuery({
     queryKey: ['changelog'],
@@ -622,10 +1090,14 @@ function AboutSection() {
 }
 
 /**
- * Unified Settings view containing Profile & Currency, Security, API & MCP
- * (with OpenAPI Docs link), and About / Release History sections.
+ * Unified Settings view containing Profile & Currency, Sharing, Security,
+ * API & MCP (with OpenAPI Docs link), and About / Release History sections.
  */
-export function SettingsTab({ user, onSignedOut }: SettingsTabProps) {
+export function SettingsTab({
+  user,
+  onSignedOut,
+  onSelectWorkspace,
+}: SettingsTabProps) {
   const [activeSection, setActiveSection] =
     useState<SettingsSection>('profile');
 
@@ -670,6 +1142,10 @@ export function SettingsTab({ user, onSignedOut }: SettingsTabProps) {
       {/* Active Section Content */}
       <div className="min-w-0">
         {activeSection === 'profile' && <ProfileSection user={user} />}
+
+        {activeSection === 'sharing' && (
+          <SharingSection onSelectWorkspace={onSelectWorkspace} />
+        )}
 
         {activeSection === 'security' && (
           <SecurityTab

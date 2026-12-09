@@ -688,10 +688,10 @@ pub async fn me(auth: AuthContext) -> Json<AuthUserResponse> {
     };
 
     Json(AuthUserResponse {
-        id: auth.user_id,
+        id: auth.actor_user_id,
         email: auth.email,
         display_name: auth.display_name,
-        base_currency: auth.base_currency,
+        base_currency: auth.actor_base_currency,
         auth_method: auth_method.to_string(),
         totp_enabled: auth.totp_enabled,
         email_verified: auth.email_verified,

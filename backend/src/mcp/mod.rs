@@ -176,19 +176,23 @@ mod tests {
 
     use super::map_app_error;
     use crate::{
-        auth::{ActorType, AuthContext},
+        auth::{ActorType, AuthContext, WorkspacePermission},
         error::AppError,
     };
 
     #[test]
     fn mcp_actor_uses_mcp_audit_type_and_enforces_scopes() {
         let token_id = Uuid::new_v4();
+        let uid = Uuid::new_v4();
         let auth = AuthContext {
-            user_id: Uuid::new_v4(),
+            user_id: uid,
+            actor_user_id: uid,
             email: "mcp@openflow.local".to_string(),
             display_name: "MCP User".to_string(),
             base_currency: "NOK".to_string(),
+            actor_base_currency: "NOK".to_string(),
             actor_type: ActorType::Mcp,
+            workspace_permission: WorkspacePermission::Owner,
             session_id: None,
             token_id: Some(token_id),
             totp_enabled: false,

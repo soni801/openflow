@@ -15,6 +15,7 @@ import {
   ChevronUp,
   Clock,
   Download,
+  Eye,
   EyeOff,
   Landmark,
   ListFilter,
@@ -172,6 +173,7 @@ interface TransactionDetailModalProps {
   transactionId: string;
   categories: CategoryItem[];
   matchedRecurring?: RecurringItemResponse;
+  canWrite?: boolean;
   onClose: () => void;
   onUpdated: (response: UpdateTransactionResponse, txId: string) => void;
 }
@@ -180,6 +182,7 @@ function TransactionDetailModal({
   transactionId,
   categories,
   matchedRecurring,
+  canWrite = true,
   onClose,
   onUpdated,
 }: TransactionDetailModalProps) {
@@ -258,7 +261,7 @@ function TransactionDetailModal({
   });
 
   function handleToggleRecurringForm() {
-    if (!tx) return;
+    if (!tx || !canWrite) return;
     if (showRecurringForm) {
       setShowRecurringForm(false);
       setRecurringError(null);
@@ -282,6 +285,7 @@ function TransactionDetailModal({
 
   function handleCreateRecurring(event: FormEvent) {
     event.preventDefault();
+    if (!canWrite) return;
     setRecurringError(null);
 
     const trimmedName = recurringName.trim();
@@ -330,6 +334,7 @@ function TransactionDetailModal({
 
   function handleSave(event: FormEvent) {
     event.preventDefault();
+    if (!canWrite) return;
     setSaveNotice(null);
     const trimmedNotes = notes.trim();
     const payload: UpdateTransactionRequest = {
@@ -460,7 +465,7 @@ function TransactionDetailModal({
                   >
                     {tx.kind}
                   </span>
-                  {!matchedRecurring && (
+                  {canWrite && !matchedRecurring && (
                     <button
                       type="button"
                       onClick={handleToggleRecurringForm}
@@ -490,7 +495,7 @@ function TransactionDetailModal({
                 </div>
               )}
 
-              {!matchedRecurring && showRecurringForm && (
+              {canWrite && !matchedRecurring && showRecurringForm && (
                 <form
                   onSubmit={handleCreateRecurring}
                   className="space-y-3 rounded-xl border border-violet-500/30 bg-slate-950/70 p-4"
@@ -681,11 +686,18 @@ function TransactionDetailModal({
                   <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
                     Classification &amp; Notes
                   </h3>
-                  {saveNotice && (
-                    <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-400">
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                      {saveNotice}
+                  {!canWrite ? (
+                    <span className="inline-flex items-center gap-1 rounded-md border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-200">
+                      <Eye className="h-3 w-3" />
+                      Read-only workspace
                     </span>
+                  ) : (
+                    saveNotice && (
+                      <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-400">
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        {saveNotice}
+                      </span>
+                    )
                   )}
                 </div>
 
@@ -708,6 +720,7 @@ function TransactionDetailModal({
                       id="tx-detail-category"
                       categories={categoryOptions}
                       value={categoryId}
+                      disabled={!canWrite}
                       onChange={(nextId) => {
                         setCategoryId(nextId);
                         setSaveNotice(null);
@@ -727,6 +740,7 @@ function TransactionDetailModal({
                     <SelectDropdown
                       id="tx-detail-kind"
                       value={kind}
+                      disabled={!canWrite}
                       onChange={(nextKind) => {
                         setKind(nextKind);
                         setSaveNotice(null);
@@ -737,15 +751,20 @@ function TransactionDetailModal({
                   </div>
                 </div>
 
-                <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-300">
+                <label
+                  className={`flex items-center gap-2 text-xs text-slate-300 ${
+                    canWrite ? 'cursor-pointer' : 'cursor-not-allowed opacity-75'
+                  }`}
+                >
                   <input
                     type="checkbox"
                     checked={isLocked}
+                    disabled={!canWrite}
                     onChange={(e) => {
                       setIsLocked(e.target.checked);
                       setSaveNotice(null);
                     }}
-                    className="h-4 w-4 rounded border-slate-700 bg-slate-950 text-emerald-500 focus:ring-emerald-500"
+                    className="h-4 w-4 rounded border-slate-700 bg-slate-950 text-emerald-500 focus:ring-emerald-500 disabled:cursor-not-allowed"
                   />
                   <span>Lock category from auto-rules</span>
                 </label>
@@ -761,29 +780,35 @@ function TransactionDetailModal({
                     id="tx-detail-notes"
                     rows={2}
                     value={notes}
+                    readOnly={!canWrite}
+                    disabled={!canWrite}
                     onChange={(e) => {
                       setNotes(e.target.value);
                       setSaveNotice(null);
                     }}
-                    placeholder="Add optional context or split details…"
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+                    placeholder={
+                      canWrite ? 'Add optional context or split details…' : 'No notes'
+                    }
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder-slate-500 focus:border-emerald-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
                   />
                 </div>
 
-                <div className="flex justify-end">
-                  <button
-                    type="submit"
-                    disabled={updateMutation.isPending}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-60"
-                  >
-                    {updateMutation.isPending ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Save className="h-3.5 w-3.5" />
-                    )}
-                    <span>Save Changes</span>
-                  </button>
-                </div>
+                {canWrite && (
+                  <div className="flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={updateMutation.isPending}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-60"
+                    >
+                      {updateMutation.isPending ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Save className="h-3.5 w-3.5" />
+                      )}
+                      <span>Save Changes</span>
+                    </button>
+                  </div>
+                )}
               </form>
 
               {/* Metadata Grid */}
@@ -907,7 +932,7 @@ interface PendingRuleProposal {
   sourceTxId: string;
 }
 
-export function TransactionsTab() {
+export function TransactionsTab({ canWrite = true }: { canWrite?: boolean }) {
   const queryClient = useQueryClient();
 
   const [accountId, setAccountId] = useState('');
@@ -1301,53 +1326,57 @@ export function TransactionsTab() {
             <span className="inline-flex items-center gap-1 rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-300">
               Suggested: {suggestedName ?? 'Category'}
             </span>
-            <button
-              type="button"
-              disabled={isRowUpdating}
-              onClick={(e) => {
-                e.stopPropagation();
-                quickUpdateMutation.mutate({
-                  txId: tx.id,
-                  payload: { category_id: tx.suggested_category_id },
-                });
-              }}
-              className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300 transition hover:bg-emerald-500/25 disabled:opacity-50"
-            >
-              {isRowUpdating ? (
-                <Loader2 className="h-3 w-3 animate-spin" />
-              ) : (
-                <Check className="h-3 w-3" />
-              )}
-              <span>Accept</span>
-            </button>
+            {canWrite && (
+              <button
+                type="button"
+                disabled={isRowUpdating}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  quickUpdateMutation.mutate({
+                    txId: tx.id,
+                    payload: { category_id: tx.suggested_category_id },
+                  });
+                }}
+                className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300 transition hover:bg-emerald-500/25 disabled:opacity-50"
+              >
+                {isRowUpdating ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Check className="h-3 w-3" />
+                )}
+                <span>Accept</span>
+              </button>
+            )}
           </div>
         ) : (
           <span className="text-xs text-slate-500">Uncategorized</span>
         )}
 
-        <div className="flex items-center gap-1.5">
-          <CategorySelect
-            categories={rowCategories}
-            value={tx.category_id ?? ''}
-            disabled={isRowUpdating}
-            compact
-            stopPropagation={true}
-            emptyLabel="Uncategorized"
-            ariaLabel={`Assign category for ${getTransactionTitle(tx)}`}
-            className="w-40"
-            onChange={(nextCategoryId) => {
-              quickUpdateMutation.mutate({
-                txId: tx.id,
-                payload: nextCategoryId
-                  ? { category_id: nextCategoryId }
-                  : { clear_category: true, category_id: null },
-              });
-            }}
-          />
-          {isRowUpdating && (
-            <Loader2 className="h-3 w-3 animate-spin text-emerald-400" />
-          )}
-        </div>
+        {canWrite && (
+          <div className="flex items-center gap-1.5">
+            <CategorySelect
+              categories={rowCategories}
+              value={tx.category_id ?? ''}
+              disabled={isRowUpdating}
+              compact
+              stopPropagation={true}
+              emptyLabel="Uncategorized"
+              ariaLabel={`Assign category for ${getTransactionTitle(tx)}`}
+              className="w-40"
+              onChange={(nextCategoryId) => {
+                quickUpdateMutation.mutate({
+                  txId: tx.id,
+                  payload: nextCategoryId
+                    ? { category_id: nextCategoryId }
+                    : { clear_category: true, category_id: null },
+                });
+              }}
+            />
+            {isRowUpdating && (
+              <Loader2 className="h-3 w-3 animate-spin text-emerald-400" />
+            )}
+          </div>
+        )}
       </div>
     );
   }
@@ -1389,7 +1418,7 @@ export function TransactionsTab() {
       </div>
 
       {/* Dismissible Rule Proposal Queue Banner */}
-      {pendingProposals.length > 0 && (
+      {canWrite && pendingProposals.length > 0 && (
         <section className="space-y-3 rounded-xl border border-emerald-500/35 bg-emerald-950/25 p-4">
           {pendingProposals.length > 1 && (
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-emerald-500/20 pb-3">
@@ -1979,27 +2008,29 @@ export function TransactionsTab() {
                             <span className="inline-flex items-center rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-300">
                               Suggested: {suggestedName ?? 'Category'}
                             </span>
-                            <button
-                              type="button"
-                              disabled={isRowUpdating}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                quickUpdateMutation.mutate({
-                                  txId: tx.id,
-                                  payload: {
-                                    category_id: tx.suggested_category_id,
-                                  },
-                                });
-                              }}
-                              className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300 transition hover:bg-emerald-500/25 disabled:opacity-50"
-                            >
-                              {isRowUpdating ? (
-                                <Loader2 className="h-3 w-3 animate-spin" />
-                              ) : (
-                                <Check className="h-3 w-3" />
-                              )}
-                              <span>Accept</span>
-                            </button>
+                            {canWrite && (
+                              <button
+                                type="button"
+                                disabled={isRowUpdating}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  quickUpdateMutation.mutate({
+                                    txId: tx.id,
+                                    payload: {
+                                      category_id: tx.suggested_category_id,
+                                    },
+                                  });
+                                }}
+                                className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300 transition hover:bg-emerald-500/25 disabled:opacity-50"
+                              >
+                                {isRowUpdating ? (
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                ) : (
+                                  <Check className="h-3 w-3" />
+                                )}
+                                <span>Accept</span>
+                              </button>
+                            )}
                           </>
                         ) : null}
                       </div>
@@ -2074,6 +2105,7 @@ export function TransactionsTab() {
           transactionId={selectedTxId}
           categories={categories}
           matchedRecurring={matchedRecurringByTxId.get(selectedTxId)}
+          canWrite={canWrite}
           onClose={() => setSelectedTxId(null)}
           onUpdated={handleTransactionUpdated}
         />
