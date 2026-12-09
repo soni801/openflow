@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { BucketOverview } from '../lib/api';
 import { formatBpsPercent, formatMinorAmount } from '../lib/format';
 
@@ -12,8 +12,8 @@ export interface BudgetArcChartProps {
 interface ArcSlice {
   bucket: BucketOverview;
   color: string;
-  startAngle: number;
-  endAngle: number;
+  pathStart: number;
+  pathEnd: number;
   spentEndAngle: number;
   spentRatio: number;
   isOverBudget: boolean;
@@ -22,12 +22,22 @@ interface ArcSlice {
 const SVG_WIDTH = 420;
 const SVG_HEIGHT = 235;
 const CENTER_X = 210;
-const CENTER_Y = 200;
-const ARC_RADIUS = 148;
+const CENTER_Y = 198;
+const ARC_RADIUS = 146;
 const OUTER_STROKE_WIDTH = 24;
 const INNER_STROKE_WIDTH = 14;
 const HIT_STROKE_WIDTH = 34;
 const MIN_ARC_SPAN_DEG = 0.08;
+// Half of outer stroke width expressed in degrees so round caps stay flush inside each slot.
+const OUTER_CAP_DEG =
+  ((OUTER_STROKE_WIDTH / 2) / ARC_RADIUS) * (180 / Math.PI);
+
+function prefersReducedMotion(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return false;
+  }
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
 
 function polarToCartesian(
   cx: number,
@@ -56,6 +66,10 @@ function describeArc(
   return `M ${start.x.toFixed(3)} ${start.y.toFixed(3)} A ${radius} ${radius} 0 ${largeArcFlag} 1 ${end.x.toFixed(3)} ${end.y.toFixed(3)}`;
 }
 
+function arcLengthPx(radius: number, spanDeg: number): number {
+  return Math.max(1, ((Math.abs(spanDeg) * Math.PI) / 180) * radius);
+}
+
 export function BudgetArcChart({
   buckets,
   effectiveIncomeMinor,
@@ -63,6 +77,27 @@ export function BudgetArcChart({
   baseCurrency,
 }: BudgetArcChartProps) {
   const [activeBucketId, setActiveBucketId] = useState<string | null>(null);
+  const [animatedIn, setAnimatedIn] = useState<boolean>(() =>
+    prefersReducedMotion(),
+  );
+
+  useEffect(() => {
+    if (prefersReducedMotion()) {
+      setAnimatedIn(true);
+      return;
+    }
+    let frame1 = 0;
+    let frame2 = 0;
+    frame1 = window.requestAnimationFrame(() => {
+      frame2 = window.requestAnimationFrame(() => {
+        setAnimatedIn(true);
+      });
+    });
+    return () => {
+      window.cancelAnimationFrame(frame1);
+      window.cancelAnimationFrame(frame2);
+    };
+  }, []);
 
   const slices = useMemo<ArcSlice[]>(() => {
     const positiveBuckets = buckets.filter(
@@ -77,33 +112,57 @@ export function BudgetArcChart({
     if (totalBps <= 0) return [];
 
     const gapCount = positiveBuckets.length - 1;
-    const gapDeg = gapCount > 0 ? Math.min(2.4, 36 / gapCount) : 0;
-    const usableDeg = 180 - gapCount * gapDeg;
+    const visualGapDeg = gapCount > 0 ? Math.min(3.0, 24 / gapCount) : 0;
+    const usableDeg = 180 - gapCount * visualGapDeg;
 
     let cursorAngle = 180;
     return positiveBuckets.map((bucket) => {
-      const spanDeg = (Math.max(0, bucket.target_percentage_bps) / totalBps) * usableDeg;
-      const startAngle = cursorAngle;
-      const endAngle = cursorAngle - spanDeg;
-      cursorAngle = endAngle - gapDeg;
+      const slotSpan =
+        (Math.max(0, bucket.target_percentage_bps) / totalBps) * usableDeg;
+      const slotStart = cursorAngle;
+      const slotEnd = cursorAngle - slotSpan;
+      cursorAngle = slotEnd - visualGapDeg;
 
+      // Inset both ends by the round-cap radius so outer/inner/ends share uniform 5px padding.
+      const capInset = Math.min(
+        OUTER_CAP_DEG,
+        Math.max(0, slotSpan / 2 - MIN_ARC_SPAN_DEG / 2),
+      );
+      let pathStart = slotStart - capInset;
+      let pathEnd = slotEnd + capInset;
+      if (pathStart - pathEnd < MIN_ARC_SPAN_DEG) {
+        const mid = (slotStart + slotEnd) / 2;
+        pathStart = mid + MIN_ARC_SPAN_DEG / 2;
+        pathEnd = mid - MIN_ARC_SPAN_DEG / 2;
+      }
+
+      const pathSpan = Math.max(MIN_ARC_SPAN_DEG, pathStart - pathEnd);
       const spentRatio =
         bucket.target_amount_minor > 0
-          ? Math.min(1, Math.max(0, bucket.spent_total_minor / bucket.target_amount_minor))
+          ? Math.min(
+              1,
+              Math.max(0, bucket.spent_total_minor / bucket.target_amount_minor),
+            )
           : bucket.spent_total_minor > 0
             ? 1
             : 0;
-      const spentEndAngle = startAngle - spanDeg * spentRatio;
-      const isOverBudget = bucket.utilization_bps > 10_000;
+
+      const spentEndAngle =
+        spentRatio > 0
+          ? Math.max(
+              pathEnd,
+              pathStart - Math.max(MIN_ARC_SPAN_DEG, pathSpan * spentRatio),
+            )
+          : pathStart;
 
       return {
         bucket,
         color: bucket.color || '#64748b',
-        startAngle,
-        endAngle,
+        pathStart,
+        pathEnd,
         spentEndAngle,
         spentRatio,
-        isOverBudget,
+        isOverBudget: bucket.utilization_bps > 10_000,
       };
     });
   }, [buckets]);
@@ -125,7 +184,13 @@ export function BudgetArcChart({
         ? 'text-amber-300'
         : 'text-slate-100';
 
-  const emptyTrackPath = describeArc(CENTER_X, CENTER_Y, ARC_RADIUS, 180, 0);
+  const emptyTrackPath = describeArc(
+    CENTER_X,
+    CENTER_Y,
+    ARC_RADIUS,
+    180 - OUTER_CAP_DEG,
+    OUTER_CAP_DEG,
+  );
 
   return (
     <div className="space-y-5">
@@ -144,45 +209,46 @@ export function BudgetArcChart({
               fill="none"
               stroke="#1e293b"
               strokeWidth={OUTER_STROKE_WIDTH}
-              strokeLinecap="butt"
+              strokeLinecap="round"
             />
           ) : (
-            slices.map((slice) => {
+            slices.map((slice, idx) => {
               const isSelected = activeBucketId === slice.bucket.id;
               const isDimmed = activeBucketId !== null && !isSelected;
-              const targetSpan = slice.startAngle - slice.endAngle;
-              const spentSpan = slice.startAngle - slice.spentEndAngle;
-              const targetPath =
-                targetSpan > MIN_ARC_SPAN_DEG
-                  ? describeArc(
-                      CENTER_X,
-                      CENTER_Y,
-                      ARC_RADIUS,
-                      slice.startAngle,
-                      slice.endAngle,
-                    )
-                  : null;
-              const spentPath =
-                spentSpan > MIN_ARC_SPAN_DEG
-                  ? describeArc(
-                      CENTER_X,
-                      CENTER_Y,
-                      ARC_RADIUS,
-                      slice.startAngle,
-                      slice.spentEndAngle,
-                    )
-                  : null;
-              const hitPath =
-                targetSpan > MIN_ARC_SPAN_DEG
-                  ? describeArc(
-                      CENTER_X,
-                      CENTER_Y,
-                      ARC_RADIUS,
-                      slice.startAngle,
-                      slice.endAngle,
-                    )
-                  : null;
-              const spentStrokeColor = slice.isOverBudget ? '#f43f5e' : slice.color;
+              const targetSpan = Math.max(
+                MIN_ARC_SPAN_DEG,
+                slice.pathStart - slice.pathEnd,
+              );
+              const targetPath = describeArc(
+                CENTER_X,
+                CENTER_Y,
+                ARC_RADIUS,
+                slice.pathStart,
+                slice.pathEnd,
+              );
+              const targetLen = arcLengthPx(ARC_RADIUS, targetSpan);
+
+              const hasSpent = slice.spentRatio > 0;
+              const spentSpan = Math.max(
+                MIN_ARC_SPAN_DEG,
+                slice.pathStart - slice.spentEndAngle,
+              );
+              const spentPath = hasSpent
+                ? describeArc(
+                    CENTER_X,
+                    CENTER_Y,
+                    ARC_RADIUS,
+                    slice.pathStart,
+                    slice.spentEndAngle,
+                  )
+                : null;
+              const spentLen = arcLengthPx(ARC_RADIUS, spentSpan);
+              const spentStrokeColor = slice.isOverBudget
+                ? '#f43f5e'
+                : slice.color;
+
+              const outerDelayMs = idx * 80;
+              const innerDelayMs = 140 + idx * 100;
 
               return (
                 <g
@@ -191,7 +257,7 @@ export function BudgetArcChart({
                   style={{
                     opacity: isDimmed ? 0.38 : 1,
                     filter: isSelected ? 'brightness(1.15)' : undefined,
-                    transition: 'opacity 180ms ease, filter 180ms ease',
+                    transition: 'opacity 200ms ease, filter 200ms ease',
                   }}
                   tabIndex={0}
                   role="button"
@@ -210,17 +276,23 @@ export function BudgetArcChart({
                   }
                 >
                   {/* Outer target track */}
-                  {targetPath && (
-                    <path
-                      d={targetPath}
-                      fill="none"
-                      stroke={slice.color}
-                      strokeOpacity={isSelected ? 0.42 : 0.28}
-                      strokeWidth={isSelected ? OUTER_STROKE_WIDTH + 3 : OUTER_STROKE_WIDTH}
-                      strokeLinecap="butt"
-                      style={{ transition: 'stroke-width 180ms ease, stroke-opacity 180ms ease' }}
-                    />
-                  )}
+                  <path
+                    d={targetPath}
+                    fill="none"
+                    stroke={slice.color}
+                    strokeOpacity={
+                      animatedIn ? (isSelected ? 0.42 : 0.28) : 0
+                    }
+                    strokeWidth={
+                      isSelected ? OUTER_STROKE_WIDTH + 3 : OUTER_STROKE_WIDTH
+                    }
+                    strokeLinecap="round"
+                    strokeDasharray={targetLen}
+                    strokeDashoffset={animatedIn ? 0 : targetLen}
+                    style={{
+                      transition: `stroke-dashoffset 650ms cubic-bezier(0.22, 1, 0.36, 1) ${outerDelayMs}ms, stroke-opacity 240ms ease ${outerDelayMs}ms, stroke-width 180ms ease`,
+                    }}
+                  />
 
                   {/* Inner actual spent arc */}
                   {spentPath && (
@@ -228,23 +300,29 @@ export function BudgetArcChart({
                       d={spentPath}
                       fill="none"
                       stroke={spentStrokeColor}
-                      strokeOpacity={0.96}
-                      strokeWidth={isSelected ? INNER_STROKE_WIDTH + 3 : INNER_STROKE_WIDTH}
-                      strokeLinecap="butt"
-                      style={{ transition: 'stroke-width 180ms ease' }}
+                      strokeOpacity={animatedIn ? 0.96 : 0}
+                      strokeWidth={
+                        isSelected
+                          ? INNER_STROKE_WIDTH + 3
+                          : INNER_STROKE_WIDTH
+                      }
+                      strokeLinecap="round"
+                      strokeDasharray={spentLen}
+                      strokeDashoffset={animatedIn ? 0 : spentLen}
+                      style={{
+                        transition: `stroke-dashoffset 850ms cubic-bezier(0.22, 1, 0.36, 1) ${innerDelayMs}ms, stroke-opacity 280ms ease ${innerDelayMs}ms, stroke-width 180ms ease`,
+                      }}
                     />
                   )}
 
                   {/* Generous invisible hit area for pointer hovering */}
-                  {hitPath && (
-                    <path
-                      d={hitPath}
-                      fill="none"
-                      stroke="transparent"
-                      strokeWidth={HIT_STROKE_WIDTH}
-                      strokeLinecap="butt"
-                    />
-                  )}
+                  <path
+                    d={targetPath}
+                    fill="none"
+                    stroke="transparent"
+                    strokeWidth={HIT_STROKE_WIDTH}
+                    strokeLinecap="round"
+                  />
                 </g>
               );
             })
