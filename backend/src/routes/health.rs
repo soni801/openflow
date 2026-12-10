@@ -105,7 +105,10 @@ pub async fn health_check(State(state): State<AppState>) -> Result<Json<HealthRe
     sqlx::query("SELECT 1")
         .execute(&state.db)
         .await
-        .map_err(|e| AppError::ServiceUnavailable(format!("Database check failed: {e}")))?;
+        .map_err(|e| {
+            tracing::error!(error = %e, "Health check database query failed");
+            AppError::ServiceUnavailable("Database is unavailable.".to_string())
+        })?;
 
     Ok(Json(HealthResponse {
         status: "ok",

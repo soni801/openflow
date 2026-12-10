@@ -408,6 +408,13 @@ pub fn apply_security_headers(headers: &mut HeaderMap, path: &str, hsts: bool) {
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(csp_for_path(path)),
     );
+    // Financial API responses must not linger in browser or proxy caches (e.g. shared devices).
+    // Routes that set their own Cache-Control (avatars, exports) keep it.
+    if path.starts_with("/api/") || path.starts_with("/mcp") {
+        headers
+            .entry(header::CACHE_CONTROL)
+            .or_insert(HeaderValue::from_static("no-store"));
+    }
     if path == "/privacy" || path == "/terms" {
         headers.insert(
             HeaderName::from_static("x-robots-tag"),
