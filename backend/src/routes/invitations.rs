@@ -251,7 +251,13 @@ pub async fn create_invitation(
 
     let (email_sent, email_error) = if let Some(mailer) = state.mailer.as_ref() {
         match mailer
-            .send_invitation_email(&email, &auth.display_name, &raw_token, req.expires_in_days)
+            .send_invitation_email(
+                &email,
+                &auth.display_name,
+                state.config.privacy_operator_name.as_deref(),
+                &raw_token,
+                req.expires_in_days,
+            )
             .await
         {
             Ok(()) => (true, None),

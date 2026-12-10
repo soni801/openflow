@@ -81,11 +81,17 @@ impl Mailer {
         &self,
         to_email: &str,
         inviter_name: &str,
+        operator_name: Option<&str>,
         raw_token: &str,
         expires_in_days: i64,
     ) -> Result<(), AppError> {
-        let message =
-            self.build_invitation_message(to_email, inviter_name, raw_token, expires_in_days)?;
+        let message = self.build_invitation_message(
+            to_email,
+            inviter_name,
+            operator_name,
+            raw_token,
+            expires_in_days,
+        )?;
         self.transport.send(message).await.map_err(|err| {
             tracing::error!(error = %err, to = %to_email, "Failed to send invitation email");
             AppError::Internal("Failed to send invitation email.".to_string())
@@ -216,6 +222,7 @@ If you did not request a password reset, you can ignore this email.\n"
         &self,
         to_email: &str,
         inviter_name: &str,
+        operator_name: Option<&str>,
         raw_token: &str,
         expires_in_days: i64,
     ) -> Result<Message, AppError> {
@@ -223,16 +230,24 @@ If you did not request a password reset, you can ignore this email.\n"
             .parse()
             .map_err(|_| AppError::BadRequest("Invalid recipient email address.".to_string()))?;
         let link = build_action_link(&self.public_base_url, "invite", raw_token);
+        let privacy_url = format!("{}/privacy", self.public_base_url.trim_end_matches('/'));
+        let operator_label = operator_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("the instance operator");
         let safe_inviter = escape_html(inviter_name);
+        let safe_operator = escape_html(operator_label);
         let safe_link = escape_html(&link);
+        let safe_privacy_url = escape_html(&privacy_url);
         let day_word = if expires_in_days == 1 { "day" } else { "days" };
 
         let text_body = format!(
             "Hi,\n\n\
-{inviter_name} invited you to create an OpenFlow account.\n\n\
+{inviter_name} invited you to create an OpenFlow account on an instance operated by {operator_label}.\n\n\
 Open the link below to set up your account:\n\n\
 {link}\n\n\
-This invitation expires in {expires_in_days} {day_word}. If you did not expect this invitation, you can ignore this email.\n"
+This invitation expires in {expires_in_days} {day_word}. If you did not expect this invitation, you can ignore this email.\n\n\
+Privacy notice: Your email address was used solely to send this invitation at {inviter_name}'s request (legitimate interest). If you do not accept, the invitation record is deleted 30 days after expiry. Read the Privacy Policy at {privacy_url}.\n"
         );
 
         let html_body = format!(
@@ -241,13 +256,14 @@ This invitation expires in {expires_in_days} {day_word}. If you did not expect t
 <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #0f172a; color: #e2e8f0; padding: 24px;">
   <div style="max-width: 520px; margin: 0 auto; background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 24px;">
     <h2 style="margin: 0 0 12px; color: #f8fafc;">You're invited to join OpenFlow</h2>
-    <p style="margin: 0 0 16px; line-height: 1.5;"><strong>{safe_inviter}</strong> invited you to create an OpenFlow account.</p>
+    <p style="margin: 0 0 16px; line-height: 1.5;"><strong>{safe_inviter}</strong> invited you to create an OpenFlow account (operated by <strong>{safe_operator}</strong>).</p>
     <p style="margin: 0 0 20px;">
       <a href="{safe_link}" style="display: inline-block; background: #10b981; color: #020617; font-weight: 600; text-decoration: none; padding: 10px 18px; border-radius: 8px;">Create Your Account</a>
     </p>
     <p style="margin: 0 0 8px; font-size: 13px; color: #94a3b8;">Or copy this link into your browser:</p>
     <p style="margin: 0 0 16px; font-size: 12px; word-break: break-all; color: #cbd5e1;">{safe_link}</p>
-    <p style="margin: 0; font-size: 12px; color: #94a3b8;">This invitation expires in {expires_in_days} {day_word}. If you were not expecting this invitation, you can safely ignore this message.</p>
+    <p style="margin: 0 0 12px; font-size: 12px; color: #94a3b8;">This invitation expires in {expires_in_days} {day_word}. If you were not expecting this invitation, you can safely ignore this message.</p>
+    <p style="margin: 0; font-size: 11px; line-height: 1.5; color: #94a3b8; border-top: 1px solid #334155; padding-top: 12px;">Privacy notice: Your email address was used solely to send this invitation at {safe_inviter}&apos;s request (legitimate interest). Unused invitations are deleted 30 days after expiry. See our <a href="{safe_privacy_url}" style="color: #34d399;">Privacy Policy</a> for details.</p>
   </div>
 </body>
 </html>"#
@@ -348,7 +364,13 @@ mod tests {
         assert!(reset_raw.contains("reset_password=3Dof_pr_tok456") || reset_raw.contains("reset_password=of_pr_tok456"));
 
         let invite_msg = mailer
-            .build_invitation_message("guest@example.com", "Admin <Boss>", "of_inv_tok789", 7)
+            .build_invitation_message(
+                "guest@example.com",
+                "Admin <Boss>",
+                Some("Ola Nordmann"),
+                "of_inv_tok789",
+                7,
+            )
             .unwrap();
         let invite_raw = String::from_utf8(invite_msg.formatted())
             .unwrap()
@@ -356,5 +378,13 @@ mod tests {
         assert!(invite_raw.contains("You're invited to join OpenFlow"));
         assert!(invite_raw.contains("invite=3Dof_inv_tok789") || invite_raw.contains("invite=of_inv_tok789"));
         assert!(invite_raw.contains("Admin &lt;Boss&gt;"));
+        assert!(invite_raw.contains("Ola Nordmann"));
+        assert!(invite_raw.contains("30 days after expiry"));
+        assert_eq!(
+            invite_raw
+                .matches("https://budget.example.com/privacy")
+                .count(),
+            2
+        );
     }
 }

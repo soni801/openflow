@@ -172,8 +172,11 @@ pub fn build_router(state: AppState) -> Router {
 
     if static_dir.exists() {
         let index_html = static_dir.join("index.html");
-        let spa_service = ServeDir::new(&static_dir).not_found_service(ServeFile::new(index_html));
-        rest_and_spa = rest_and_spa.fallback_service(spa_service);
+        let spa_service = ServeDir::new(&static_dir).not_found_service(ServeFile::new(index_html.clone()));
+        rest_and_spa = rest_and_spa
+            .route_service("/privacy", ServeFile::new(index_html.clone()))
+            .route_service("/terms", ServeFile::new(index_html))
+            .fallback_service(spa_service);
     }
 
     let cors_origins: Vec<HeaderValue> = state

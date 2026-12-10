@@ -160,6 +160,23 @@ SQLx database migrations in `backend/migrations/` run automatically on container
 | `SMTP_FROM` | *(empty)* | Sender address (e.g. `OpenFlow <noreply@example.com>`). Required when `SMTP_HOST` is set. |
 | `SMTP_TLS_MODE` | `starttls` | Transport security mode: `starttls`, `tls`, or `none`. |
 | `REQUIRE_EMAIL_VERIFICATION` | `true` if SMTP set, else `false` | Require users to verify their email address before signing in. |
+| `APP_ENV` | `development` | Set `production` to refuse startup if privacy configuration contains missing or placeholder values. |
+| `PRIVACY_OPERATOR_NAME` | *(empty)* | Operator/controller name shown in `/privacy`, `/terms`, and invitation emails. |
+| `PRIVACY_OPERATOR_ADDRESS` | *(empty)* | Optional postal address of the Data Controller (omitted when empty). |
+| `PRIVACY_OPERATOR_ORG_NUMBER` | *(empty)* | Optional organization/registration number (omitted when empty). |
+| `PRIVACY_CONTACT_EMAIL` | *(empty)* | Privacy contact email shown in `/privacy` and `/terms`. |
+| `PRIVACY_OPERATOR_DETAILS_VISIBILITY` | `public` | `public` or `authenticated` (hides full operator name/address on public `/privacy` & `/terms`, showing them only when signed in and in invitations; requires `ALLOW_REGISTRATION=false`). |
+| `PRIVACY_BACKUP_RETENTION_DAYS` | *(empty)* | Number of days host database backups are retained before rotation. |
+| `AUDIT_LOG_RETENTION_DAYS` | `365` | Days before old audit & access logs are automatically pruned (`min 7`). |
+| `PRIVACY_SHUTDOWN_NOTICE_DAYS` | `30` | Minimum advance notice days before shutting down the instance, stated in `/terms`. |
+| `PRIVACY_POLICY_VERSION` | `1.0` | Optional Privacy Policy version label shown on `/privacy`. |
+| `PRIVACY_POLICY_UPDATED_AT` | *(empty)* | Optional Privacy Policy effective/updated date shown on `/privacy` (e.g. `2026-12-10`). |
+| `TERMS_VERSION` | `1.0` | Optional Terms of Service version label shown on `/terms`. |
+| `TERMS_UPDATED_AT` | *(empty)* | Optional Terms of Service effective/updated date shown on `/terms` (e.g. `2026-12-10`). |
+| `TERMS_TERMINATION_NOTICE_DAYS` | `14` | Minimum advance notice days before operator-initiated account termination (non-abuse), stated in `/terms`. |
+| `PRIVACY_PROCESSORS_JSON` | *(empty)* | Optional JSON array of data processors/recipients (`name`, `role`, `purpose`, `country`, `transfer_safeguard`). |
+| `PRIVACY_THIRD_COUNTRY_TRANSFERS` | *(empty)* | Concrete statement on whether personal data is transferred outside the EU/EEA and under what safeguard. |
+| `ENABLE_BANKING_GDPR_ROLE` | `controller` | `controller` (Enable Banking FIN-FSA AISP license) or `processor` (only valid if you hold your own PSD2 AISP authorization from Finanstilsynet). |
 
 ---
 

@@ -277,6 +277,12 @@ pub fn apply_security_headers(headers: &mut HeaderMap, path: &str, hsts: bool) {
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(csp_for_path(path)),
     );
+    if path == "/privacy" || path == "/terms" {
+        headers.insert(
+            HeaderName::from_static("x-robots-tag"),
+            HeaderValue::from_static("noindex, nofollow"),
+        );
+    }
     if hsts {
         headers.insert(
             header::STRICT_TRANSPORT_SECURITY,
@@ -483,6 +489,21 @@ mod tests {
                 .get(header::STRICT_TRANSPORT_SECURITY)
                 .unwrap(),
             "max-age=31536000; includeSubDomains"
+        );
+        assert!(app_headers.get("x-robots-tag").is_none());
+
+        let mut privacy_headers = HeaderMap::new();
+        apply_security_headers(&mut privacy_headers, "/privacy", false);
+        assert_eq!(
+            privacy_headers.get("x-robots-tag").unwrap(),
+            "noindex, nofollow"
+        );
+
+        let mut terms_headers = HeaderMap::new();
+        apply_security_headers(&mut terms_headers, "/terms", false);
+        assert_eq!(
+            terms_headers.get("x-robots-tag").unwrap(),
+            "noindex, nofollow"
         );
     }
 

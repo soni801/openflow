@@ -1,9 +1,21 @@
 use std::{env, fmt, path::PathBuf};
 
+use serde::{Deserialize, Serialize};
 use url::Url;
+use utoipa::ToSchema;
 
 pub const INSECURE_DEV_ENCRYPTION_KEY_HEX: &str =
     "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct PrivacyProcessorConfig {
+    pub name: String,
+    pub role: String,
+    pub purpose: String,
+    pub country: String,
+    #[serde(default)]
+    pub transfer_safeguard: Option<String>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SmtpTlsMode {
@@ -57,6 +69,23 @@ pub struct Config {
     pub smtp: Option<SmtpConfig>,
     pub require_email_verification: bool,
     pub webhook_allow_private_ips: bool,
+    pub app_env: String,
+    pub privacy_operator_name: Option<String>,
+    pub privacy_operator_address: Option<String>,
+    pub privacy_operator_org_number: Option<String>,
+    pub privacy_contact_email: Option<String>,
+    pub privacy_operator_details_visibility: String,
+    pub privacy_backup_retention_days: Option<u32>,
+    pub audit_log_retention_days: u32,
+    pub privacy_shutdown_notice_days: u32,
+    pub privacy_processors: Vec<PrivacyProcessorConfig>,
+    pub privacy_third_country_transfers: Option<String>,
+    pub enable_banking_gdpr_role: String,
+    pub privacy_policy_version: String,
+    pub privacy_policy_updated_at: Option<String>,
+    pub terms_version: String,
+    pub terms_updated_at: Option<String>,
+    pub terms_termination_notice_days: u32,
 }
 
 fn optional_non_empty_env(name: &str) -> Option<String> {
@@ -202,6 +231,85 @@ impl Config {
             .map(|v| v.eq_ignore_ascii_case("true") || v == "1")
             .unwrap_or(false);
 
+        let app_env = optional_non_empty_env("APP_ENV")
+            .or_else(|| optional_non_empty_env("NODE_ENV"))
+            .unwrap_or_else(|| "development".to_string());
+        let privacy_operator_name = optional_non_empty_env("PRIVACY_OPERATOR_NAME");
+        let privacy_operator_address = optional_non_empty_env("PRIVACY_OPERATOR_ADDRESS");
+        let privacy_operator_org_number = optional_non_empty_env("PRIVACY_OPERATOR_ORG_NUMBER");
+        let privacy_contact_email = optional_non_empty_env("PRIVACY_CONTACT_EMAIL");
+        let privacy_operator_details_visibility = match optional_non_empty_env(
+            "PRIVACY_OPERATOR_DETAILS_VISIBILITY",
+        )
+        .unwrap_or_else(|| "public".to_string())
+        .to_ascii_lowercase()
+        .as_str()
+        {
+            "public" => "public".to_string(),
+            "authenticated" => "authenticated".to_string(),
+            other => {
+                return Err(format!(
+                    "Invalid PRIVACY_OPERATOR_DETAILS_VISIBILITY '{other}': expected public or authenticated"
+                ));
+            }
+        };
+        let privacy_backup_retention_days = match optional_non_empty_env("PRIVACY_BACKUP_RETENTION_DAYS") {
+            Some(raw) => Some(
+                raw.parse::<u32>()
+                    .map_err(|e| format!("Invalid PRIVACY_BACKUP_RETENTION_DAYS: {e}"))?
+                    .max(1),
+            ),
+            None => None,
+        };
+        let audit_log_retention_days = match optional_non_empty_env("AUDIT_LOG_RETENTION_DAYS") {
+            Some(raw) => raw
+                .parse::<u32>()
+                .map_err(|e| format!("Invalid AUDIT_LOG_RETENTION_DAYS: {e}"))?
+                .max(7),
+            None => 365,
+        };
+        let privacy_shutdown_notice_days = match optional_non_empty_env("PRIVACY_SHUTDOWN_NOTICE_DAYS") {
+            Some(raw) => raw
+                .parse::<u32>()
+                .map_err(|e| format!("Invalid PRIVACY_SHUTDOWN_NOTICE_DAYS: {e}"))?
+                .max(1),
+            None => 30,
+        };
+        let privacy_processors = match optional_non_empty_env("PRIVACY_PROCESSORS_JSON") {
+            Some(raw) => serde_json::from_str::<Vec<PrivacyProcessorConfig>>(&raw)
+                .map_err(|e| format!("Invalid PRIVACY_PROCESSORS_JSON: {e}"))?,
+            None => Vec::new(),
+        };
+        let privacy_third_country_transfers =
+            optional_non_empty_env("PRIVACY_THIRD_COUNTRY_TRANSFERS");
+        let enable_banking_gdpr_role = match optional_non_empty_env("ENABLE_BANKING_GDPR_ROLE")
+            .unwrap_or_else(|| "controller".to_string())
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "controller" => "controller".to_string(),
+            "processor" => "processor".to_string(),
+            other => {
+                return Err(format!(
+                    "Invalid ENABLE_BANKING_GDPR_ROLE '{other}': expected controller or processor"
+                ));
+            }
+        };
+        let privacy_policy_version = optional_non_empty_env("PRIVACY_POLICY_VERSION")
+            .unwrap_or_else(|| "1.0".to_string());
+        let privacy_policy_updated_at = optional_non_empty_env("PRIVACY_POLICY_UPDATED_AT");
+        let terms_version = optional_non_empty_env("TERMS_VERSION")
+            .unwrap_or_else(|| "1.0".to_string());
+        let terms_updated_at = optional_non_empty_env("TERMS_UPDATED_AT");
+        let terms_termination_notice_days =
+            match optional_non_empty_env("TERMS_TERMINATION_NOTICE_DAYS") {
+                Some(raw) => raw
+                    .parse::<u32>()
+                    .map_err(|e| format!("Invalid TERMS_TERMINATION_NOTICE_DAYS: {e}"))?
+                    .max(1),
+                None => 14,
+            };
+
         let config = Self {
             host,
             port,
@@ -223,6 +331,23 @@ impl Config {
             smtp,
             require_email_verification,
             webhook_allow_private_ips,
+            app_env,
+            privacy_operator_name,
+            privacy_operator_address,
+            privacy_operator_org_number,
+            privacy_contact_email,
+            privacy_operator_details_visibility,
+            privacy_backup_retention_days,
+            audit_log_retention_days,
+            privacy_shutdown_notice_days,
+            privacy_processors,
+            privacy_third_country_transfers,
+            enable_banking_gdpr_role,
+            privacy_policy_version,
+            privacy_policy_updated_at,
+            terms_version,
+            terms_updated_at,
+            terms_termination_notice_days,
         };
         config.validate_security()?;
         Ok(config)
@@ -288,7 +413,114 @@ impl Config {
             );
         }
 
+        if self.privacy_operator_details_visibility == "authenticated" && self.allow_registration {
+            return Err(
+                "PRIVACY_OPERATOR_DETAILS_VISIBILITY=authenticated requires ALLOW_REGISTRATION=false so prospective users can see the data controller before registering (GDPR Art. 13)."
+                    .to_string(),
+            );
+        }
+
+        let privacy_warnings = self.privacy_configuration_warnings();
+        if self.app_env.eq_ignore_ascii_case("production") && !privacy_warnings.is_empty() {
+            return Err(format!(
+                "Refusing to start in production mode with incomplete or placeholder privacy configuration: {}",
+                privacy_warnings.join(" ")
+            ));
+        }
+        if is_https_mode {
+            for warning in privacy_warnings {
+                tracing::warn!(%warning, "Privacy policy configuration incomplete for production");
+            }
+        }
+
         Ok(())
+    }
+
+    pub fn privacy_configuration_warnings(&self) -> Vec<String> {
+        let mut warnings = Vec::new();
+        let placeholder_tokens = ["demo", "example", "placeholder", "todo", "your name"];
+
+        match self.privacy_operator_name.as_deref() {
+            None => warnings.push("PRIVACY_OPERATOR_NAME is not configured.".to_string()),
+            Some(name) => {
+                let lower = name.to_ascii_lowercase();
+                if placeholder_tokens.iter().any(|tok| lower.contains(tok)) {
+                    warnings.push("PRIVACY_OPERATOR_NAME appears to be a placeholder.".to_string());
+                }
+            }
+        }
+
+        if let Some(address) = self.privacy_operator_address.as_deref() {
+            let lower = address.to_ascii_lowercase();
+            if ["eksempel", "example", "demo", "placeholder", "todo"]
+                .iter()
+                .any(|tok| lower.contains(tok))
+            {
+                warnings.push("PRIVACY_OPERATOR_ADDRESS appears to be a placeholder.".to_string());
+            }
+        }
+
+        if let Some(org) = self.privacy_operator_org_number.as_deref() {
+            let digits: String = org.chars().filter(|c| c.is_ascii_digit()).collect();
+            if matches!(digits.as_str(), "999999999" | "123456789" | "000000000") {
+                warnings.push("PRIVACY_OPERATOR_ORG_NUMBER appears to be a placeholder.".to_string());
+            }
+        }
+
+        match self.privacy_contact_email.as_deref() {
+            None => warnings.push("PRIVACY_CONTACT_EMAIL is not configured.".to_string()),
+            Some(email) => {
+                let lower = email.to_ascii_lowercase();
+                if lower.ends_with(".local")
+                    || lower.contains("@example.")
+                    || lower.contains("demo")
+                    || lower.contains("placeholder")
+                    || lower.contains("todo")
+                    || !lower.contains('@')
+                {
+                    warnings.push(
+                        "PRIVACY_CONTACT_EMAIL uses a placeholder or non-routable domain."
+                            .to_string(),
+                    );
+                }
+            }
+        }
+
+        for proc in &self.privacy_processors {
+            let combined = format!(
+                "{} {} {}",
+                proc.name.to_ascii_lowercase(),
+                proc.purpose.to_ascii_lowercase(),
+                proc.country.to_ascii_lowercase()
+            );
+            if ["demo", "mailpit", "example", "placeholder", "todo"]
+                .iter()
+                .any(|tok| combined.contains(tok))
+            {
+                warnings.push(format!(
+                    "PRIVACY_PROCESSORS_JSON contains placeholder processor '{}'.",
+                    proc.name
+                ));
+            }
+        }
+
+        if let Some(transfers) = self.privacy_third_country_transfers.as_deref() {
+            let lower = transfers.to_ascii_lowercase();
+            if ["placeholder", "todo", "example"]
+                .iter()
+                .any(|tok| lower.contains(tok))
+            {
+                warnings.push(
+                    "PRIVACY_THIRD_COUNTRY_TRANSFERS appears to contain placeholder text."
+                        .to_string(),
+                );
+            }
+        }
+
+        if self.privacy_backup_retention_days.is_none() {
+            warnings.push("PRIVACY_BACKUP_RETENTION_DAYS is not configured.".to_string());
+        }
+        warnings
     }
 
     pub fn allowed_origins(&self) -> Vec<String> {
@@ -348,6 +580,23 @@ impl fmt::Debug for Config {
                 &self.require_email_verification,
             )
             .field("webhook_allow_private_ips", &self.webhook_allow_private_ips)
+            .field("app_env", &self.app_env)
+            .field("privacy_operator_name", &self.privacy_operator_name)
+            .field("privacy_operator_address", &self.privacy_operator_address)
+            .field("privacy_operator_org_number", &self.privacy_operator_org_number)
+            .field("privacy_contact_email", &self.privacy_contact_email)
+            .field("privacy_operator_details_visibility", &self.privacy_operator_details_visibility)
+            .field("privacy_backup_retention_days", &self.privacy_backup_retention_days)
+            .field("audit_log_retention_days", &self.audit_log_retention_days)
+            .field("privacy_shutdown_notice_days", &self.privacy_shutdown_notice_days)
+            .field("privacy_processors", &self.privacy_processors)
+            .field("privacy_third_country_transfers", &self.privacy_third_country_transfers)
+            .field("enable_banking_gdpr_role", &self.enable_banking_gdpr_role)
+            .field("privacy_policy_version", &self.privacy_policy_version)
+            .field("privacy_policy_updated_at", &self.privacy_policy_updated_at)
+            .field("terms_version", &self.terms_version)
+            .field("terms_updated_at", &self.terms_updated_at)
+            .field("terms_termination_notice_days", &self.terms_termination_notice_days)
             .finish()
     }
 }
@@ -381,6 +630,23 @@ mod tests {
             smtp: None,
             require_email_verification: false,
             webhook_allow_private_ips: false,
+            app_env: "development".to_string(),
+            privacy_operator_name: None,
+            privacy_operator_address: None,
+            privacy_operator_org_number: None,
+            privacy_contact_email: None,
+            privacy_operator_details_visibility: "public".to_string(),
+            privacy_backup_retention_days: None,
+            audit_log_retention_days: 365,
+            privacy_shutdown_notice_days: 30,
+            privacy_processors: Vec::new(),
+            privacy_third_country_transfers: None,
+            enable_banking_gdpr_role: "controller".to_string(),
+            privacy_policy_version: "1.0".to_string(),
+            privacy_policy_updated_at: None,
+            terms_version: "1.0".to_string(),
+            terms_updated_at: None,
+            terms_termination_notice_days: 14,
         }
     }
 
@@ -451,5 +717,47 @@ mod tests {
         let rendered = format!("{cfg:?}");
         assert!(rendered.contains("[REDACTED]"));
         assert!(!rendered.contains("super-secret-smtp-password"));
+    }
+
+    #[test]
+    fn privacy_configuration_warnings_flags_missing_and_placeholder_values() {
+        let mut cfg = sample_config();
+        assert_eq!(cfg.privacy_configuration_warnings().len(), 3);
+
+        cfg.privacy_operator_name = Some("OpenFlow Demo Operator".to_string());
+        cfg.privacy_operator_address = Some("Eksempelgata 12".to_string());
+        cfg.privacy_operator_org_number = Some("999 999 999".to_string());
+        cfg.privacy_contact_email = Some("privacy@openflow.local".to_string());
+        cfg.privacy_processors = vec![PrivacyProcessorConfig {
+            name: "Local Mailpit SMTP (Demo)".to_string(),
+            role: "processor".to_string(),
+            purpose: "email".to_string(),
+            country: "Norway".to_string(),
+            transfer_safeguard: None,
+        }];
+        assert_eq!(cfg.privacy_configuration_warnings().len(), 6);
+
+        cfg.app_env = "production".to_string();
+        assert!(cfg.validate_security().is_err());
+
+        cfg.privacy_operator_name = Some("Ola Nordmann".to_string());
+        cfg.privacy_operator_address = None;
+        cfg.privacy_operator_org_number = None;
+        cfg.privacy_contact_email = Some("ola@nordmann.no".to_string());
+        cfg.privacy_processors.clear();
+        cfg.privacy_backup_retention_days = Some(30);
+        assert!(cfg.privacy_configuration_warnings().is_empty());
+        assert!(cfg.validate_security().is_ok());
+    }
+
+    #[test]
+    fn authenticated_operator_visibility_requires_registration_disabled() {
+        let mut cfg = sample_config();
+        cfg.privacy_operator_details_visibility = "authenticated".to_string();
+        cfg.allow_registration = true;
+        assert!(cfg.validate_security().is_err());
+
+        cfg.allow_registration = false;
+        assert!(cfg.validate_security().is_ok());
     }
 }

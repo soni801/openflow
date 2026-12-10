@@ -172,10 +172,36 @@ export interface ListSharesResponse {
   shared_with_me: SharedWorkspaceItem[];
 }
 
+export interface PrivacyProcessorConfig {
+  name: string;
+  role: string;
+  purpose: string;
+  country: string;
+  transfer_safeguard?: string | null;
+}
+
 export interface AuthConfigResponse {
   allow_registration: boolean;
   email_enabled: boolean;
   require_email_verification: boolean;
+  privacy_operator_name?: string | null;
+  privacy_operator_address?: string | null;
+  privacy_operator_org_number?: string | null;
+  privacy_contact_email?: string | null;
+  privacy_operator_details_visibility?: 'public' | 'authenticated' | string;
+  privacy_backup_retention_days?: number | null;
+  audit_log_retention_days?: number;
+  privacy_shutdown_notice_days?: number;
+  privacy_processors?: PrivacyProcessorConfig[];
+  privacy_third_country_transfers?: string | null;
+  enable_banking_gdpr_role?: string;
+  privacy_policy_version?: string;
+  privacy_policy_updated_at?: string | null;
+  terms_version?: string;
+  terms_updated_at?: string | null;
+  terms_termination_notice_days?: number;
+  consent_valid_days?: number;
+  enable_banking_configured?: boolean;
 }
 
 export interface VerifyEmailRequest {

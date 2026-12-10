@@ -84,6 +84,24 @@ pub struct AuthConfigResponse {
     pub allow_registration: bool,
     pub email_enabled: bool,
     pub require_email_verification: bool,
+    pub privacy_operator_name: Option<String>,
+    pub privacy_operator_address: Option<String>,
+    pub privacy_operator_org_number: Option<String>,
+    pub privacy_contact_email: Option<String>,
+    pub privacy_operator_details_visibility: String,
+    pub privacy_backup_retention_days: Option<u32>,
+    pub audit_log_retention_days: u32,
+    pub privacy_shutdown_notice_days: u32,
+    pub privacy_processors: Vec<crate::config::PrivacyProcessorConfig>,
+    pub privacy_third_country_transfers: Option<String>,
+    pub enable_banking_gdpr_role: String,
+    pub privacy_policy_version: String,
+    pub privacy_policy_updated_at: Option<String>,
+    pub terms_version: String,
+    pub terms_updated_at: Option<String>,
+    pub terms_termination_notice_days: u32,
+    pub consent_valid_days: i64,
+    pub enable_banking_configured: bool,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -279,6 +297,52 @@ async fn issue_email_action_token(
     Ok(raw_token)
 }
 
+pub(crate) fn build_auth_config_response(
+    config: &crate::config::Config,
+    email_enabled: bool,
+    is_authenticated: bool,
+) -> AuthConfigResponse {
+    let reveal_operator_details =
+        config.privacy_operator_details_visibility != "authenticated" || is_authenticated;
+
+    AuthConfigResponse {
+        allow_registration: config.allow_registration,
+        email_enabled,
+        require_email_verification: config.require_email_verification,
+        privacy_operator_name: if reveal_operator_details {
+            config.privacy_operator_name.clone()
+        } else {
+            None
+        },
+        privacy_operator_address: if reveal_operator_details {
+            config.privacy_operator_address.clone()
+        } else {
+            None
+        },
+        privacy_operator_org_number: if reveal_operator_details {
+            config.privacy_operator_org_number.clone()
+        } else {
+            None
+        },
+        privacy_contact_email: config.privacy_contact_email.clone(),
+        privacy_operator_details_visibility: config.privacy_operator_details_visibility.clone(),
+        privacy_backup_retention_days: config.privacy_backup_retention_days,
+        audit_log_retention_days: config.audit_log_retention_days,
+        privacy_shutdown_notice_days: config.privacy_shutdown_notice_days,
+        privacy_processors: config.privacy_processors.clone(),
+        privacy_third_country_transfers: config.privacy_third_country_transfers.clone(),
+        enable_banking_gdpr_role: config.enable_banking_gdpr_role.clone(),
+        privacy_policy_version: config.privacy_policy_version.clone(),
+        privacy_policy_updated_at: config.privacy_policy_updated_at.clone(),
+        terms_version: config.terms_version.clone(),
+        terms_updated_at: config.terms_updated_at.clone(),
+        terms_termination_notice_days: config.terms_termination_notice_days,
+        consent_valid_days: config.consent_valid_days,
+        enable_banking_configured: config.enable_banking_app_id.is_some()
+            && config.enable_banking_private_key_path.is_some(),
+    }
+}
+
 #[utoipa::path(
     get,
     path = "/api/v1/auth/config",
@@ -287,12 +351,32 @@ async fn issue_email_action_token(
         (status = 200, description = "Public auth configuration", body = AuthConfigResponse)
     )
 )]
-pub async fn auth_config(State(state): State<AppState>) -> Json<AuthConfigResponse> {
-    Json(AuthConfigResponse {
-        allow_registration: state.config.allow_registration,
-        email_enabled: state.mailer.is_some(),
-        require_email_verification: state.config.require_email_verification,
-    })
+pub async fn auth_config(
+    State(state): State<AppState>,
+    jar: CookieJar,
+) -> Json<AuthConfigResponse> {
+    let is_authenticated = if state.config.privacy_operator_details_visibility == "authenticated" {
+        if let Some(cookie) = jar.get(SESSION_COOKIE_NAME) {
+            let token_hash = sha256_hex(cookie.value());
+            sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM sessions WHERE token_hash = $1 AND expires_at > now())",
+            )
+            .bind(token_hash)
+            .fetch_one(&state.db)
+            .await
+            .unwrap_or(false)
+        } else {
+            false
+        }
+    } else {
+        true
+    };
+
+    Json(build_auth_config_response(
+        &state.config,
+        state.mailer.is_some(),
+        is_authenticated,
+    ))
 }
 
 #[utoipa::path(
@@ -1019,4 +1103,81 @@ pub async fn reset_password(
                 .to_string(),
         }),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::config::{Config, INSECURE_DEV_ENCRYPTION_KEY_HEX};
+
+    fn test_config() -> Config {
+        let mut dev_key = [0u8; 32];
+        hex::decode_to_slice(INSECURE_DEV_ENCRYPTION_KEY_HEX, &mut dev_key).expect("dev key");
+        Config {
+            host: "0.0.0.0".to_string(),
+            port: 8080,
+            database_url: "postgres://openflow:pw@postgres:5432/openflow".to_string(),
+            encryption_key: dev_key,
+            cookie_secure: false,
+            allow_registration: false,
+            public_base_url: "https://finance.example.no".to_string(),
+            static_dir: PathBuf::from("./static"),
+            enable_banking_app_id: None,
+            enable_banking_private_key_path: None,
+            enable_banking_api_url: "https://api.enablebanking.com".to_string(),
+            enable_banking_sandbox: false,
+            sync_interval_hours: 8,
+            consent_valid_days: 90,
+            cors_allowed_origins: vec![],
+            enable_api_docs: false,
+            trust_proxy: false,
+            smtp: None,
+            require_email_verification: false,
+            webhook_allow_private_ips: false,
+            app_env: "production".to_string(),
+            privacy_operator_name: Some("Ola Nordmann".to_string()),
+            privacy_operator_address: Some("Storgata 1, 0155 Oslo".to_string()),
+            privacy_operator_org_number: Some("912 345 678".to_string()),
+            privacy_contact_email: Some("privacy@example.no".to_string()),
+            privacy_operator_details_visibility: "authenticated".to_string(),
+            privacy_backup_retention_days: Some(30),
+            audit_log_retention_days: 365,
+            privacy_shutdown_notice_days: 30,
+            privacy_processors: Vec::new(),
+            privacy_third_country_transfers: None,
+            enable_banking_gdpr_role: "controller".to_string(),
+            privacy_policy_version: "1.0".to_string(),
+            privacy_policy_updated_at: Some("2026-12-10".to_string()),
+            terms_version: "1.0".to_string(),
+            terms_updated_at: Some("2026-12-10".to_string()),
+            terms_termination_notice_days: 14,
+        }
+    }
+
+    #[test]
+    fn auth_config_hides_operator_details_when_unauthenticated() {
+        let cfg = test_config();
+
+        let unauth = build_auth_config_response(&cfg, false, false);
+        assert_eq!(unauth.privacy_operator_name, None);
+        assert_eq!(unauth.privacy_operator_address, None);
+        assert_eq!(unauth.privacy_operator_org_number, None);
+        assert_eq!(
+            unauth.privacy_contact_email.as_deref(),
+            Some("privacy@example.no")
+        );
+
+        let authed = build_auth_config_response(&cfg, false, true);
+        assert_eq!(authed.privacy_operator_name.as_deref(), Some("Ola Nordmann"));
+        assert_eq!(
+            authed.privacy_operator_address.as_deref(),
+            Some("Storgata 1, 0155 Oslo")
+        );
+        assert_eq!(
+            authed.privacy_operator_org_number.as_deref(),
+            Some("912 345 678")
+        );
+    }
 }

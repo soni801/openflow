@@ -98,6 +98,12 @@ async fn run_scheduler_tick(state: &AppState) {
     )
     .execute(&state.db)
     .await;
+    let _ = sqlx::query(
+        "DELETE FROM audit_logs WHERE created_at < now() - make_interval(days => $1)",
+    )
+    .bind(state.config.audit_log_retention_days as i32)
+    .execute(&state.db)
+    .await;
 
     if state.enable_banking.is_none() {
         return;
