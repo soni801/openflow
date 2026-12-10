@@ -639,6 +639,7 @@ mod tests {
                 latest_rate_date: None,
                 cached_rates_count: 0,
                 has_fallback_conversions: false,
+                has_foreign_currencies: false,
             },
         };
 

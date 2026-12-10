@@ -1669,43 +1669,46 @@ export function BudgetTab({ canWrite = true }: { canWrite?: boolean }) {
             </button>
           </div>
 
-          {/* FX status pill + Refresh FX */}
-          <div className="inline-flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-950/70 px-2.5 py-1.5 text-xs">
-            <Coins className="h-3.5 w-3.5 text-sky-400" />
-            <span className="text-slate-300">
-              FX:{' '}
-              <span className="font-mono text-slate-200">
-                {fxStatus.latest_rate_date
-                  ? formatDate(fxStatus.latest_rate_date)
-                  : 'No rates'}
-              </span>{' '}
-              <span className="text-slate-500">
-                ({fxStatus.cached_rates_count})
+          {/* Exchange rate status pill (only shown when multi-currency data exists) */}
+          {(fxStatus.has_foreign_currencies ||
+            fxStatus.has_fallback_conversions) && (
+            <div
+              className="inline-flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-950/70 px-2.5 py-1.5 text-xs"
+              title={`Exchange rates convert foreign-currency accounts, bills, and transactions into ${overview.base_currency}.`}
+            >
+              <Coins className="h-3.5 w-3.5 text-sky-400" />
+              <span className="text-slate-300">
+                Exchange rates:{' '}
+                <span className="font-mono text-slate-200">
+                  {fxStatus.latest_rate_date
+                    ? formatDate(fxStatus.latest_rate_date)
+                    : 'Not synced'}
+                </span>
               </span>
-            </span>
-            {fxStatus.has_fallback_conversions && (
-              <span
-                className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-medium text-amber-300"
-                title="Some foreign-currency transactions are using fallback 1:1 or estimated rates. Refresh FX to revalue."
-              >
-                <AlertTriangle className="h-3 w-3" />
-                Fallback
-              </span>
-            )}
-            {canWrite && (
-              <button
-                type="button"
-                onClick={() => refreshFxMutation.mutate()}
-                disabled={refreshFxMutation.isPending}
-                className="ml-1 inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-700 disabled:opacity-60"
-              >
-                <RefreshCw
-                  className={`h-3 w-3 ${refreshFxMutation.isPending ? 'animate-spin' : ''}`}
-                />
-                <span>Refresh FX</span>
-              </button>
-            )}
-          </div>
+              {fxStatus.has_fallback_conversions && (
+                <span
+                  className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-medium text-amber-300"
+                  title="Some foreign-currency transactions are using fallback 1:1 or estimated rates until exchange rates are updated."
+                >
+                  <AlertTriangle className="h-3 w-3" />
+                  Estimated
+                </span>
+              )}
+              {canWrite && (
+                <button
+                  type="button"
+                  onClick={() => refreshFxMutation.mutate()}
+                  disabled={refreshFxMutation.isPending}
+                  className="ml-1 inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-700 disabled:opacity-60"
+                >
+                  <RefreshCw
+                    className={`h-3 w-3 ${refreshFxMutation.isPending ? 'animate-spin' : ''}`}
+                  />
+                  <span>Update rates</span>
+                </button>
+              )}
+            </div>
+          )}
 
           {/* Export JSON & CSV */}
           {(['json', 'csv'] as const).map((format) => {

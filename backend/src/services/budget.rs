@@ -126,6 +126,7 @@ pub struct FxStatusSummary {
     pub latest_rate_date: Option<NaiveDate>,
     pub cached_rates_count: i64,
     pub has_fallback_conversions: bool,
+    pub has_foreign_currencies: bool,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -1135,6 +1136,29 @@ pub async fn get_budget_overview(
     .fetch_one(db)
     .await?;
 
+    let has_foreign_currencies: bool = sqlx::query_scalar(
+        r#"
+        SELECT (
+            EXISTS (
+                SELECT 1 FROM accounts
+                WHERE user_id = $1 AND is_archived = false AND UPPER(TRIM(currency)) <> UPPER(TRIM($2))
+            )
+            OR EXISTS (
+                SELECT 1 FROM recurring_items
+                WHERE user_id = $1 AND is_active = true AND UPPER(TRIM(currency)) <> UPPER(TRIM($2))
+            )
+            OR EXISTS (
+                SELECT 1 FROM transactions
+                WHERE user_id = $1 AND UPPER(TRIM(currency)) <> UPPER(TRIM($2))
+            )
+        )
+        "#,
+    )
+    .bind(user_id)
+    .bind(base_currency)
+    .fetch_one(db)
+    .await?;
+
     Ok(BudgetOverviewResponse {
         base_currency: base_currency.to_string(),
         plan: plan.clone(),
@@ -1179,6 +1203,7 @@ pub async fn get_budget_overview(
             latest_rate_date: fx_stats.latest_rate_date,
             cached_rates_count: fx_stats.cached_rates_count,
             has_fallback_conversions,
+            has_foreign_currencies,
         },
     })
 }

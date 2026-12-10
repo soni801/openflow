@@ -771,6 +771,7 @@ export interface FxStatusSummary {
   latest_rate_date: string | null;
   cached_rates_count: number;
   has_fallback_conversions: boolean;
+  has_foreign_currencies?: boolean;
 }
 
 export interface RecurringSummary {

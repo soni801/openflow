@@ -129,6 +129,29 @@ const REVIEW_PILLS: { value: ReviewFilter; label: string }[] = [
   { value: 'needs_review', label: 'Needs Review' },
 ];
 
+function toLocalIsoDate(date: Date): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function getDatePresets(): { label: string; dateFrom: string; dateTo: string }[] {
+  const now = new Date();
+  const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+  const yearStart = new Date(now.getFullYear(), 0, 1);
+  const last30 = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 29);
+  const last90 = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 89);
+
+  return [
+    { label: 'All time', dateFrom: '', dateTo: '' },
+    { label: 'This month', dateFrom: toLocalIsoDate(monthStart), dateTo: '' },
+    { label: 'Last 30 days', dateFrom: toLocalIsoDate(last30), dateTo: '' },
+    { label: 'Last 90 days', dateFrom: toLocalIsoDate(last90), dateTo: '' },
+    { label: 'This year', dateFrom: toLocalIsoDate(yearStart), dateTo: '' },
+  ];
+}
+
 function getStatusPillClass(status: string): string {
   switch (status.toLowerCase()) {
     case 'pending':
@@ -1716,6 +1739,35 @@ export function TransactionsTab({ canWrite = true }: { canWrite?: boolean }) {
 
         <div className="mt-3 flex flex-wrap items-end justify-between gap-3">
           <div className="flex flex-wrap items-end gap-3">
+            <div>
+              <span className="mb-1 block text-xs font-medium text-slate-400">
+                Period
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {getDatePresets().map((preset) => {
+                  const isActive =
+                    dateFrom === preset.dateFrom && dateTo === preset.dateTo;
+                  return (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => {
+                        setDateFrom(preset.dateFrom);
+                        setDateTo(preset.dateTo);
+                      }}
+                      className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                        isActive
+                          ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                          : 'border-slate-700/80 bg-slate-950/70 text-slate-400 hover:border-slate-600 hover:text-slate-200'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             <div className="w-40">
               <label
                 htmlFor="tx-date-from"
