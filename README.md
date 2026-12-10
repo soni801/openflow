@@ -1,6 +1,30 @@
-# OpenFlow
+<div align="center">
+  <img src="frontend/public/icon.svg" alt="OpenFlow logo" width="72" height="72" />
+  <h1>OpenFlow</h1>
+  <p>
+    Self-hosted, containerized, multi-user personal budgeting platform built around Open Banking (<strong>Enable Banking</strong>), local-first automatic categorization, 50/30/20 + Safe-to-Spend budgeting, multi-currency FX conversion, and first-class REST API + MCP access.
+  </p>
 
-Self-hosted, containerized, multi-user personal budgeting platform built around Open Banking (**Enable Banking**), local-first automatic categorization, income-based percentage budgeting (50/30/20 + Safe-to-Spend), multi-currency FX conversion, and first-class REST API + MCP access.
+  <p>
+    <img src="https://img.shields.io/badge/version-v0.4.0-10b981?style=flat-square" alt="Version v0.4.0" />
+    <img src="https://img.shields.io/badge/backend-Rust%20%2F%20Axum-f97316?style=flat-square" alt="Backend Rust / Axum" />
+    <img src="https://img.shields.io/badge/frontend-React%20%2F%20TypeScript-38bdf8?style=flat-square" alt="Frontend React / TypeScript" />
+    <img src="https://img.shields.io/badge/database-PostgreSQL%2017-6366f1?style=flat-square" alt="PostgreSQL 17" />
+    <img src="https://img.shields.io/badge/API-OpenAPI%203.1%20%26%20MCP-a855f7?style=flat-square" alt="OpenAPI 3.1 & MCP" />
+  </p>
+
+  <p>
+    <a href="#key-features">Features</a> ·
+    <a href="#screenshots">Screenshots</a> ·
+    <a href="#quick-start-local-via-docker-compose">Quick Start</a> ·
+    <a href="#production-deployment-https--reverse-proxy">Deployment</a> ·
+    <a href="#mcp-server-mcp">MCP Server</a>
+  </p>
+</div>
+
+<p align="center">
+  <img src="docs/screenshots/overview.png" alt="OpenFlow Overview Dashboard" width="100%" />
+</p>
 
 See [SPEC.md](SPEC.md) for the full architecture and domain specification.
 
@@ -12,6 +36,37 @@ See [SPEC.md](SPEC.md) for the full architecture and domain specification.
 - **REST API & MCP Server:** OpenAPI 3.1 REST API (`/api/v1/*`) and Streamable HTTP MCP server (`/mcp`) with scoped Personal Access Tokens (PATs) and idempotency support.
 - **Offline-Capable PWA:** Installable web app with Workbox caching for read-only views.
 - **Account Security:** Argon2id password hashing, TOTP two-factor authentication (2FA) with one-time recovery codes, active session management, CSRF origin protection, rate limiting, and audit logging.
+
+---
+
+## Screenshots
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/budget.png" alt="50/30/20 Budget & Safe-to-Spend" width="100%" />
+      <br />
+      <sub><strong>Budget &amp; Safe-to-Spend</strong> — Cycle caps, liquidity buffer, and 50/30/20 allocation arc</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/transactions.png" alt="Transactions & Quick Date Filters" width="100%" />
+      <br />
+      <sub><strong>Transactions</strong> — Quick date presets, inline category icons, and recurring badges</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/health.png" alt="Financial Health Score & Insights" width="100%" />
+      <br />
+      <sub><strong>Financial Health</strong> — Transparent 0–100 score across savings, runway, and budget discipline</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/rules.png" alt="Rules & Custom Categories" width="100%" />
+      <br />
+      <sub><strong>Categories &amp; Rules</strong> — Deterministic matching rules and customizable category icons</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
@@ -129,9 +184,11 @@ SQLx database migrations in `backend/migrations/` run automatically on container
 
 ### 5. Review Legal Documents (`/privacy` & `/terms`)
 
-> **Important:** The built-in `/privacy` and `/terms` templates are written specifically for **private, non-commercial self-hosting under Norwegian law and EU/EEA GDPR** (referencing Norwegian `ekomloven`, `vergemålsloven`, and `Datatilsynet`).
->
-> If you deploy OpenFlow **outside Norway or the EU/EEA**, or for **commercial use**, you must review and replace the built-in templates with your own legal documents. You can override them without rebuilding the Docker image in two ways (set either `*_FILE` or `*_URL`, not both):
+> [!WARNING]
+> **Built-in legal templates are tailored to Norway / EU-EEA only.**
+> The default `/privacy` and `/terms` pages are written for private, non-commercial self-hosting under Norwegian law and EU/EEA GDPR (referencing Norwegian `ekomloven`, `vergemålsloven`, and `Datatilsynet`). If you deploy OpenFlow outside Norway or the EU/EEA, or for commercial use, you must review and replace them with your own legal documents.
+
+You can override the built-in templates without rebuilding the Docker image in two ways (set either `*_FILE` or `*_URL`, not both):
 
 - **Mount custom Markdown files** (`PRIVACY_POLICY_FILE` / `TERMS_FILE`, UTF-8, max 256 KiB):
 
