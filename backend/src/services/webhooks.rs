@@ -278,7 +278,10 @@ async fn deliver_webhook_once(
     let resp = client
         .post(url.as_str())
         .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .header(reqwest::header::USER_AGENT, "OpenFlow-Webhook/0.3.0")
+        .header(
+            reqwest::header::USER_AGENT,
+            concat!("OpenFlow-Webhook/", env!("CARGO_PKG_VERSION")),
+        )
         .header("X-OpenFlow-Event", event)
         .header("X-OpenFlow-Delivery", delivery_id.to_string())
         .header("X-OpenFlow-Timestamp", timestamp.to_string())

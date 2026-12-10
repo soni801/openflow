@@ -4,6 +4,22 @@ All notable changes to OpenFlow are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.1] - 2026-12-09
+
+### Added
+- **Self-Service Account Deletion**: Delete your account and all associated financial data directly from *Settings → Profile* with password and 2FA verification.
+- **Privacy Policy & Terms of Service**: Rewritten GDPR-compliant `/privacy` policy and `/terms` service agreement, explicit Art. 9 bank-link consent, and invitation privacy notices.
+- **Plain-Language Activity & Access Log**: Redesigned *Settings → Activity & Access* with human-readable descriptions, friendly filters, relative timestamps, and clean detail rows.
+- **Gradual Chart & Page-Load Animations**: Budget semi-donut arcs and health score rings sweep in smoothly on load, paired with staggered section entrances.
+
+### Changed
+- **Automatic Audit Log Retention**: Old activity and access logs are pruned automatically on a configurable schedule, and financial API responses are no longer cached on disk in browser storage.
+- **Floating Rule Notifications**: Rule creation notices now appear as floating bottom-right toasts so creating or approving rules never shifts the transactions table.
+- **Smooth Modal Exit & Collapsible Transitions**: Popups, rule proposal banners, and expandable panels now animate smoothly both when opening and closing.
+
+### Fixed
+- **Rounded Budget Arc Caps & Even Padding**: Switched the dual-arc budget chart to concentric rounded caps with inset endpoints so inner and outer arcs keep even spacing on all sides.
+
 ## [0.3.0] - 2026-12-09
 
 ### Added

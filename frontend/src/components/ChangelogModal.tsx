@@ -282,7 +282,7 @@ export function ChangelogModal({ open, onClose }: ChangelogModalProps) {
             <p className="text-xs text-slate-400">
               Current version:{' '}
               <span className="font-mono text-emerald-300">
-                v{changelogQuery.data?.version ?? '0.3.0'}
+                v{changelogQuery.data?.version ?? '0.3.1'}
               </span>
             </p>
           </div>
