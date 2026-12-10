@@ -302,7 +302,7 @@ export function DashboardShell({
     authConfigQuery.data?.privacy_policy_url?.trim() || null;
   const externalTermsUrl = authConfigQuery.data?.terms_url?.trim() || null;
 
-  const appVersion = healthQuery.data?.version ?? '0.3.1';
+  const appVersion = healthQuery.data?.version ?? '0.4.0';
 
   return (
     <div className="flex min-h-screen flex-col bg-slate-950 text-slate-100">

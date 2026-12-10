@@ -138,7 +138,7 @@ mod tests {
     fn parses_embedded_changelog() {
         let releases = parse_changelog_releases(CHANGELOG_MD);
         assert!(releases.len() >= 2);
-        assert_eq!(releases[0].version, "0.3.1");
+        assert_eq!(releases[0].version, "0.4.0");
         assert!(!releases[0].sections.is_empty());
         assert!(releases.iter().any(|r| r.version == "0.1.0"));
     }

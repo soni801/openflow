@@ -4,6 +4,23 @@ All notable changes to OpenFlow are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.4.0] - 2026-12-10
+
+### Added
+- **Admin Role Management**: Administrators can now promote other users to admin or remove admin access directly from the Admin Console, with safeguards preventing removal of the last admin.
+- **Configurable Password Policy & Live Strength Meter**: Admins can set custom password requirements for the instance, and all password forms now give real-time requirement feedback as you type.
+- **Email Address Changes & Verified Account Deletion**: Change your account email via a verification link, and confirm account deletion with a 6-digit email code when mail is configured.
+- **Transaction Date Quick Filters**: Filter transactions in one click with *This month*, *Last 30 days*, *Last 90 days*, *This year*, and *All time* presets.
+- **Custom Legal Document Support**: Self-hosters outside Norway/EU or running commercial instances can provide their own Markdown file or external URL for `/privacy` and `/terms`.
+
+### Changed
+- **Cleaner Budget Legend & Color Pickers**: Redesigned the budget arc legend so bucket names never clip, replaced native color inputs with clean swatch buttons, and hid exchange rate controls when all accounts share one currency.
+
+### Fixed
+- **Balance Chart Account Switcher**: Selecting an individual account in *Balance Over Time* now keeps all other accounts visible in the dropdown.
+- **Bank Disconnect & Account Cleanup**: Disconnecting a bank while deleting imported transactions now also removes synced accounts, and deleting an account logs you out cleanly.
+- **Progress Bars, Footer Icons & Browser Detection**: Fixed stretched rounded corners on budget progress bars, added the missing *Terms* footer icon, unified Overview header buttons, and added Ladybird browser detection in Active Sessions.
+
 ## [0.3.1] - 2026-12-09
 
 ### Added
