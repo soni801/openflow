@@ -3,6 +3,8 @@ import { Loader2, Wallet } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { AuthView } from './components/AuthView';
 import { DashboardShell } from './components/DashboardShell';
+import { PrivacyPolicyPage } from './components/PrivacyPolicy';
+import { TermsOfServicePage } from './components/TermsOfService';
 import { ApiError, type AuthUserResponse, api } from './lib/api';
 import { getErrorMessage } from './lib/format';
 
@@ -32,6 +34,14 @@ function readInitialEmailTokens(): InitialEmailTokens {
 
 export function App() {
   const queryClient = useQueryClient();
+  const [legalRoute, setLegalRoute] = useState<'privacy' | 'terms' | null>(
+    () => {
+      if (typeof window === 'undefined') return null;
+      if (window.location.pathname === '/privacy') return 'privacy';
+      if (window.location.pathname === '/terms') return 'terms';
+      return null;
+    },
+  );
   const [initialTokens] = useState<InitialEmailTokens>(readInitialEmailTokens);
   const [verifyToken, setVerifyToken] = useState<string | null>(
     initialTokens.verifyToken,
@@ -47,6 +57,22 @@ export function App() {
     message: string;
   } | null>(null);
   const verifiedTokenRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    function handlePopState() {
+      if (window.location.pathname === '/privacy') setLegalRoute('privacy');
+      else if (window.location.pathname === '/terms') setLegalRoute('terms');
+      else setLegalRoute(null);
+    }
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  function navigateHome() {
+    window.history.pushState({}, '', '/');
+    setLegalRoute(null);
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }
 
   const meQuery = useQuery({
     queryKey: ['auth', 'me'],
@@ -109,12 +135,22 @@ export function App() {
 
   function handleAuthenticated(authenticatedUser: AuthUserResponse) {
     queryClient.setQueryData(['auth', 'me'], authenticatedUser);
+    void queryClient.invalidateQueries({ queryKey: ['auth', 'config'] });
   }
 
   function handleSignedOut() {
     queryClient.setQueryData(['auth', 'me'], null);
     queryClient.removeQueries({ queryKey: ['tokens'] });
     queryClient.removeQueries({ queryKey: ['admin', 'invitations'] });
+    void queryClient.invalidateQueries({ queryKey: ['auth', 'config'] });
+  }
+
+  if (legalRoute === 'privacy') {
+    return <PrivacyPolicyPage onBack={navigateHome} />;
+  }
+
+  if (legalRoute === 'terms') {
+    return <TermsOfServicePage onBack={navigateHome} />;
   }
 
   if (meQuery.isLoading) {

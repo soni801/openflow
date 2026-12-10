@@ -18,6 +18,8 @@ import {
   type InvitationPreviewResponse,
   api,
 } from '../lib/api';
+import { navigateToPrivacy } from './PrivacyPolicy';
+import { navigateToTerms } from './TermsOfService';
 
 type AuthMode =
   | 'signin'
@@ -83,6 +85,7 @@ export function AuthView({
   const [confirmInvitePassword, setConfirmInvitePassword] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [baseCurrency, setBaseCurrency] = useState('NOK');
+  const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [requiresTotp, setRequiresTotp] = useState(false);
   const [useRecoveryCode, setUseRecoveryCode] = useState(false);
   const [totpCode, setTotpCode] = useState('');
@@ -366,6 +369,12 @@ export function AuthView({
         setClientError('Passwords do not match.');
         return;
       }
+      if (!acceptedTerms) {
+        setClientError(
+          'Please confirm that you are at least 18 years old and agree to the Terms of Service.',
+        );
+        return;
+      }
       acceptInvitationMutation.mutate({
         token: initialInviteToken,
         display_name: trimmedInviteName,
@@ -427,6 +436,13 @@ export function AuthView({
 
     if (password.length < 10) {
       setClientError('Password must be at least 10 characters long.');
+      return;
+    }
+
+    if (!acceptedTerms) {
+      setClientError(
+        'Please confirm that you are at least 18 years old and agree to the Terms of Service.',
+      );
       return;
     }
 
@@ -731,9 +747,41 @@ export function AuthView({
                     </div>
                   )}
 
+                  {mode === 'register' && (
+                    <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-slate-800/80 bg-slate-950/60 p-3 text-xs leading-relaxed text-slate-300">
+                      <input
+                        type="checkbox"
+                        checked={acceptedTerms}
+                        onChange={(e) => setAcceptedTerms(e.target.checked)}
+                        disabled={isPending}
+                        className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-600 bg-slate-900 accent-emerald-500"
+                      />
+                      <span>
+                        I confirm that I am at least 18 years old and agree to
+                        the{' '}
+                        <a
+                          href="/terms"
+                          onClick={navigateToTerms}
+                          className="text-emerald-300 underline decoration-emerald-500/40 underline-offset-2 hover:text-emerald-200"
+                        >
+                          Terms of Service
+                        </a>
+                        . (
+                        <a
+                          href="/privacy"
+                          onClick={navigateToPrivacy}
+                          className="text-slate-300 underline decoration-slate-600 underline-offset-2 hover:text-white"
+                        >
+                          Read the Privacy Policy
+                        </a>
+                        )
+                      </span>
+                    </label>
+                  )}
+
                   <button
                     type="submit"
-                    disabled={isPending}
+                    disabled={isPending || (mode === 'register' && !acceptedTerms)}
                     className="mt-2 flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-emerald-400 focus:outline-none focus:ring-2 focus:ring-emerald-400/40 disabled:cursor-not-allowed disabled:opacity-60"
                   >
                     {isPending ? (
@@ -1011,9 +1059,38 @@ export function AuthView({
                     </select>
                   </div>
 
+                  <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-slate-800/80 bg-slate-950/60 p-3 text-xs leading-relaxed text-slate-300">
+                    <input
+                      type="checkbox"
+                      checked={acceptedTerms}
+                      onChange={(e) => setAcceptedTerms(e.target.checked)}
+                      disabled={isPending}
+                      className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-600 bg-slate-900 accent-emerald-500"
+                    />
+                    <span>
+                      I confirm that I am at least 18 years old and agree to the{' '}
+                      <a
+                        href="/terms"
+                        onClick={navigateToTerms}
+                        className="text-emerald-300 underline decoration-emerald-500/40 underline-offset-2 hover:text-emerald-200"
+                      >
+                        Terms of Service
+                      </a>
+                      . (
+                      <a
+                        href="/privacy"
+                        onClick={navigateToPrivacy}
+                        className="text-slate-300 underline decoration-slate-600 underline-offset-2 hover:text-white"
+                      >
+                        Read the Privacy Policy
+                      </a>
+                      )
+                    </span>
+                  </label>
+
                   <button
                     type="submit"
-                    disabled={isPending}
+                    disabled={isPending || !acceptedTerms}
                     className="mt-2 flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-emerald-400 focus:outline-none focus:ring-2 focus:ring-emerald-400/40 disabled:cursor-not-allowed disabled:opacity-60"
                   >
                     {acceptInvitationMutation.isPending ? (
@@ -1151,9 +1228,41 @@ export function AuthView({
                     </div>
                   )}
 
+                  {mode === 'register' && (
+                    <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-slate-800/80 bg-slate-950/60 p-3 text-xs leading-relaxed text-slate-300">
+                      <input
+                        type="checkbox"
+                        checked={acceptedTerms}
+                        onChange={(e) => setAcceptedTerms(e.target.checked)}
+                        disabled={isPending}
+                        className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-600 bg-slate-900 accent-emerald-500"
+                      />
+                      <span>
+                        I confirm that I am at least 18 years old and agree to
+                        the{' '}
+                        <a
+                          href="/terms"
+                          onClick={navigateToTerms}
+                          className="text-emerald-300 underline decoration-emerald-500/40 underline-offset-2 hover:text-emerald-200"
+                        >
+                          Terms of Service
+                        </a>
+                        . (
+                        <a
+                          href="/privacy"
+                          onClick={navigateToPrivacy}
+                          className="text-slate-300 underline decoration-slate-600 underline-offset-2 hover:text-white"
+                        >
+                          Read the Privacy Policy
+                        </a>
+                        )
+                      </span>
+                    </label>
+                  )}
+
                   <button
                     type="submit"
-                    disabled={isPending}
+                    disabled={isPending || (mode === 'register' && !acceptedTerms)}
                     className="mt-2 flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-emerald-400 focus:outline-none focus:ring-2 focus:ring-emerald-400/40 disabled:cursor-not-allowed disabled:opacity-60"
                   >
                     {isPending ? (
@@ -1186,9 +1295,25 @@ export function AuthView({
           )}
         </div>
 
-        <div className="mt-6 flex items-center justify-center gap-2 text-xs text-slate-500">
+        <div className="mt-6 flex flex-wrap items-center justify-center gap-2 text-xs text-slate-500">
           <ShieldCheck className="h-3.5 w-3.5 text-emerald-500/80" />
           <span>Local-first encryption • HTTP-only session cookies</span>
+          <span>•</span>
+          <a
+            href="/privacy"
+            onClick={navigateToPrivacy}
+            className="text-slate-400 underline decoration-slate-700 underline-offset-2 transition hover:text-emerald-300 hover:decoration-emerald-400/50"
+          >
+            Privacy Policy
+          </a>
+          <span>•</span>
+          <a
+            href="/terms"
+            onClick={navigateToTerms}
+            className="text-slate-400 underline decoration-slate-700 underline-offset-2 transition hover:text-emerald-300 hover:decoration-emerald-400/50"
+          >
+            Terms
+          </a>
         </div>
       </div>
     </div>

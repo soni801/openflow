@@ -21,6 +21,7 @@ import {
   PieChart,
   Settings,
   Shield,
+  ShieldCheck,
   Tags,
   Users,
   Wallet,
@@ -40,7 +41,9 @@ import { BudgetTab } from './BudgetTab';
 import { ChangelogModal } from './ChangelogModal';
 import { HealthTab } from './HealthTab';
 import { OverviewTab } from './OverviewTab';
+import { navigateToPrivacy } from './PrivacyPolicy';
 import { RulesTab } from './RulesTab';
+import { navigateToTerms } from './TermsOfService';
 import { SettingsTab } from './SettingsTab';
 import { TransactionsTab } from './TransactionsTab';
 import { UserAvatar } from './UserAvatar';
@@ -836,6 +839,21 @@ export function DashboardShell({
               <BookOpen className="h-3.5 w-3.5" />
               <span>API Docs</span>
             </a>
+            <a
+              href="/privacy"
+              onClick={navigateToPrivacy}
+              className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-slate-400 transition hover:bg-slate-900 hover:text-emerald-300"
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+              <span>Privacy Policy</span>
+            </a>
+            <a
+              href="/terms"
+              onClick={navigateToTerms}
+              className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-slate-400 transition hover:bg-slate-900 hover:text-emerald-300"
+            >
+              <span>Terms</span>
+            </a>
             <button
               type="button"
               onClick={() => setChangelogOpen(true)}
@@ -848,9 +866,10 @@ export function DashboardShell({
         </div>
       </footer>
 
-      {changelogOpen && (
-        <ChangelogModal onClose={() => setChangelogOpen(false)} />
-      )}
+      <ChangelogModal
+        open={changelogOpen}
+        onClose={() => setChangelogOpen(false)}
+      />
     </div>
   );
 }
