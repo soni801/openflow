@@ -1265,6 +1265,15 @@ pub async fn reset_password(
         .await?
         .rows_affected();
 
+    // A reset is account recovery: an attacker may have minted long-lived API tokens.
+    let revoked_tokens = sqlx::query(
+        "UPDATE api_tokens SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL",
+    )
+    .bind(user_id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+
     sqlx::query(
         r#"
         INSERT INTO audit_logs (user_id, actor_type, actor_id, action, entity_type, entity_id, diff)
@@ -1272,7 +1281,7 @@ pub async fn reset_password(
         "#,
     )
     .bind(user_id)
-    .bind(serde_json::json!({ "revoked_sessions": revoked }))
+    .bind(serde_json::json!({ "revoked_sessions": revoked, "revoked_api_tokens": revoked_tokens }))
     .execute(&mut *tx)
     .await?;
 

@@ -707,6 +707,7 @@ struct DeleteAccountAuthRow {
     is_admin: bool,
     totp_enabled: bool,
     totp_secret_encrypted: Option<String>,
+    totp_last_used_step: Option<i64>,
 }
 
 #[utoipa::path(
@@ -827,7 +828,8 @@ pub async fn delete_account(
 
     let user_row = sqlx::query_as::<_, DeleteAccountAuthRow>(
         r#"
-        SELECT email, display_name, password_hash, is_admin, totp_enabled, totp_secret_encrypted
+        SELECT email, display_name, password_hash, is_admin, totp_enabled, totp_secret_encrypted,
+               totp_last_used_step
         FROM users
         WHERE id = $1
         "#,
@@ -861,7 +863,28 @@ pub async fn delete_account(
                 AppError::Internal("2FA is enabled but secret is missing.".to_string())
             })?;
             let secret = decrypt_secret(&state.config.encryption_key, encrypted_secret)?;
-            if verify_totp_code(&secret, code, Utc::now().timestamp(), None).is_none() {
+            let Some(matched_step) = verify_totp_code(
+                &secret,
+                code,
+                Utc::now().timestamp(),
+                user_row.totp_last_used_step,
+            ) else {
+                return Err(AppError::Unauthorized);
+            };
+            // Same replay protection as sign-in: each 30-second code is accepted only once.
+            let updated = sqlx::query(
+                r#"
+                UPDATE users
+                SET totp_last_used_step = $2
+                WHERE id = $1
+                  AND (totp_last_used_step IS NULL OR totp_last_used_step < $2)
+                "#,
+            )
+            .bind(auth.user_id)
+            .bind(matched_step)
+            .execute(&state.db)
+            .await?;
+            if updated.rows_affected() != 1 {
                 return Err(AppError::Unauthorized);
             }
         } else if let Some(rc) = recovery_code {

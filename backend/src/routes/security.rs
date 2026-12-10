@@ -573,13 +573,25 @@ pub async fn confirm_totp(
 
     let recovery_codes = insert_recovery_codes(&mut tx, auth.user_id).await?;
 
+    // Sessions created before 2FA was enabled never passed a second factor.
+    let revoked_others = match auth.session_id {
+        Some(current_sid) => sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND id <> $2")
+            .bind(auth.user_id)
+            .bind(current_sid)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected(),
+        None => 0,
+    };
+
     sqlx::query(
         r#"
         INSERT INTO audit_logs (user_id, actor_type, actor_id, action, entity_type, entity_id, diff)
-        VALUES ($1, 'user', $1, 'security.totp_enabled', 'user', $1, '{}'::jsonb)
+        VALUES ($1, 'user', $1, 'security.totp_enabled', 'user', $1, $2)
         "#,
     )
     .bind(auth.user_id)
+    .bind(serde_json::json!({ "revoked_other_sessions": revoked_others }))
     .execute(&mut *tx)
     .await?;
 
