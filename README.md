@@ -6,7 +6,7 @@
   </p>
 
   <p>
-    <img src="https://img.shields.io/badge/version-v0.4.0-10b981?style=flat-square" alt="Version v0.4.0" />
+    <img src="https://img.shields.io/badge/version-v0.4.1-10b981?style=flat-square" alt="Version v0.4.1" />
     <img src="https://img.shields.io/badge/backend-Rust%20%2F%20Axum-f97316?style=flat-square" alt="Backend Rust / Axum" />
     <img src="https://img.shields.io/badge/frontend-React%20%2F%20TypeScript-38bdf8?style=flat-square" alt="Frontend React / TypeScript" />
     <img src="https://img.shields.io/badge/database-PostgreSQL%2017-6366f1?style=flat-square" alt="PostgreSQL 17" />
@@ -134,7 +134,7 @@ REQUIRE_EMAIL_VERIFICATION=true
 ```
 
 > [!CAUTION]
-> **Back up `APP_ENCRYPTION_KEY` securely.** OpenFlow uses it (AES-256-GCM) to encrypt Enable Banking session tokens and user TOTP secrets at rest. If you lose this key, encrypted bank connections and 2FA secrets cannot be recovered.
+> **Back up `APP_ENCRYPTION_KEY` securely.** OpenFlow uses it (AES-256-GCM, bound to the owning user and purpose) to encrypt Enable Banking session tokens, user TOTP secrets, and webhook signing secrets at rest. If you lose this key, encrypted bank connections, 2FA secrets, and webhooks cannot be recovered.
 
 > [!NOTE]
 > **Built-in startup safety checks:** When `COOKIE_SECURE=true` or `PUBLIC_BASE_URL` starts with `https://`, the server refuses to boot if `APP_ENCRYPTION_KEY` is still the example dev key (or a repeated byte), or if the database still uses the dev password. An `https://` `PUBLIC_BASE_URL` always enables `Secure` cookies and HSTS, even if `COOKIE_SECURE` is unset.
@@ -267,11 +267,11 @@ You can override the built-in templates without rebuilding the Docker image in t
 Manage account security in the **Security** tab after signing in:
 
 - **Two-Factor Authentication (TOTP):** Standard RFC 6238 HMAC-SHA1 (6 digits, 30s period) via QR code or manual Base32 secret, with replay protection (`totp_last_used_step`) and **8 single-use recovery codes** (`XXXX-XXXX`).
-- **Email Verification & Password Reset (Optional SMTP):** When `SMTP_HOST` is configured, new registrations receive a 24-hour verification link (`/?verify_email=...`) and users can request a 30-minute password reset link (`/?reset_password=...`) from the Sign In screen. Resetting a password revokes all active sessions while keeping any configured 2FA enabled.
+- **Email Verification & Password Reset (Optional SMTP):** When `SMTP_HOST` is configured, new registrations receive a 24-hour verification link (`/?verify_email=...`) and users can request a 30-minute password reset link (`/?reset_password=...`) from the Sign In screen. Resetting a password revokes all active sessions and personal access tokens while keeping any configured 2FA enabled.
 - **Admin Role & User Invitations:** The first registered user is automatically granted `is_admin = true`. Admins can create, inspect, and revoke single-use, email-bound invitations (`Security → User Invitations`), allowing invited users to register via `/?invite=...` even when `ALLOW_REGISTRATION=false`. Invited accounts have their email automatically marked verified.
 - **Password Management:** Argon2id password hashing (10–128 characters) with option to sign out all other active sessions on password change.
 - **Active Sessions:** Inspect active browser/device sessions (`User-Agent`, IP address, created/last-seen/expiry timestamps) and revoke individual sessions, all other sessions, or all sessions.
-- **Hardening Built In:** HTTP-only `SameSite=Lax` cookies, CSRF `Origin` / `Sec-Fetch-Site` validation on cookie-authenticated mutations (plus `Origin` DNS-rebinding protection on `/mcp`), sliding-window rate limiting on login and registration, strict CSP/security headers, and `audit_logs` tracking.
+- **Hardening Built In:** HTTP-only `SameSite=Lax` cookies, CSRF `Origin` / `Sec-Fetch-Site` validation on cookie-authenticated mutations (plus `Origin` DNS-rebinding protection on `/mcp`), sliding-window rate limiting on login, registration, and password re-checks, strict CSP/security headers, and `audit_logs` tracking.
 
 ### Emergency Self-Hosted 2FA Reset
 

@@ -4,6 +4,24 @@ All notable changes to OpenFlow are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.4.1] - 2026-12-10
+
+### Fixed
+- **Safer Defaults for New Installs**: Public sign-up is now off by default, while the very first admin account can still register on a fresh install.
+- **Rate Limits Can No Longer Be Bypassed**: Login and sign-up limits now use the real visitor address behind a reverse proxy instead of a value the visitor can fake.
+- **Stronger Webhook Protection**: Webhooks can no longer be tricked into reaching services on your private network, and delivery logs no longer reveal network details.
+- **Stolen Access Is Cut Off**: Resetting your password now also revokes all API tokens, and turning on two-factor authentication signs out your other devices.
+- **Secure Cookies on HTTPS**: Instances served over `https://` now always use secure session cookies and HSTS, even if the cookie setting was left off.
+- **Limits on Password Re-Checks**: Repeated wrong passwords when changing security settings or deleting your account are now rate-limited.
+- **Private Security History in Shared Workspaces**: People you share a workspace with now only see finance activity, not your sign-ins, password, or email changes.
+- **Clearer, Safer Bank Connection Errors**: Bank connection errors now show fixed messages, so a crafted link can no longer make the app display misleading text.
+- **Faster, Safer Categorization Rules**: Rule patterns are now cached and size-limited, so very large rules can no longer slow down the server.
+- **Safer Docker Setup**: The app port is now only reachable from the host itself by default, and the stack refuses to start without its own passwords and encryption key.
+- **Private Backups**: Database backups are now readable only by the user who created them.
+- **Encrypted Secrets Locked to Their Owner**: Stored two-factor secrets, bank sessions, and webhook keys are now cryptographically tied to their account and purpose, so they cannot be moved to another account.
+- **Email Security Update**: Updated the email library to fix several reported email injection issues.
+- **Smaller Fixes**: Two-factor codes can no longer be reused when deleting an account, the public health check no longer reveals database errors, API responses are no longer cached by browsers, and the last administrator can no longer be removed by two admins at once.
+
 ## [0.4.0] - 2026-12-10
 
 ### Added
