@@ -76,6 +76,7 @@ pub fn build_router(state: AppState) -> Router {
         .routes(routes!(health::health_check))
         .routes(routes!(health::get_changelog))
         .routes(routes!(auth::auth_config))
+        .routes(routes!(auth::legal_documents))
         .routes(routes!(auth::register))
         .routes(routes!(auth::login))
         .routes(routes!(auth::logout))
@@ -170,13 +171,31 @@ pub fn build_router(state: AppState) -> Router {
     }
     let mut rest_and_spa = rest_and_spa.with_state(state.clone());
 
+    if let Some(ref privacy_url) = state.config.privacy_policy_url {
+        let target = privacy_url.clone();
+        rest_and_spa = rest_and_spa.route(
+            "/privacy",
+            axum::routing::get(move || async move { axum::response::Redirect::temporary(&target) }),
+        );
+    }
+    if let Some(ref terms_url) = state.config.terms_url {
+        let target = terms_url.clone();
+        rest_and_spa = rest_and_spa.route(
+            "/terms",
+            axum::routing::get(move || async move { axum::response::Redirect::temporary(&target) }),
+        );
+    }
+
     if static_dir.exists() {
         let index_html = static_dir.join("index.html");
         let spa_service = ServeDir::new(&static_dir).not_found_service(ServeFile::new(index_html.clone()));
-        rest_and_spa = rest_and_spa
-            .route_service("/privacy", ServeFile::new(index_html.clone()))
-            .route_service("/terms", ServeFile::new(index_html))
-            .fallback_service(spa_service);
+        if state.config.privacy_policy_url.is_none() {
+            rest_and_spa = rest_and_spa.route_service("/privacy", ServeFile::new(index_html.clone()));
+        }
+        if state.config.terms_url.is_none() {
+            rest_and_spa = rest_and_spa.route_service("/terms", ServeFile::new(index_html));
+        }
+        rest_and_spa = rest_and_spa.fallback_service(spa_service);
     }
 
     let cors_origins: Vec<HeaderValue> = state

@@ -97,11 +97,23 @@ pub struct AuthConfigResponse {
     pub enable_banking_gdpr_role: String,
     pub privacy_policy_version: String,
     pub privacy_policy_updated_at: Option<String>,
+    pub privacy_policy_url: Option<String>,
+    pub has_custom_privacy_policy: bool,
     pub terms_version: String,
     pub terms_updated_at: Option<String>,
+    pub terms_url: Option<String>,
+    pub has_custom_terms: bool,
     pub terms_termination_notice_days: u32,
     pub consent_valid_days: i64,
     pub enable_banking_configured: bool,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct LegalDocumentsResponse {
+    pub privacy_markdown: Option<String>,
+    pub privacy_url: Option<String>,
+    pub terms_markdown: Option<String>,
+    pub terms_url: Option<String>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -334,8 +346,12 @@ pub(crate) fn build_auth_config_response(
         enable_banking_gdpr_role: config.enable_banking_gdpr_role.clone(),
         privacy_policy_version: config.privacy_policy_version.clone(),
         privacy_policy_updated_at: config.privacy_policy_updated_at.clone(),
+        privacy_policy_url: config.privacy_policy_url.clone(),
+        has_custom_privacy_policy: config.has_custom_privacy_policy(),
         terms_version: config.terms_version.clone(),
         terms_updated_at: config.terms_updated_at.clone(),
+        terms_url: config.terms_url.clone(),
+        has_custom_terms: config.terms_markdown.is_some() || config.terms_url.is_some(),
         terms_termination_notice_days: config.terms_termination_notice_days,
         consent_valid_days: config.consent_valid_days,
         enable_banking_configured: config.enable_banking_app_id.is_some()
@@ -377,6 +393,23 @@ pub async fn auth_config(
         state.mailer.is_some(),
         is_authenticated,
     ))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/legal/documents",
+    tag = "Auth",
+    responses(
+        (status = 200, description = "Custom legal documents and external URLs", body = LegalDocumentsResponse)
+    )
+)]
+pub async fn legal_documents(State(state): State<AppState>) -> Json<LegalDocumentsResponse> {
+    Json(LegalDocumentsResponse {
+        privacy_markdown: state.config.privacy_policy_markdown.clone(),
+        privacy_url: state.config.privacy_policy_url.clone(),
+        terms_markdown: state.config.terms_markdown.clone(),
+        terms_url: state.config.terms_url.clone(),
+    })
 }
 
 #[utoipa::path(
@@ -1150,8 +1183,12 @@ mod tests {
             enable_banking_gdpr_role: "controller".to_string(),
             privacy_policy_version: "1.0".to_string(),
             privacy_policy_updated_at: Some("2026-12-10".to_string()),
+            privacy_policy_markdown: None,
+            privacy_policy_url: None,
             terms_version: "1.0".to_string(),
             terms_updated_at: Some("2026-12-10".to_string()),
+            terms_markdown: None,
+            terms_url: None,
             terms_termination_notice_days: 14,
         }
     }
@@ -1179,5 +1216,26 @@ mod tests {
             authed.privacy_operator_org_number.as_deref(),
             Some("912 345 678")
         );
+    }
+
+    #[test]
+    fn auth_config_exposes_legal_override_metadata() {
+        let mut cfg = test_config();
+        let default_res = build_auth_config_response(&cfg, false, false);
+        assert_eq!(default_res.privacy_policy_url, None);
+        assert_eq!(default_res.terms_url, None);
+        assert!(!default_res.has_custom_privacy_policy);
+        assert!(!default_res.has_custom_terms);
+
+        cfg.privacy_policy_url = Some("https://legal.example.com/privacy".to_string());
+        cfg.terms_markdown = Some("# Custom Terms".to_string());
+        let custom_res = build_auth_config_response(&cfg, false, false);
+        assert_eq!(
+            custom_res.privacy_policy_url.as_deref(),
+            Some("https://legal.example.com/privacy")
+        );
+        assert_eq!(custom_res.terms_url, None);
+        assert!(custom_res.has_custom_privacy_policy);
+        assert!(custom_res.has_custom_terms);
     }
 }

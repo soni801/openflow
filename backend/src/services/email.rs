@@ -82,6 +82,7 @@ impl Mailer {
         to_email: &str,
         inviter_name: &str,
         operator_name: Option<&str>,
+        privacy_policy_url: Option<&str>,
         raw_token: &str,
         expires_in_days: i64,
     ) -> Result<(), AppError> {
@@ -89,6 +90,7 @@ impl Mailer {
             to_email,
             inviter_name,
             operator_name,
+            privacy_policy_url,
             raw_token,
             expires_in_days,
         )?;
@@ -223,6 +225,7 @@ If you did not request a password reset, you can ignore this email.\n"
         to_email: &str,
         inviter_name: &str,
         operator_name: Option<&str>,
+        privacy_policy_url: Option<&str>,
         raw_token: &str,
         expires_in_days: i64,
     ) -> Result<Message, AppError> {
@@ -230,7 +233,11 @@ If you did not request a password reset, you can ignore this email.\n"
             .parse()
             .map_err(|_| AppError::BadRequest("Invalid recipient email address.".to_string()))?;
         let link = build_action_link(&self.public_base_url, "invite", raw_token);
-        let privacy_url = format!("{}/privacy", self.public_base_url.trim_end_matches('/'));
+        let privacy_url = privacy_policy_url
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| format!("{}/privacy", self.public_base_url.trim_end_matches('/')));
         let operator_label = operator_name
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -368,6 +375,7 @@ mod tests {
                 "guest@example.com",
                 "Admin <Boss>",
                 Some("Ola Nordmann"),
+                None,
                 "of_inv_tok789",
                 7,
             )
@@ -383,6 +391,26 @@ mod tests {
         assert_eq!(
             invite_raw
                 .matches("https://budget.example.com/privacy")
+                .count(),
+            2
+        );
+
+        let custom_invite_msg = mailer
+            .build_invitation_message(
+                "guest@example.com",
+                "Admin",
+                None,
+                Some("https://legal.example.org/privacy"),
+                "of_inv_tok999",
+                7,
+            )
+            .unwrap();
+        let custom_invite_raw = String::from_utf8(custom_invite_msg.formatted())
+            .unwrap()
+            .replace("=\r\n", "");
+        assert_eq!(
+            custom_invite_raw
+                .matches("https://legal.example.org/privacy")
                 .count(),
             2
         );

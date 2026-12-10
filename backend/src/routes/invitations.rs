@@ -255,6 +255,7 @@ pub async fn create_invitation(
                 &email,
                 &auth.display_name,
                 state.config.privacy_operator_name.as_deref(),
+                state.config.privacy_policy_url.as_deref(),
                 &raw_token,
                 req.expires_in_days,
             )

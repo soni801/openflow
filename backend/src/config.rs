@@ -83,9 +83,43 @@ pub struct Config {
     pub enable_banking_gdpr_role: String,
     pub privacy_policy_version: String,
     pub privacy_policy_updated_at: Option<String>,
+    pub privacy_policy_markdown: Option<String>,
+    pub privacy_policy_url: Option<String>,
     pub terms_version: String,
     pub terms_updated_at: Option<String>,
+    pub terms_markdown: Option<String>,
+    pub terms_url: Option<String>,
     pub terms_termination_notice_days: u32,
+}
+
+const MAX_LEGAL_MARKDOWN_BYTES: u64 = 256 * 1024;
+
+fn validate_http_url(env_name: &str, raw: &str) -> Result<String, String> {
+    let parsed = Url::parse(raw)
+        .map_err(|e| format!("Invalid {env_name} URL '{raw}': {e}"))?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err(format!(
+            "Invalid {env_name} URL '{raw}': must use http:// or https:// with a valid host."
+        ));
+    }
+    Ok(raw.to_string())
+}
+
+fn load_legal_markdown_file(env_name: &str, path: &str) -> Result<String, String> {
+    let meta = std::fs::metadata(path)
+        .map_err(|e| format!("Failed to read {env_name} at '{path}': {e}"))?;
+    if meta.len() > MAX_LEGAL_MARKDOWN_BYTES {
+        return Err(format!(
+            "{env_name} at '{path}' exceeds maximum size of {} bytes.",
+            MAX_LEGAL_MARKDOWN_BYTES
+        ));
+    }
+    let content = std::fs::read_to_string(path)
+        .map_err(|e| format!("Failed to read {env_name} at '{path}' as UTF-8: {e}"))?;
+    if content.trim().is_empty() {
+        return Err(format!("{env_name} at '{path}' must not be empty."));
+    }
+    Ok(content)
 }
 
 fn optional_non_empty_env(name: &str) -> Option<String> {
@@ -298,9 +332,37 @@ impl Config {
         let privacy_policy_version = optional_non_empty_env("PRIVACY_POLICY_VERSION")
             .unwrap_or_else(|| "1.0".to_string());
         let privacy_policy_updated_at = optional_non_empty_env("PRIVACY_POLICY_UPDATED_AT");
+        let privacy_policy_file = optional_non_empty_env("PRIVACY_POLICY_FILE");
+        let privacy_policy_url_raw = optional_non_empty_env("PRIVACY_POLICY_URL");
+        if privacy_policy_file.is_some() && privacy_policy_url_raw.is_some() {
+            return Err("Set either PRIVACY_POLICY_FILE or PRIVACY_POLICY_URL, not both.".to_string());
+        }
+        let privacy_policy_markdown = privacy_policy_file
+            .as_deref()
+            .map(|path| load_legal_markdown_file("PRIVACY_POLICY_FILE", path))
+            .transpose()?;
+        let privacy_policy_url = privacy_policy_url_raw
+            .as_deref()
+            .map(|url| validate_http_url("PRIVACY_POLICY_URL", url))
+            .transpose()?;
+
         let terms_version = optional_non_empty_env("TERMS_VERSION")
             .unwrap_or_else(|| "1.0".to_string());
         let terms_updated_at = optional_non_empty_env("TERMS_UPDATED_AT");
+        let terms_file = optional_non_empty_env("TERMS_FILE");
+        let terms_url_raw = optional_non_empty_env("TERMS_URL");
+        if terms_file.is_some() && terms_url_raw.is_some() {
+            return Err("Set either TERMS_FILE or TERMS_URL, not both.".to_string());
+        }
+        let terms_markdown = terms_file
+            .as_deref()
+            .map(|path| load_legal_markdown_file("TERMS_FILE", path))
+            .transpose()?;
+        let terms_url = terms_url_raw
+            .as_deref()
+            .map(|url| validate_http_url("TERMS_URL", url))
+            .transpose()?;
+
         let terms_termination_notice_days =
             match optional_non_empty_env("TERMS_TERMINATION_NOTICE_DAYS") {
                 Some(raw) => raw
@@ -345,8 +407,12 @@ impl Config {
             enable_banking_gdpr_role,
             privacy_policy_version,
             privacy_policy_updated_at,
+            privacy_policy_markdown,
+            privacy_policy_url,
             terms_version,
             terms_updated_at,
+            terms_markdown,
+            terms_url,
             terms_termination_notice_days,
         };
         config.validate_security()?;
@@ -436,12 +502,21 @@ impl Config {
         Ok(())
     }
 
+    pub fn has_custom_privacy_policy(&self) -> bool {
+        self.privacy_policy_markdown.is_some() || self.privacy_policy_url.is_some()
+    }
+
     pub fn privacy_configuration_warnings(&self) -> Vec<String> {
         let mut warnings = Vec::new();
         let placeholder_tokens = ["demo", "example", "placeholder", "todo", "your name"];
+        let has_custom_privacy = self.has_custom_privacy_policy();
 
         match self.privacy_operator_name.as_deref() {
-            None => warnings.push("PRIVACY_OPERATOR_NAME is not configured.".to_string()),
+            None => {
+                if !has_custom_privacy {
+                    warnings.push("PRIVACY_OPERATOR_NAME is not configured.".to_string());
+                }
+            }
             Some(name) => {
                 let lower = name.to_ascii_lowercase();
                 if placeholder_tokens.iter().any(|tok| lower.contains(tok)) {
@@ -468,7 +543,11 @@ impl Config {
         }
 
         match self.privacy_contact_email.as_deref() {
-            None => warnings.push("PRIVACY_CONTACT_EMAIL is not configured.".to_string()),
+            None => {
+                if !has_custom_privacy {
+                    warnings.push("PRIVACY_CONTACT_EMAIL is not configured.".to_string());
+                }
+            }
             Some(email) => {
                 let lower = email.to_ascii_lowercase();
                 if lower.ends_with(".local")
@@ -517,7 +596,7 @@ impl Config {
             }
         }
 
-        if self.privacy_backup_retention_days.is_none() {
+        if !has_custom_privacy && self.privacy_backup_retention_days.is_none() {
             warnings.push("PRIVACY_BACKUP_RETENTION_DAYS is not configured.".to_string());
         }
         warnings
@@ -594,8 +673,24 @@ impl fmt::Debug for Config {
             .field("enable_banking_gdpr_role", &self.enable_banking_gdpr_role)
             .field("privacy_policy_version", &self.privacy_policy_version)
             .field("privacy_policy_updated_at", &self.privacy_policy_updated_at)
+            .field(
+                "privacy_policy_markdown",
+                &self
+                    .privacy_policy_markdown
+                    .as_ref()
+                    .map(|s| format!("<{} bytes>", s.len())),
+            )
+            .field("privacy_policy_url", &self.privacy_policy_url)
             .field("terms_version", &self.terms_version)
             .field("terms_updated_at", &self.terms_updated_at)
+            .field(
+                "terms_markdown",
+                &self
+                    .terms_markdown
+                    .as_ref()
+                    .map(|s| format!("<{} bytes>", s.len())),
+            )
+            .field("terms_url", &self.terms_url)
             .field("terms_termination_notice_days", &self.terms_termination_notice_days)
             .finish()
     }
@@ -644,8 +739,12 @@ mod tests {
             enable_banking_gdpr_role: "controller".to_string(),
             privacy_policy_version: "1.0".to_string(),
             privacy_policy_updated_at: None,
+            privacy_policy_markdown: None,
+            privacy_policy_url: None,
             terms_version: "1.0".to_string(),
             terms_updated_at: None,
+            terms_markdown: None,
+            terms_url: None,
             terms_termination_notice_days: 14,
         }
     }
@@ -759,5 +858,56 @@ mod tests {
 
         cfg.allow_registration = false;
         assert!(cfg.validate_security().is_ok());
+    }
+
+    #[test]
+    fn legal_url_and_file_helpers_validate_inputs() {
+        assert!(validate_http_url("PRIVACY_POLICY_URL", "javascript:alert(1)").is_err());
+        assert!(validate_http_url("PRIVACY_POLICY_URL", "ftp://example.com/privacy").is_err());
+        assert_eq!(
+            validate_http_url("PRIVACY_POLICY_URL", "https://example.com/privacy").unwrap(),
+            "https://example.com/privacy"
+        );
+
+        let dir = std::env::temp_dir();
+        let valid_path = dir.join(format!("openflow_legal_valid_{}.md", std::process::id()));
+        let empty_path = dir.join(format!("openflow_legal_empty_{}.md", std::process::id()));
+        let oversized_path = dir.join(format!("openflow_legal_big_{}.md", std::process::id()));
+        let missing_path = dir.join(format!("openflow_legal_missing_{}.md", std::process::id()));
+
+        std::fs::write(&valid_path, "# Privacy\n\nCustom policy.\n").unwrap();
+        std::fs::write(&empty_path, "   \n\t ").unwrap();
+        std::fs::write(&oversized_path, "a".repeat((MAX_LEGAL_MARKDOWN_BYTES as usize) + 1))
+            .unwrap();
+
+        assert_eq!(
+            load_legal_markdown_file("PRIVACY_POLICY_FILE", valid_path.to_str().unwrap()).unwrap(),
+            "# Privacy\n\nCustom policy.\n"
+        );
+        assert!(load_legal_markdown_file("PRIVACY_POLICY_FILE", empty_path.to_str().unwrap()).is_err());
+        assert!(load_legal_markdown_file("PRIVACY_POLICY_FILE", oversized_path.to_str().unwrap()).is_err());
+        assert!(load_legal_markdown_file("PRIVACY_POLICY_FILE", missing_path.to_str().unwrap()).is_err());
+
+        let _ = std::fs::remove_file(valid_path);
+        let _ = std::fs::remove_file(empty_path);
+        let _ = std::fs::remove_file(oversized_path);
+    }
+
+    #[test]
+    fn custom_privacy_policy_skips_missing_builtin_field_warnings() {
+        let mut cfg = sample_config();
+        cfg.app_env = "production".to_string();
+        cfg.privacy_policy_url = Some("https://example.org/privacy".to_string());
+        assert!(cfg.privacy_configuration_warnings().is_empty());
+        assert!(cfg.validate_security().is_ok());
+
+        cfg.privacy_policy_url = None;
+        cfg.privacy_policy_markdown = Some("# Privacy\n\nCustom US policy.".to_string());
+        assert!(cfg.privacy_configuration_warnings().is_empty());
+        assert!(cfg.validate_security().is_ok());
+
+        cfg.privacy_contact_email = Some("privacy@openflow.local".to_string());
+        assert_eq!(cfg.privacy_configuration_warnings().len(), 1);
+        assert!(cfg.validate_security().is_err());
     }
 }

@@ -127,6 +127,34 @@ SQLx database migrations in `backend/migrations/` run automatically on container
 
 4. To onboard additional users (such as family members) while keeping `ALLOW_REGISTRATION=false`, invite them by email from **Security → User Invitations**. When SMTP is configured, OpenFlow emails them a one-time invitation link (`/?invite=...`); otherwise you can copy and share the generated link manually.
 
+### 5. Review Legal Documents (`/privacy` & `/terms`)
+
+> **Important:** The built-in `/privacy` and `/terms` templates are written specifically for **private, non-commercial self-hosting under Norwegian law and EU/EEA GDPR** (referencing Norwegian `ekomloven`, `vergemålsloven`, and `Datatilsynet`).
+>
+> If you deploy OpenFlow **outside Norway or the EU/EEA**, or for **commercial use**, you must review and replace the built-in templates with your own legal documents. You can override them without rebuilding the Docker image in two ways (set either `*_FILE` or `*_URL`, not both):
+
+- **Mount custom Markdown files** (`PRIVACY_POLICY_FILE` / `TERMS_FILE`, UTF-8, max 256 KiB):
+
+  ```yaml
+  volumes:
+    - ./legal/privacy.md:/run/legal/privacy.md:ro
+    - ./legal/terms.md:/run/legal/terms.md:ro
+  ```
+
+  ```env
+  PRIVACY_POLICY_FILE=/run/legal/privacy.md
+  TERMS_FILE=/run/legal/terms.md
+  ```
+
+- **Link external pages** (`PRIVACY_POLICY_URL` / `TERMS_URL`):
+
+  ```env
+  PRIVACY_POLICY_URL=https://example.com/privacy
+  TERMS_URL=https://example.com/terms
+  ```
+
+  When `PRIVACY_POLICY_URL` or `TERMS_URL` is set, `/privacy` and `/terms` redirect there, UI links open the external URL directly, and invitation emails link to `PRIVACY_POLICY_URL`.
+
 ---
 
 ## Environment Variables Reference
@@ -174,6 +202,10 @@ SQLx database migrations in `backend/migrations/` run automatically on container
 | `TERMS_VERSION` | `1.0` | Optional Terms of Service version label shown on `/terms`. |
 | `TERMS_UPDATED_AT` | *(empty)* | Optional Terms of Service effective/updated date shown on `/terms` (e.g. `2026-12-10`). |
 | `TERMS_TERMINATION_NOTICE_DAYS` | `14` | Minimum advance notice days before operator-initiated account termination (non-abuse), stated in `/terms`. |
+| `PRIVACY_POLICY_FILE` | *(empty)* | Path inside container to a custom Privacy Policy Markdown file (max 256 KiB; mutually exclusive with `PRIVACY_POLICY_URL`). |
+| `PRIVACY_POLICY_URL` | *(empty)* | External `http://` or `https://` Privacy Policy URL (redirects `/privacy`, updates UI & invitation email links; mutually exclusive with `PRIVACY_POLICY_FILE`). |
+| `TERMS_FILE` | *(empty)* | Path inside container to a custom Terms of Service Markdown file (max 256 KiB; mutually exclusive with `TERMS_URL`). |
+| `TERMS_URL` | *(empty)* | External `http://` or `https://` Terms of Service URL (redirects `/terms` and updates UI links; mutually exclusive with `TERMS_FILE`). |
 | `PRIVACY_PROCESSORS_JSON` | *(empty)* | Optional JSON array of data processors/recipients (`name`, `role`, `purpose`, `country`, `transfer_safeguard`). |
 | `PRIVACY_THIRD_COUNTRY_TRANSFERS` | *(empty)* | Concrete statement on whether personal data is transferred outside the EU/EEA and under what safeguard. |
 | `ENABLE_BANKING_GDPR_ROLE` | `controller` | `controller` (Enable Banking FIN-FSA AISP license) or `processor` (only valid if you hold your own PSD2 AISP authorization from Finanstilsynet). |
