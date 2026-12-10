@@ -80,7 +80,7 @@ pub fn build_router(state: AppState) -> Router {
         .routes(routes!(auth::login))
         .routes(routes!(auth::logout))
         .routes(routes!(auth::me))
-        .routes(routes!(profile::update_profile))
+        .routes(routes!(profile::update_profile, profile::delete_account))
         .routes(routes!(profile::delete_avatar))
         .routes(routes!(shares::list_shares, shares::create_share))
         .routes(routes!(shares::update_share, shares::delete_share))

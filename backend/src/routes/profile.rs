@@ -5,6 +5,7 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
+use axum_extra::extract::cookie::CookieJar;
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use utoipa::ToSchema;
@@ -12,12 +13,16 @@ use uuid::Uuid;
 
 use crate::{
     auth::{ActorType, AppState, AuthContext, VALID_SCOPES, format_avatar_url},
+    crypto::{decrypt_secret, sha256_hex, verify_password},
     error::AppError,
-    routes::auth::{AuthUserResponse, CurrencyMigrationSummary, validate_currency},
+    routes::auth::{
+        AuthUserResponse, CurrencyMigrationSummary, build_clear_cookie, validate_currency,
+    },
     services::fx::{
         convert_minor_amount, get_fx_rate, refresh_fx_rates,
         revalue_all_user_transactions_for_base_currency,
     },
+    totp::{normalize_recovery_code, verify_totp_code},
 };
 
 pub const MAX_AVATAR_BYTES: usize = 1_048_576; // 1 MiB
@@ -32,6 +37,13 @@ pub struct UpdateProfileRequest {
     pub base_currency: Option<String>,
     #[serde(default = "default_true")]
     pub convert_budget_income: bool,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct DeleteAccountRequest {
+    pub password: String,
+    pub totp_code: Option<String>,
+    pub recovery_code: Option<String>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -428,6 +440,124 @@ pub async fn delete_avatar(
 
     let updated = fetch_profile_user(&state.db, auth.user_id).await?;
     Ok(Json(build_auth_user_response(updated, "session", None)))
+}
+
+#[derive(sqlx::FromRow)]
+struct DeleteAccountAuthRow {
+    email: String,
+    password_hash: String,
+    totp_enabled: bool,
+    totp_secret_encrypted: Option<String>,
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/v1/profile",
+    tag = "Profile",
+    security(("cookie_auth" = [])),
+    request_body = DeleteAccountRequest,
+    responses(
+        (status = 204, description = "User account and all associated data permanently deleted"),
+        (status = 400, description = "Invalid input or missing 2FA code", body = crate::error::ProblemDetails),
+        (status = 401, description = "Unauthorized or invalid credentials", body = crate::error::ProblemDetails),
+        (status = 403, description = "Owner session required", body = crate::error::ProblemDetails)
+    )
+)]
+pub async fn delete_account(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    jar: CookieJar,
+    Json(req): Json<DeleteAccountRequest>,
+) -> Result<(StatusCode, CookieJar), AppError> {
+    auth.require_owner_session()?;
+
+    if req.password.is_empty() {
+        return Err(AppError::BadRequest(
+            "Current password is required to delete your account.".to_string(),
+        ));
+    }
+
+    let user_row = sqlx::query_as::<_, DeleteAccountAuthRow>(
+        r#"
+        SELECT email, password_hash, totp_enabled, totp_secret_encrypted
+        FROM users
+        WHERE id = $1
+        "#,
+    )
+    .bind(auth.user_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or(AppError::Unauthorized)?;
+
+    if !verify_password(&req.password, &user_row.password_hash)? {
+        return Err(AppError::Unauthorized);
+    }
+
+    let mut tx = state.db.begin().await?;
+
+    if user_row.totp_enabled {
+        let totp_code = req
+            .totp_code
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let recovery_code = req
+            .recovery_code
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        if let Some(code) = totp_code {
+            let encrypted_secret = user_row.totp_secret_encrypted.as_deref().ok_or_else(|| {
+                AppError::Internal("2FA is enabled but secret is missing.".to_string())
+            })?;
+            let secret = decrypt_secret(&state.config.encryption_key, encrypted_secret)?;
+            if verify_totp_code(&secret, code, Utc::now().timestamp(), None).is_none() {
+                return Err(AppError::Unauthorized);
+            }
+        } else if let Some(rc) = recovery_code {
+            let normalized = normalize_recovery_code(rc);
+            if normalized.is_empty() {
+                return Err(AppError::Unauthorized);
+            }
+            let code_hash = sha256_hex(&normalized);
+            let matched: Option<(Uuid,)> = sqlx::query_as(
+                r#"
+                UPDATE user_recovery_codes
+                SET used_at = now()
+                WHERE user_id = $1 AND code_hash = $2 AND used_at IS NULL
+                RETURNING id
+                "#,
+            )
+            .bind(auth.user_id)
+            .bind(code_hash)
+            .fetch_optional(&mut *tx)
+            .await?;
+
+            if matched.is_none() {
+                return Err(AppError::Unauthorized);
+            }
+        } else {
+            return Err(AppError::BadRequest(
+                "Two-factor authentication code or recovery code is required.".to_string(),
+            ));
+        }
+    }
+
+    sqlx::query("DELETE FROM user_invitations WHERE lower(email) = lower($1)")
+        .bind(&user_row.email)
+        .execute(&mut *tx)
+        .await?;
+
+    sqlx::query("DELETE FROM users WHERE id = $1")
+        .bind(auth.user_id)
+        .execute(&mut *tx)
+        .await?;
+
+    tx.commit().await?;
+
+    let cleared = jar.add(build_clear_cookie(state.config.cookie_secure));
+    Ok((StatusCode::NO_CONTENT, cleared))
 }
 
 pub async fn get_user_avatar(

@@ -47,6 +47,12 @@ export interface UpdateProfileRequest {
   convert_budget_income?: boolean;
 }
 
+export interface DeleteAccountRequest {
+  password: string;
+  totp_code?: string;
+  recovery_code?: string;
+}
+
 export interface ChangelogSection {
   title: string;
   items: string[];
@@ -1672,6 +1678,12 @@ export const api = {
   updateProfile: (body: UpdateProfileRequest): Promise<AuthUserResponse> =>
     request<AuthUserResponse>('/api/v1/profile', {
       method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+
+  deleteAccount: (body: DeleteAccountRequest): Promise<void> =>
+    request<void>('/api/v1/profile', {
+      method: 'DELETE',
       body: JSON.stringify(body),
     }),
 
