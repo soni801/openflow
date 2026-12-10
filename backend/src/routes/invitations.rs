@@ -227,7 +227,7 @@ pub async fn create_invitation(
     )
     .bind(&email)
     .bind(&token_hash)
-    .bind(auth.user_id)
+    .bind(auth.actor_user_id)
     .bind(expires_at)
     .fetch_one(&mut *tx)
     .await?;
@@ -238,7 +238,7 @@ pub async fn create_invitation(
         VALUES ($1, 'user', $1, 'admin.invitation_created', 'user_invitation', $2, $3)
         "#,
     )
-    .bind(auth.user_id)
+    .bind(auth.actor_user_id)
     .bind(inv_id)
     .bind(serde_json::json!({
         "email": email,
@@ -356,7 +356,7 @@ pub async fn revoke_invitation(
         VALUES ($1, 'user', $1, 'admin.invitation_revoked', 'user_invitation', $2, $3)
         "#,
     )
-    .bind(auth.user_id)
+    .bind(auth.actor_user_id)
     .bind(id)
     .bind(serde_json::json!({ "email": email }))
     .execute(&mut *tx)
@@ -736,7 +736,7 @@ pub async fn update_password_policy(
         VALUES ($1, 'user', $1, 'admin.password_policy_updated', 'instance_settings', $2)
         "#,
     )
-    .bind(auth.user_id)
+    .bind(auth.actor_user_id)
     .bind(serde_json::to_value(&policy).unwrap_or_default())
     .execute(&mut *tx)
     .await?;
@@ -776,6 +776,11 @@ pub async fn update_admin_user_role(
     auth.require_admin_session()?;
 
     let mut tx = state.db.begin().await?;
+    // Serialize role changes so two admins demoting each other cannot both pass the
+    // last-admin check below.
+    sqlx::query("SELECT pg_advisory_xact_lock(84920147291043)")
+        .execute(&mut *tx)
+        .await?;
     let target = sqlx::query_as::<_, AdminUserRow>(
         r#"
         SELECT
@@ -827,7 +832,7 @@ pub async fn update_admin_user_role(
             VALUES ($1, 'user', $1, 'admin.user_role_updated', 'user', $2, $3)
             "#,
         )
-        .bind(auth.user_id)
+        .bind(auth.actor_user_id)
         .bind(target.id)
         .bind(serde_json::json!({
             "target_email": target.email,

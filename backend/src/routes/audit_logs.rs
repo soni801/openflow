@@ -10,7 +10,7 @@ use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use crate::{
-    auth::{AppState, AuthContext},
+    auth::{AppState, AuthContext, WorkspacePermission},
     error::AppError,
 };
 
@@ -68,6 +68,22 @@ fn decode_cursor(cursor: &str) -> Result<(DateTime<Utc>, Uuid), AppError> {
     Ok((ts, id))
 }
 
+/// Entity types a shared-workspace grantee may see in the owner's log. Account-security events
+/// (sessions, 2FA, email/password changes, tokens, shares, invitations) stay private to the owner.
+const SHARED_WORKSPACE_ENTITY_TYPES: &[&str] = &[
+    "account",
+    "bank_connection",
+    "budget_bucket",
+    "budget_period",
+    "budget_plan",
+    "categorization",
+    "categorization_rule",
+    "category",
+    "exchange_rate",
+    "recurring_item",
+    "transaction",
+];
+
 #[utoipa::path(
     get,
     path = "/api/v1/audit-logs",
@@ -87,6 +103,13 @@ pub async fn list_audit_logs(
     Query(query): Query<ListAuditLogsQuery>,
 ) -> Result<Json<ListAuditLogsResponse>, AppError> {
     auth.require_any_scope(&["read:accounts", "read:transactions", "read:budget"])?;
+    let visible_entity_types: Option<Vec<String>> =
+        (auth.workspace_permission != WorkspacePermission::Owner).then(|| {
+            SHARED_WORKSPACE_ENTITY_TYPES
+                .iter()
+                .map(|t| t.to_string())
+                .collect()
+        });
 
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
     let fetch_limit = limit + 1;
@@ -169,6 +192,7 @@ pub async fn list_audit_logs(
               $5::TIMESTAMPTZ IS NULL
               OR (al.created_at, al.id) < ($5, $6)
           )
+          AND ($8::TEXT[] IS NULL OR al.entity_type = ANY($8))
         ORDER BY al.created_at DESC, al.id DESC
         LIMIT $7
         "#,
@@ -180,6 +204,7 @@ pub async fn list_audit_logs(
     .bind(cursor_ts)
     .bind(cursor_id)
     .bind(fetch_limit)
+    .bind(visible_entity_types)
     .fetch_all(&state.db)
     .await?;
 
