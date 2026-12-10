@@ -180,6 +180,23 @@ export interface PrivacyProcessorConfig {
   transfer_safeguard?: string | null;
 }
 
+export interface PasswordPolicy {
+  min_length: number;
+  max_length: number;
+  require_uppercase: boolean;
+  require_lowercase: boolean;
+  require_digit: boolean;
+  require_special: boolean;
+}
+
+export interface UpdatePasswordPolicyRequest {
+  min_length: number;
+  require_uppercase: boolean;
+  require_lowercase: boolean;
+  require_digit: boolean;
+  require_special: boolean;
+}
+
 export interface AuthConfigResponse {
   allow_registration: boolean;
   email_enabled: boolean;
@@ -206,6 +223,7 @@ export interface AuthConfigResponse {
   terms_termination_notice_days?: number;
   consent_valid_days?: number;
   enable_banking_configured?: boolean;
+  password_policy?: PasswordPolicy;
 }
 
 export interface LegalDocumentsResponse {
@@ -1851,4 +1869,12 @@ export const api = {
     request<WebhookDeliveryItem[]>(
       `/api/v1/webhooks/${encodeURIComponent(id)}/deliveries`,
     ),
+
+  updatePasswordPolicy: (
+    body: UpdatePasswordPolicyRequest,
+  ): Promise<PasswordPolicy> =>
+    request<PasswordPolicy>('/api/v1/admin/settings/password-policy', {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
 };

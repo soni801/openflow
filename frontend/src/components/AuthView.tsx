@@ -19,6 +19,11 @@ import {
   api,
 } from '../lib/api';
 import { navigateToPrivacy } from './PrivacyPolicy';
+import {
+  DEFAULT_PASSWORD_POLICY,
+  evaluatePassword,
+  PasswordRequirements,
+} from './PasswordRequirements';
 import { navigateToTerms } from './TermsOfService';
 
 type AuthMode =
@@ -339,8 +344,9 @@ export function AuthView({
         setClientError('Password reset link is missing or invalid.');
         return;
       }
-      if (password.length < 10 || password.length > 128) {
-        setClientError('Password must be between 10 and 128 characters.');
+      const resetEval = evaluatePassword(password, passwordPolicy);
+      if (!resetEval.valid) {
+        setClientError(resetEval.error ?? 'Password does not meet requirements.');
         return;
       }
       if (password !== confirmResetPassword) {
@@ -364,8 +370,11 @@ export function AuthView({
         setClientError('Please enter a display name.');
         return;
       }
-      if (password.length < 10 || password.length > 128) {
-        setClientError('Password must be between 10 and 128 characters.');
+      const inviteEval = evaluatePassword(password, passwordPolicy);
+      if (!inviteEval.valid) {
+        setClientError(
+          inviteEval.error ?? 'Password does not meet requirements.',
+        );
         return;
       }
       if (password !== confirmInvitePassword) {
@@ -437,8 +446,11 @@ export function AuthView({
       return;
     }
 
-    if (password.length < 10) {
-      setClientError('Password must be at least 10 characters long.');
+    const registerEval = evaluatePassword(password, passwordPolicy);
+    if (!registerEval.valid) {
+      setClientError(
+        registerEval.error ?? 'Password does not meet requirements.',
+      );
       return;
     }
 
@@ -459,6 +471,9 @@ export function AuthView({
 
   const emailEnabled = authConfigQuery.data?.email_enabled ?? false;
   const allowRegistration = authConfigQuery.data?.allow_registration ?? true;
+  const passwordPolicy =
+    authConfigQuery.data?.password_policy ?? DEFAULT_PASSWORD_POLICY;
+  const minPasswordLen = passwordPolicy.min_length;
   const showModeTabs =
     !requiresTotp &&
     allowRegistration &&
@@ -898,12 +913,12 @@ export function AuthView({
                       type="password"
                       autoComplete="new-password"
                       autoFocus
-                      minLength={10}
+                      minLength={minPasswordLen}
                       maxLength={128}
                       required
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
-                      placeholder="Min. 10 characters"
+                      placeholder={`At least ${minPasswordLen} characters`}
                       disabled={isPending}
                       className="w-full rounded-lg border border-slate-700/80 bg-slate-950/70 px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 disabled:opacity-60"
                     />
@@ -920,7 +935,7 @@ export function AuthView({
                       id="auth-reset-password-confirm"
                       type="password"
                       autoComplete="new-password"
-                      minLength={10}
+                      minLength={minPasswordLen}
                       maxLength={128}
                       required
                       value={confirmResetPassword}
@@ -930,6 +945,12 @@ export function AuthView({
                       className="w-full rounded-lg border border-slate-700/80 bg-slate-950/70 px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 disabled:opacity-60"
                     />
                   </div>
+
+                  <PasswordRequirements
+                    password={password}
+                    confirmPassword={confirmResetPassword}
+                    policy={passwordPolicy}
+                  />
 
                   <button
                     type="submit"
@@ -1010,7 +1031,7 @@ export function AuthView({
                         Password
                       </label>
                       <span className="text-xs text-slate-500">
-                        Min. 10 characters
+                        Min. {minPasswordLen} characters
                       </span>
                     </div>
                     <input
@@ -1018,7 +1039,7 @@ export function AuthView({
                       type="password"
                       autoComplete="new-password"
                       required
-                      minLength={10}
+                      minLength={minPasswordLen}
                       maxLength={128}
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
@@ -1040,7 +1061,7 @@ export function AuthView({
                       type="password"
                       autoComplete="new-password"
                       required
-                      minLength={10}
+                      minLength={minPasswordLen}
                       maxLength={128}
                       value={confirmInvitePassword}
                       onChange={(e) => setConfirmInvitePassword(e.target.value)}
@@ -1049,6 +1070,12 @@ export function AuthView({
                       className="w-full rounded-lg border border-slate-700/80 bg-slate-950/70 px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 disabled:opacity-60"
                     />
                   </div>
+
+                  <PasswordRequirements
+                    password={password}
+                    confirmPassword={confirmInvitePassword}
+                    policy={passwordPolicy}
+                  />
 
                   <div>
                     <label
@@ -1204,7 +1231,7 @@ export function AuthView({
                       )}
                       {mode === 'register' && (
                         <span className="text-xs text-slate-500">
-                          Min. 10 characters
+                          Min. {minPasswordLen} characters
                         </span>
                       )}
                     </div>
@@ -1215,7 +1242,7 @@ export function AuthView({
                         mode === 'signin' ? 'current-password' : 'new-password'
                       }
                       required
-                      minLength={mode === 'register' ? 10 : undefined}
+                      minLength={mode === 'register' ? minPasswordLen : undefined}
                       maxLength={128}
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
@@ -1224,6 +1251,13 @@ export function AuthView({
                       className="w-full rounded-lg border border-slate-700/80 bg-slate-950/70 px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 disabled:opacity-60"
                     />
                   </div>
+
+                  {mode === 'register' && (
+                    <PasswordRequirements
+                      password={password}
+                      policy={passwordPolicy}
+                    />
+                  )}
 
                   {mode === 'register' && (
                     <div>

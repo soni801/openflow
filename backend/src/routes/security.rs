@@ -13,7 +13,8 @@ use crate::{
     auth::{AppState, AuthContext},
     crypto::{decrypt_secret, encrypt_secret, hash_password, sha256_hex, verify_password},
     error::AppError,
-    routes::auth::{MAX_PASSWORD_LEN, MIN_PASSWORD_LEN, build_clear_cookie},
+    routes::auth::{MAX_PASSWORD_LEN, build_clear_cookie},
+    security::load_password_policy,
     totp,
 };
 
@@ -231,16 +232,8 @@ pub async fn change_password(
     let user = load_user_security(&state, auth.user_id).await?;
     verify_current_password(&req.current_password, &user.password_hash)?;
 
-    if req.new_password.len() < MIN_PASSWORD_LEN {
-        return Err(AppError::BadRequest(format!(
-            "New password must be at least {MIN_PASSWORD_LEN} characters long."
-        )));
-    }
-    if req.new_password.len() > MAX_PASSWORD_LEN {
-        return Err(AppError::BadRequest(format!(
-            "New password cannot exceed {MAX_PASSWORD_LEN} characters."
-        )));
-    }
+    let policy = load_password_policy(&state.db).await;
+    policy.validate(&req.new_password)?;
 
     let new_hash = hash_password(&req.new_password)?;
     let mut tx = state.db.begin().await?;

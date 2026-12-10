@@ -15,11 +15,10 @@ use crate::{
     auth::{ActorType, AppState, AuthContext, SESSION_COOKIE_NAME, VALID_SCOPES, format_avatar_url},
     crypto::{decrypt_secret, generate_random_token, hash_password, sha256_hex, verify_password},
     error::AppError,
-    security::ClientIp,
+    security::{ClientIp, PasswordPolicy, load_password_policy},
     totp,
 };
 
-pub const MIN_PASSWORD_LEN: usize = 10;
 pub const MAX_PASSWORD_LEN: usize = 128;
 
 static DUMMY_PASSWORD_HASH: LazyLock<String> = LazyLock::new(|| {
@@ -106,6 +105,7 @@ pub struct AuthConfigResponse {
     pub terms_termination_notice_days: u32,
     pub consent_valid_days: i64,
     pub enable_banking_configured: bool,
+    pub password_policy: PasswordPolicy,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -313,6 +313,7 @@ pub(crate) fn build_auth_config_response(
     config: &crate::config::Config,
     email_enabled: bool,
     is_authenticated: bool,
+    password_policy: PasswordPolicy,
 ) -> AuthConfigResponse {
     let reveal_operator_details =
         config.privacy_operator_details_visibility != "authenticated" || is_authenticated;
@@ -356,6 +357,7 @@ pub(crate) fn build_auth_config_response(
         consent_valid_days: config.consent_valid_days,
         enable_banking_configured: config.enable_banking_app_id.is_some()
             && config.enable_banking_private_key_path.is_some(),
+        password_policy,
     }
 }
 
@@ -388,10 +390,13 @@ pub async fn auth_config(
         true
     };
 
+    let password_policy = load_password_policy(&state.db).await;
+
     Json(build_auth_config_response(
         &state.config,
         state.mailer.is_some(),
         is_authenticated,
+        password_policy,
     ))
 }
 
@@ -444,16 +449,8 @@ pub async fn register(
     if !email.contains('@') || email.len() < 5 {
         return Err(AppError::BadRequest("Please provide a valid email address.".to_string()));
     }
-    if req.password.len() < MIN_PASSWORD_LEN {
-        return Err(AppError::BadRequest(format!(
-            "Password must be at least {MIN_PASSWORD_LEN} characters long."
-        )));
-    }
-    if req.password.len() > MAX_PASSWORD_LEN {
-        return Err(AppError::BadRequest(format!(
-            "Password cannot exceed {MAX_PASSWORD_LEN} characters."
-        )));
-    }
+    let policy = load_password_policy(&state.db).await;
+    policy.validate(&req.password)?;
     let display_name = req.display_name.trim().to_string();
     if display_name.is_empty() {
         return Err(AppError::BadRequest("Display name is required.".to_string()));
@@ -1058,16 +1055,8 @@ pub async fn reset_password(
         ));
     }
 
-    if req.new_password.len() < MIN_PASSWORD_LEN {
-        return Err(AppError::BadRequest(format!(
-            "Password must be at least {MIN_PASSWORD_LEN} characters long."
-        )));
-    }
-    if req.new_password.len() > MAX_PASSWORD_LEN {
-        return Err(AppError::BadRequest(format!(
-            "Password cannot exceed {MAX_PASSWORD_LEN} characters."
-        )));
-    }
+    let policy = load_password_policy(&state.db).await;
+    policy.validate(&req.new_password)?;
 
     let new_hash = hash_password(&req.new_password)?;
     let token_hash = sha256_hex(trimmed_token);
@@ -1197,7 +1186,7 @@ mod tests {
     fn auth_config_hides_operator_details_when_unauthenticated() {
         let cfg = test_config();
 
-        let unauth = build_auth_config_response(&cfg, false, false);
+        let unauth = build_auth_config_response(&cfg, false, false, PasswordPolicy::default());
         assert_eq!(unauth.privacy_operator_name, None);
         assert_eq!(unauth.privacy_operator_address, None);
         assert_eq!(unauth.privacy_operator_org_number, None);
@@ -1206,7 +1195,7 @@ mod tests {
             Some("privacy@example.no")
         );
 
-        let authed = build_auth_config_response(&cfg, false, true);
+        let authed = build_auth_config_response(&cfg, false, true, PasswordPolicy::default());
         assert_eq!(authed.privacy_operator_name.as_deref(), Some("Ola Nordmann"));
         assert_eq!(
             authed.privacy_operator_address.as_deref(),
@@ -1221,7 +1210,7 @@ mod tests {
     #[test]
     fn auth_config_exposes_legal_override_metadata() {
         let mut cfg = test_config();
-        let default_res = build_auth_config_response(&cfg, false, false);
+        let default_res = build_auth_config_response(&cfg, false, false, PasswordPolicy::default());
         assert_eq!(default_res.privacy_policy_url, None);
         assert_eq!(default_res.terms_url, None);
         assert!(!default_res.has_custom_privacy_policy);
@@ -1229,7 +1218,7 @@ mod tests {
 
         cfg.privacy_policy_url = Some("https://legal.example.com/privacy".to_string());
         cfg.terms_markdown = Some("# Custom Terms".to_string());
-        let custom_res = build_auth_config_response(&cfg, false, false);
+        let custom_res = build_auth_config_response(&cfg, false, false, PasswordPolicy::default());
         assert_eq!(
             custom_res.privacy_policy_url.as_deref(),
             Some("https://legal.example.com/privacy")

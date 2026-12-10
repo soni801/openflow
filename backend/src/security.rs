@@ -12,9 +12,115 @@ use axum::{
     middleware::Next,
     response::{IntoResponse, Response},
 };
+use serde::{Deserialize, Serialize};
 use url::Url;
+use utoipa::ToSchema;
 
 use crate::{auth::AppState, error::AppError};
+
+pub const MIN_CONFIGURABLE_PASSWORD_LEN: i32 = 10;
+pub const MAX_CONFIGURABLE_PASSWORD_LEN: i32 = 64;
+pub const DEFAULT_PASSWORD_MIN_LEN: i32 = 12;
+pub const MAX_PASSWORD_LEN_LIMIT: i32 = 128;
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+pub struct PasswordPolicy {
+    pub min_length: i32,
+    pub max_length: i32,
+    pub require_uppercase: bool,
+    pub require_lowercase: bool,
+    pub require_digit: bool,
+    pub require_special: bool,
+}
+
+impl Default for PasswordPolicy {
+    fn default() -> Self {
+        Self {
+            min_length: DEFAULT_PASSWORD_MIN_LEN,
+            max_length: MAX_PASSWORD_LEN_LIMIT,
+            require_uppercase: false,
+            require_lowercase: false,
+            require_digit: false,
+            require_special: false,
+        }
+    }
+}
+
+impl PasswordPolicy {
+    pub fn validate(&self, password: &str) -> Result<(), AppError> {
+        if password.len() > self.max_length as usize {
+            return Err(AppError::BadRequest(format!(
+                "Password cannot exceed {} characters.",
+                self.max_length
+            )));
+        }
+
+        let mut missing: Vec<String> = Vec::new();
+        if password.chars().count() < self.min_length as usize {
+            missing.push(format!("at least {} characters", self.min_length));
+        }
+        if self.require_uppercase && !password.chars().any(|c| c.is_uppercase()) {
+            missing.push("an uppercase letter".to_string());
+        }
+        if self.require_lowercase && !password.chars().any(|c| c.is_lowercase()) {
+            missing.push("a lowercase letter".to_string());
+        }
+        if self.require_digit && !password.chars().any(|c| c.is_ascii_digit()) {
+            missing.push("a number".to_string());
+        }
+        if self.require_special && !password.chars().any(|c| !c.is_alphanumeric()) {
+            missing.push("a special character".to_string());
+        }
+
+        if !missing.is_empty() {
+            return Err(AppError::BadRequest(format!(
+                "Password must contain {}.",
+                missing.join(", ")
+            )));
+        }
+        Ok(())
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct PasswordPolicyRow {
+    password_min_length: i32,
+    password_require_uppercase: bool,
+    password_require_lowercase: bool,
+    password_require_digit: bool,
+    password_require_special: bool,
+}
+
+pub async fn load_password_policy(pool: &sqlx::PgPool) -> PasswordPolicy {
+    let row = sqlx::query_as::<_, PasswordPolicyRow>(
+        r#"
+        SELECT password_min_length, password_require_uppercase, password_require_lowercase,
+               password_require_digit, password_require_special
+        FROM instance_settings
+        WHERE id = 1
+        "#,
+    )
+    .fetch_optional(pool)
+    .await;
+
+    match row {
+        Ok(Some(r)) => PasswordPolicy {
+            min_length: r
+                .password_min_length
+                .clamp(MIN_CONFIGURABLE_PASSWORD_LEN, MAX_CONFIGURABLE_PASSWORD_LEN),
+            max_length: MAX_PASSWORD_LEN_LIMIT,
+            require_uppercase: r.password_require_uppercase,
+            require_lowercase: r.password_require_lowercase,
+            require_digit: r.password_require_digit,
+            require_special: r.password_require_special,
+        },
+        Ok(None) => PasswordPolicy::default(),
+        Err(err) => {
+            tracing::warn!(error = %err, "Failed to load instance_settings password policy; falling back to default");
+            PasswordPolicy::default()
+        }
+    }
+}
 
 const DEFAULT_WINDOW_SECS: u64 = 15 * 60;
 const DEFAULT_MAX_LOGIN_PER_EMAIL: usize = 10;
@@ -604,5 +710,26 @@ mod tests {
             Err(AppError::TooManyRequests(_))
         ));
         assert!(limiter.check_invite_lookup("203.0.113.43").is_ok());
+    }
+
+    #[test]
+    fn password_policy_validation_enforces_length_and_character_rules() {
+        let default_policy = PasswordPolicy::default();
+        assert!(default_policy.validate("short123456").is_err());
+        assert!(default_policy.validate("correct horse").is_ok());
+        assert!(default_policy.validate(&"a".repeat(129)).is_err());
+
+        let strict_policy = PasswordPolicy {
+            min_length: 14,
+            max_length: 128,
+            require_uppercase: true,
+            require_lowercase: true,
+            require_digit: true,
+            require_special: true,
+        };
+        assert!(strict_policy.validate("alllowercase1!").is_err());
+        assert!(strict_policy.validate("NoSpecialChar1").is_err());
+        assert!(strict_policy.validate("NoNumberHere!!").is_err());
+        assert!(strict_policy.validate("ValidPass123!@").is_ok());
     }
 }

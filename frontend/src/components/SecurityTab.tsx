@@ -25,6 +25,11 @@ import {
   api,
 } from '../lib/api';
 import { formatDateTime, getErrorMessage } from '../lib/format';
+import {
+  DEFAULT_PASSWORD_POLICY,
+  evaluatePassword,
+  PasswordRequirements,
+} from './PasswordRequirements';
 
 interface SecurityTabProps {
   userEmail: string;
@@ -115,6 +120,14 @@ export function SecurityTab({
     queryKey: ['security', 'sessions'],
     queryFn: api.listSessions,
   });
+
+  const authConfigQuery = useQuery({
+    queryKey: ['auth', 'config'],
+    queryFn: api.getAuthConfig,
+    staleTime: 300_000,
+  });
+  const passwordPolicy =
+    authConfigQuery.data?.password_policy ?? DEFAULT_PASSWORD_POLICY;
 
   // --- 2FA Setup / Manage State ---
   const [setupPassword, setSetupPassword] = useState('');
@@ -416,8 +429,11 @@ export function SecurityTab({
       setPasswordError('Please enter your current password.');
       return;
     }
-    if (newPassword.length < 10 || newPassword.length > 128) {
-      setPasswordError('New password must be between 10 and 128 characters.');
+    const pwEval = evaluatePassword(newPassword, passwordPolicy);
+    if (!pwEval.valid) {
+      setPasswordError(
+        pwEval.error ?? 'New password does not meet requirements.',
+      );
       return;
     }
     if (newPassword !== confirmNewPassword) {
@@ -1066,11 +1082,11 @@ export function SecurityTab({
                 id="sec-new-password"
                 type="password"
                 autoComplete="new-password"
-                minLength={10}
+                minLength={passwordPolicy.min_length}
                 maxLength={128}
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="Min. 10 characters"
+                placeholder={`Min. ${passwordPolicy.min_length} characters`}
                 disabled={changePasswordMutation.isPending}
                 className={INPUT_CLASS}
               />
@@ -1087,7 +1103,7 @@ export function SecurityTab({
                 id="sec-confirm-new-password"
                 type="password"
                 autoComplete="new-password"
-                minLength={10}
+                minLength={passwordPolicy.min_length}
                 maxLength={128}
                 value={confirmNewPassword}
                 onChange={(e) => setConfirmNewPassword(e.target.value)}
@@ -1097,6 +1113,12 @@ export function SecurityTab({
               />
             </div>
           </div>
+
+          <PasswordRequirements
+            password={newPassword}
+            confirmPassword={confirmNewPassword}
+            policy={passwordPolicy}
+          />
 
           <label className="flex cursor-pointer items-center gap-2.5 text-sm text-slate-300">
             <input

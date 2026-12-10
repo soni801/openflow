@@ -14,10 +14,13 @@ use crate::{
     crypto::{generate_random_token, hash_password, sha256_hex},
     error::AppError,
     routes::auth::{
-        AuthUserResponse, MAX_PASSWORD_LEN, MIN_PASSWORD_LEN, build_session_cookie,
-        default_currency, extract_user_agent, provision_new_user_defaults, validate_currency,
+        AuthUserResponse, build_session_cookie, default_currency, extract_user_agent,
+        provision_new_user_defaults, validate_currency,
     },
-    security::ClientIp,
+    security::{
+        ClientIp, MAX_CONFIGURABLE_PASSWORD_LEN, MAX_PASSWORD_LEN_LIMIT,
+        MIN_CONFIGURABLE_PASSWORD_LEN, PasswordPolicy, load_password_policy,
+    },
 };
 
 fn default_invite_expires_days() -> i64 {
@@ -452,16 +455,8 @@ pub async fn accept_invitation(
             "Display name is required.".to_string(),
         ));
     }
-    if req.password.len() < MIN_PASSWORD_LEN {
-        return Err(AppError::BadRequest(format!(
-            "Password must be at least {MIN_PASSWORD_LEN} characters long."
-        )));
-    }
-    if req.password.len() > MAX_PASSWORD_LEN {
-        return Err(AppError::BadRequest(format!(
-            "Password cannot exceed {MAX_PASSWORD_LEN} characters."
-        )));
-    }
+    let policy = load_password_policy(&state.db).await;
+    policy.validate(&req.password)?;
     let base_currency = validate_currency(&req.base_currency)?;
     let password_hash = hash_password(&req.password)?;
     let token_hash = sha256_hex(trimmed_token);
@@ -663,4 +658,88 @@ pub async fn list_admin_users(
         .collect();
 
     Ok(Json(users))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdatePasswordPolicyRequest {
+    pub min_length: i32,
+    pub require_uppercase: bool,
+    pub require_lowercase: bool,
+    pub require_digit: bool,
+    pub require_special: bool,
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/v1/admin/settings/password-policy",
+    tag = "Admin",
+    security(("cookie_auth" = [])),
+    request_body = UpdatePasswordPolicyRequest,
+    responses(
+        (status = 200, description = "Updated instance password policy", body = PasswordPolicy),
+        (status = 400, description = "Invalid password policy", body = crate::error::ProblemDetails),
+        (status = 401, description = "Unauthorized", body = crate::error::ProblemDetails),
+        (status = 403, description = "Administrator privileges required", body = crate::error::ProblemDetails)
+    )
+)]
+pub async fn update_password_policy(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Json(req): Json<UpdatePasswordPolicyRequest>,
+) -> Result<Json<PasswordPolicy>, AppError> {
+    auth.require_admin_session()?;
+
+    if !(MIN_CONFIGURABLE_PASSWORD_LEN..=MAX_CONFIGURABLE_PASSWORD_LEN).contains(&req.min_length) {
+        return Err(AppError::BadRequest(format!(
+            "min_length must be between {MIN_CONFIGURABLE_PASSWORD_LEN} and {MAX_CONFIGURABLE_PASSWORD_LEN}."
+        )));
+    }
+
+    let mut tx = state.db.begin().await?;
+    sqlx::query(
+        r#"
+        INSERT INTO instance_settings (
+            id, password_min_length, password_require_uppercase, password_require_lowercase,
+            password_require_digit, password_require_special, updated_at
+        )
+        VALUES (1, $1, $2, $3, $4, $5, now())
+        ON CONFLICT (id) DO UPDATE SET
+            password_min_length = EXCLUDED.password_min_length,
+            password_require_uppercase = EXCLUDED.password_require_uppercase,
+            password_require_lowercase = EXCLUDED.password_require_lowercase,
+            password_require_digit = EXCLUDED.password_require_digit,
+            password_require_special = EXCLUDED.password_require_special,
+            updated_at = now()
+        "#,
+    )
+    .bind(req.min_length)
+    .bind(req.require_uppercase)
+    .bind(req.require_lowercase)
+    .bind(req.require_digit)
+    .bind(req.require_special)
+    .execute(&mut *tx)
+    .await?;
+
+    let policy = PasswordPolicy {
+        min_length: req.min_length,
+        max_length: MAX_PASSWORD_LEN_LIMIT,
+        require_uppercase: req.require_uppercase,
+        require_lowercase: req.require_lowercase,
+        require_digit: req.require_digit,
+        require_special: req.require_special,
+    };
+
+    sqlx::query(
+        r#"
+        INSERT INTO audit_logs (user_id, actor_type, actor_id, action, entity_type, diff)
+        VALUES ($1, 'user', $1, 'admin.password_policy_updated', 'instance_settings', $2)
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(serde_json::to_value(&policy).unwrap_or_default())
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(Json(policy))
 }

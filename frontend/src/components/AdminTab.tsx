@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
   AlertCircle,
@@ -8,6 +8,7 @@ import {
   Database,
   ExternalLink,
   History,
+  KeyRound,
   Loader2,
   RefreshCw,
   Server,
@@ -16,7 +17,7 @@ import {
   Users,
   XCircle,
 } from 'lucide-react';
-import { Fragment, useState } from 'react';
+import { type FormEvent, Fragment, useEffect, useState } from 'react';
 import {
   type AdminAuditLogItem,
   type AdminUserSummary,
@@ -24,6 +25,7 @@ import {
 } from '../lib/api';
 import { formatDate, getErrorMessage } from '../lib/format';
 import { AdminInvitationsSection } from './AdminInvitationsSection';
+import { DEFAULT_PASSWORD_POLICY } from './PasswordRequirements';
 import { SelectDropdown, type SelectOption } from './SelectDropdown';
 import { UserAvatar } from './UserAvatar';
 
@@ -530,6 +532,188 @@ function AdminAuditLogsSection() {
   );
 }
 
+function AdminPasswordPolicySection() {
+  const queryClient = useQueryClient();
+  const authConfigQuery = useQuery({
+    queryKey: ['auth', 'config'],
+    queryFn: api.getAuthConfig,
+    staleTime: 300_000,
+  });
+
+  const current =
+    authConfigQuery.data?.password_policy ?? DEFAULT_PASSWORD_POLICY;
+  const [minLength, setMinLength] = useState(current.min_length);
+  const [requireUppercase, setRequireUppercase] = useState(
+    current.require_uppercase,
+  );
+  const [requireLowercase, setRequireLowercase] = useState(
+    current.require_lowercase,
+  );
+  const [requireDigit, setRequireDigit] = useState(current.require_digit);
+  const [requireSpecial, setRequireSpecial] = useState(current.require_special);
+  const [saveMessage, setSaveMessage] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setMinLength(current.min_length);
+    setRequireUppercase(current.require_uppercase);
+    setRequireLowercase(current.require_lowercase);
+    setRequireDigit(current.require_digit);
+    setRequireSpecial(current.require_special);
+  }, [
+    current.min_length,
+    current.require_uppercase,
+    current.require_lowercase,
+    current.require_digit,
+    current.require_special,
+  ]);
+
+  const updateMutation = useMutation({
+    mutationFn: api.updatePasswordPolicy,
+    onSuccess: (updated) => {
+      setSaveError(null);
+      setSaveMessage(
+        `Password policy updated (minimum ${updated.min_length} characters).`,
+      );
+      void queryClient.invalidateQueries({ queryKey: ['auth', 'config'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'audit-logs'] });
+    },
+    onError: (err) => {
+      setSaveMessage(null);
+      setSaveError(getErrorMessage(err));
+    },
+  });
+
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setSaveError(null);
+    setSaveMessage(null);
+    const clamped = Math.min(64, Math.max(10, Math.round(minLength || 12)));
+    setMinLength(clamped);
+    updateMutation.mutate({
+      min_length: clamped,
+      require_uppercase: requireUppercase,
+      require_lowercase: requireLowercase,
+      require_digit: requireDigit,
+      require_special: requireSpecial,
+    });
+  }
+
+  return (
+    <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 sm:p-6">
+      <div className="mb-4 flex items-start gap-2.5">
+        <KeyRound className="mt-0.5 h-5 w-5 text-emerald-400" />
+        <div>
+          <h2 className="text-base font-semibold text-slate-100">
+            Password Policy
+          </h2>
+          <p className="mt-1 text-sm text-slate-400">
+            Configure minimum password requirements for registrations,
+            invitations, password resets, and password changes.
+          </p>
+        </div>
+      </div>
+
+      {saveError && (
+        <div
+          role="alert"
+          className="mb-4 flex items-start gap-2.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-sm text-rose-200"
+        >
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+          <span>{saveError}</span>
+        </div>
+      )}
+
+      {saveMessage && (
+        <div className="mb-4 flex items-start gap-2.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-sm text-emerald-200">
+          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+          <span>{saveMessage}</span>
+        </div>
+      )}
+
+      <form onSubmit={handleSubmit} className="space-y-4">
+        <div className="max-w-xs">
+          <label
+            htmlFor="admin-password-min-length"
+            className="mb-1.5 block text-xs font-medium uppercase tracking-wider text-slate-400"
+          >
+            Minimum Length (10–64)
+          </label>
+          <input
+            id="admin-password-min-length"
+            type="number"
+            min={10}
+            max={64}
+            value={minLength}
+            onChange={(e) => setMinLength(Number(e.target.value))}
+            disabled={updateMutation.isPending}
+            className="w-full rounded-lg border border-slate-700/80 bg-slate-950/70 px-3.5 py-2 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none disabled:opacity-60"
+          />
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-slate-800/80 bg-slate-950/40 px-3.5 py-2.5 text-sm text-slate-200">
+            <input
+              type="checkbox"
+              checked={requireUppercase}
+              onChange={(e) => setRequireUppercase(e.target.checked)}
+              disabled={updateMutation.isPending}
+              className="h-4 w-4 rounded border-slate-600 bg-slate-900 accent-emerald-500"
+            />
+            <span>Require uppercase letter (A–Z)</span>
+          </label>
+
+          <label className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-slate-800/80 bg-slate-950/40 px-3.5 py-2.5 text-sm text-slate-200">
+            <input
+              type="checkbox"
+              checked={requireLowercase}
+              onChange={(e) => setRequireLowercase(e.target.checked)}
+              disabled={updateMutation.isPending}
+              className="h-4 w-4 rounded border-slate-600 bg-slate-900 accent-emerald-500"
+            />
+            <span>Require lowercase letter (a–z)</span>
+          </label>
+
+          <label className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-slate-800/80 bg-slate-950/40 px-3.5 py-2.5 text-sm text-slate-200">
+            <input
+              type="checkbox"
+              checked={requireDigit}
+              onChange={(e) => setRequireDigit(e.target.checked)}
+              disabled={updateMutation.isPending}
+              className="h-4 w-4 rounded border-slate-600 bg-slate-900 accent-emerald-500"
+            />
+            <span>Require number (0–9)</span>
+          </label>
+
+          <label className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-slate-800/80 bg-slate-950/40 px-3.5 py-2.5 text-sm text-slate-200">
+            <input
+              type="checkbox"
+              checked={requireSpecial}
+              onChange={(e) => setRequireSpecial(e.target.checked)}
+              disabled={updateMutation.isPending}
+              className="h-4 w-4 rounded border-slate-600 bg-slate-900 accent-emerald-500"
+            />
+            <span>Require special character (!@#$…)</span>
+          </label>
+        </div>
+
+        <div className="flex justify-end">
+          <button
+            type="submit"
+            disabled={updateMutation.isPending}
+            className="inline-flex items-center gap-2 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-60"
+          >
+            {updateMutation.isPending && (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            )}
+            <span>Save Password Policy</span>
+          </button>
+        </div>
+      </form>
+    </section>
+  );
+}
+
 export function AdminTab({ currentUserEmail }: AdminTabProps) {
   const healthQuery = useQuery({
     queryKey: ['health'],
@@ -798,6 +982,9 @@ export function AdminTab({ currentUserEmail }: AdminTabProps) {
           </div>
         )}
       </section>
+
+      {/* Password Policy Section */}
+      <AdminPasswordPolicySection />
 
       {/* System Audit Log Section */}
       <AdminAuditLogsSection />
