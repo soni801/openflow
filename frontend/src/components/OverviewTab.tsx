@@ -429,7 +429,6 @@ export function OverviewTab({
           >
             <PieChart className="h-3.5 w-3.5" />
             <span>Open Budget</span>
-            <ArrowRight className="h-3.5 w-3.5" />
           </button>
           <button
             type="button"

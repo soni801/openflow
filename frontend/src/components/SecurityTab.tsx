@@ -56,8 +56,10 @@ function formatUserAgent(userAgent: string | null): string {
   if (!ua) return 'Unknown device';
 
   let browser = '';
-  if (ua.includes('Edg/')) browser = 'Edge';
+  if (ua.includes('Ladybird/')) browser = 'Ladybird';
+  else if (ua.includes('Edg/')) browser = 'Edge';
   else if (ua.includes('OPR/') || ua.includes('Opera')) browser = 'Opera';
+  else if (ua.includes('Vivaldi/')) browser = 'Vivaldi';
   else if (ua.includes('Chrome/') || ua.includes('CriOS/')) browser = 'Chrome';
   else if (ua.includes('Firefox/') || ua.includes('FxiOS/')) browser = 'Firefox';
   else if (ua.includes('Safari/')) browser = 'Safari';

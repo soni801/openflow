@@ -38,6 +38,7 @@ import {
   SelectDropdown,
   type SelectOption,
 } from './SelectDropdown';
+import { ColorSwatchInput } from './ColorSwatchInput';
 
 const CATEGORY_KINDS: SelectOption[] = [
   { value: 'expense', label: 'Expense' },
@@ -1461,12 +1462,11 @@ export function RulesTab({ canWrite = true }: { canWrite?: boolean }) {
                 Color
               </label>
               <div className="flex items-center gap-2">
-                <input
+                <ColorSwatchInput
                   id="cat-color"
-                  type="color"
                   value={catColor}
-                  onChange={(e) => setCatColor(e.target.value)}
-                  className="h-8 w-10 cursor-pointer rounded border border-slate-700 bg-slate-950 p-0.5"
+                  onChange={setCatColor}
+                  ariaLabel="Category color"
                 />
                 <div className="flex flex-wrap gap-1">
                   {COLOR_PRESETS.slice(0, 4).map((hex) => (
@@ -1781,12 +1781,11 @@ export function RulesTab({ canWrite = true }: { canWrite?: boolean }) {
                   Color
                 </label>
                 <div className="flex flex-wrap items-center gap-2.5">
-                  <input
+                  <ColorSwatchInput
                     id="edit-cat-color"
-                    type="color"
                     value={editCatColor}
-                    onChange={(e) => setEditCatColor(e.target.value)}
-                    className="h-8 w-10 cursor-pointer rounded border border-slate-700 bg-slate-950 p-0.5"
+                    onChange={setEditCatColor}
+                    ariaLabel="Edit category color"
                   />
                   <div className="flex flex-wrap gap-1.5">
                     {COLOR_PRESETS.map((hex) => (

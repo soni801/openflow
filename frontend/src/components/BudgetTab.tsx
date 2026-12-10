@@ -48,6 +48,7 @@ import {
   parseMajorAmountToMinor,
 } from '../lib/format';
 import { BudgetArcChart } from './BudgetArcChart';
+import { ColorSwatchInput } from './ColorSwatchInput';
 import { CategorySelect } from './SelectDropdown';
 
 const BUCKET_COLOR_PRESETS = [
@@ -259,24 +260,21 @@ function BucketCard({
           </span>
         </div>
 
-        <div className="mt-3.5">
-          <svg
-            viewBox="0 0 100 8"
-            preserveAspectRatio="none"
-            className="block h-2 w-full overflow-hidden rounded-full bg-slate-950"
-            role="img"
-            aria-label={`${bucket.name} utilization ${formatBpsPercent(bucket.utilization_bps)}`}
-          >
-            <rect x="0" y="0" width="100" height="8" rx="4" fill="#0f172a" />
-            <rect
-              x="0"
-              y="0"
-              width={clampedWidth}
-              height="8"
-              rx="4"
-              fill={barColor}
-            />
-          </svg>
+        <div
+          className="mt-3.5 h-2 w-full overflow-hidden rounded-full bg-slate-950"
+          role="progressbar"
+          aria-label={`${bucket.name} utilization`}
+          aria-valuenow={Math.round(clampedWidth)}
+          aria-valuemin={0}
+          aria-valuemax={100}
+        >
+          <div
+            className="h-full rounded-full transition-all duration-500"
+            style={{
+              width: `${clampedWidth}%`,
+              backgroundColor: barColor,
+            }}
+          />
         </div>
 
         <div className="mt-3 grid grid-cols-2 gap-2 text-xs">
@@ -1940,20 +1938,16 @@ export function BudgetTab({ canWrite = true }: { canWrite?: boolean }) {
                       key={row.localKey}
                       className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-800 bg-slate-900/70 p-2.5"
                     >
-                      <input
-                        type="color"
+                      <ColorSwatchInput
                         value={row.color}
-                        onChange={(e) =>
+                        onChange={(hex) =>
                           setEditableBuckets((prev) =>
                             prev.map((item, idx) =>
-                              idx === index
-                                ? { ...item, color: e.target.value }
-                                : item,
+                              idx === index ? { ...item, color: hex } : item,
                             ),
                           )
                         }
-                        aria-label={`Bucket ${index + 1} color`}
-                        className="h-8 w-8 cursor-pointer rounded border border-slate-700 bg-slate-900 p-0.5"
+                        ariaLabel={`Bucket ${index + 1} color`}
                       />
 
                       <input

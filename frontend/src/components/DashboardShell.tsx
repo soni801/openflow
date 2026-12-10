@@ -10,6 +10,7 @@ import {
   ChevronDown,
   Code2,
   Eye,
+  FileText,
   HeartPulse,
   History,
   Landmark,
@@ -871,6 +872,7 @@ export function DashboardShell({
                 : {})}
               className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-slate-400 transition hover:bg-slate-900 hover:text-emerald-300"
             >
+              <FileText className="h-3.5 w-3.5" />
               <span>Terms</span>
             </a>
             <button
