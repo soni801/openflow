@@ -16,7 +16,7 @@ use url::Url;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::{auth::AppState, crypto::decrypt_secret, error::AppError};
+use crate::{auth::AppState, crypto::{SecretPurpose, decrypt_secret}, error::AppError};
 
 pub const SUPPORTED_WEBHOOK_EVENTS: &[&str] = &[
     "sync.completed",
@@ -457,7 +457,7 @@ pub async fn send_test_webhook(
     .ok_or_else(|| AppError::NotFound("Webhook not found.".to_string()))?;
 
     let url = validate_webhook_url(&row.url, state.config.webhook_allow_private_ips)?;
-    let secret = decrypt_secret(&state.config.encryption_key, &row.secret_encrypted)?;
+    let secret = decrypt_secret(&state.config.encryption_key, SecretPurpose::WebhookSigningSecret, user_id, &row.secret_encrypted)?;
     let delivery_id = Uuid::new_v4();
     let payload = serde_json::json!({
         "message": "Test webhook delivery from OpenFlow",
@@ -519,7 +519,7 @@ pub fn dispatch_webhook_event(
             else {
                 continue;
             };
-            let Ok(secret) = decrypt_secret(&state.config.encryption_key, &row.secret_encrypted)
+            let Ok(secret) = decrypt_secret(&state.config.encryption_key, SecretPurpose::WebhookSigningSecret, user_id, &row.secret_encrypted)
             else {
                 continue;
             };

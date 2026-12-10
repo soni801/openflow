@@ -1,6 +1,6 @@
 use aes_gcm::{
     Aes256Gcm, Nonce,
-    aead::{Aead, KeyInit, OsRng as AeadOsRng, rand_core::RngCore},
+    aead::{Aead, KeyInit, OsRng as AeadOsRng, Payload, rand_core::RngCore},
 };
 use argon2::{
     Argon2,
@@ -8,6 +8,7 @@ use argon2::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
 use crate::error::AppError;
 
@@ -56,8 +57,37 @@ pub fn generate_numeric_code_6() -> String {
     }
 }
 
+/// What an encrypted value is. Together with the owning user it forms the AES-GCM associated
+/// data, so a ciphertext copied into another column or another user's row fails to decrypt.
+#[derive(Clone, Copy, Debug)]
+pub enum SecretPurpose {
+    TotpSecret,
+    WebhookSigningSecret,
+    BankSession,
+}
+
+impl SecretPurpose {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::TotpSecret => "totp_secret",
+            Self::WebhookSigningSecret => "webhook_signing_secret",
+            Self::BankSession => "bank_session",
+        }
+    }
+}
+
+fn secret_aad(purpose: SecretPurpose, user_id: Uuid) -> String {
+    format!("openflow/v1/{}/{user_id}", purpose.as_str())
+}
+
 /// Encrypts plaintext using AES-256-GCM with a random 96-bit nonce prepended, base64-encoded.
-pub fn encrypt_secret(key: &[u8; 32], plaintext: &str) -> Result<String, AppError> {
+/// The ciphertext is bound to `purpose` and `user_id` as associated data.
+pub fn encrypt_secret(
+    key: &[u8; 32],
+    purpose: SecretPurpose,
+    user_id: Uuid,
+    plaintext: &str,
+) -> Result<String, AppError> {
     let cipher = Aes256Gcm::new_from_slice(key)
         .map_err(|e| AppError::Internal(format!("Cipher init failed: {e}")))?;
     let mut nonce_bytes = [0u8; 12];
@@ -65,7 +95,13 @@ pub fn encrypt_secret(key: &[u8; 32], plaintext: &str) -> Result<String, AppErro
     let nonce = Nonce::from_slice(&nonce_bytes);
 
     let ciphertext = cipher
-        .encrypt(nonce, plaintext.as_bytes())
+        .encrypt(
+            nonce,
+            Payload {
+                msg: plaintext.as_bytes(),
+                aad: secret_aad(purpose, user_id).as_bytes(),
+            },
+        )
         .map_err(|e| AppError::Internal(format!("Encryption failed: {e}")))?;
 
     let mut combined = Vec::with_capacity(nonce_bytes.len() + ciphertext.len());
@@ -74,7 +110,12 @@ pub fn encrypt_secret(key: &[u8; 32], plaintext: &str) -> Result<String, AppErro
     Ok(BASE64.encode(combined))
 }
 
-pub fn decrypt_secret(key: &[u8; 32], encoded: &str) -> Result<String, AppError> {
+pub fn decrypt_secret(
+    key: &[u8; 32],
+    purpose: SecretPurpose,
+    user_id: Uuid,
+    encoded: &str,
+) -> Result<String, AppError> {
     let combined = BASE64
         .decode(encoded)
         .map_err(|e| AppError::Internal(format!("Ciphertext decode failed: {e}")))?;
@@ -88,7 +129,13 @@ pub fn decrypt_secret(key: &[u8; 32], encoded: &str) -> Result<String, AppError>
     let nonce = Nonce::from_slice(nonce_bytes);
 
     let plaintext = cipher
-        .decrypt(nonce, ciphertext)
+        .decrypt(
+            nonce,
+            Payload {
+                msg: ciphertext,
+                aad: secret_aad(purpose, user_id).as_bytes(),
+            },
+        )
         .map_err(|_| AppError::Internal("Decryption failed (tampered or wrong key)".to_string()))?;
 
     String::from_utf8(plaintext)
@@ -109,17 +156,23 @@ mod tests {
     #[test]
     fn aes_gcm_roundtrip_and_tamper_rejection() {
         let key = [0x42u8; 32];
+        let user = Uuid::new_v4();
+        let purpose = SecretPurpose::BankSession;
         let secret = "enable_banking_session_12345";
-        let encrypted = encrypt_secret(&key, secret).expect("encrypt");
-        let decrypted = decrypt_secret(&key, &encrypted).expect("decrypt");
+        let encrypted = encrypt_secret(&key, purpose, user, secret).expect("encrypt");
+        let decrypted = decrypt_secret(&key, purpose, user, &encrypted).expect("decrypt");
         assert_eq!(decrypted, secret);
+
+        // Bound to its context: another user or purpose cannot decrypt it.
+        assert!(decrypt_secret(&key, purpose, Uuid::new_v4(), &encrypted).is_err());
+        assert!(decrypt_secret(&key, SecretPurpose::TotpSecret, user, &encrypted).is_err());
 
         // Tamper with ciphertext bytes
         let mut raw = BASE64.decode(&encrypted).expect("decode");
         let last = raw.len() - 1;
         raw[last] ^= 0xff;
         let tampered = BASE64.encode(raw);
-        assert!(decrypt_secret(&key, &tampered).is_err());
+        assert!(decrypt_secret(&key, purpose, user, &tampered).is_err());
     }
 
     #[test]

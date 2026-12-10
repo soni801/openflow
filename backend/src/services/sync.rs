@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use crate::{
     auth::AppState,
-    crypto::{decrypt_secret, encrypt_secret},
+    crypto::{SecretPurpose, decrypt_secret, encrypt_secret},
     enable_banking::{
         BankProvider, EbAccount, NormalizedTransaction, PsuHeaders, extract_balances,
         fetch_all_transactions, normalize_account_type, normalize_transactions,
@@ -273,7 +273,7 @@ pub async fn complete_bank_session(
     })?;
 
     let session = client.create_session(code).await?;
-    let encrypted_session = encrypt_secret(&state.config.encryption_key, &session.session_id)?;
+    let encrypted_session = encrypt_secret(&state.config.encryption_key, SecretPurpose::BankSession, user_id, &session.session_id)?;
     let now = Utc::now();
     let status = compute_connection_status("active", Some(consent_valid_until), now);
 
@@ -754,7 +754,7 @@ async fn execute_sync_inner(
     })?;
 
     // Validate stored session can be decrypted
-    let _session_id = decrypt_secret(&state.config.encryption_key, encrypted_session)
+    let _session_id = decrypt_secret(&state.config.encryption_key, SecretPurpose::BankSession, user_id, encrypted_session)
         .map_err(|e| (Some("DECRYPT_ERROR".to_string()), e))?;
 
     if conn.status == "expired" {

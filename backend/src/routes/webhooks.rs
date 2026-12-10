@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use crate::{
     auth::{AppState, AuthContext},
-    crypto::{encrypt_secret, generate_random_token},
+    crypto::{SecretPurpose, encrypt_secret, generate_random_token},
     error::AppError,
     services::webhooks::{
         SUPPORTED_WEBHOOK_EVENTS, WebhookDeliveryItem, is_supported_webhook_event,
@@ -157,7 +157,7 @@ pub async fn create_webhook(
     let events = normalize_events(&req.events)?;
 
     let (signing_secret, _, _) = generate_random_token("whsec_");
-    let secret_encrypted = encrypt_secret(&state.config.encryption_key, &signing_secret)?;
+    let secret_encrypted = encrypt_secret(&state.config.encryption_key, SecretPurpose::WebhookSigningSecret, auth.user_id, &signing_secret)?;
 
     let mut tx = state.db.begin().await?;
     let webhook = sqlx::query_as::<_, WebhookItem>(

@@ -14,7 +14,7 @@ use uuid::Uuid;
 use crate::{
     auth::{ActorType, AppState, AuthContext, VALID_SCOPES, format_avatar_url},
     crypto::{
-        decrypt_secret, generate_numeric_code_6, generate_random_token, sha256_hex,
+        SecretPurpose, decrypt_secret, generate_numeric_code_6, generate_random_token, sha256_hex,
         verify_password,
     },
     error::AppError,
@@ -862,7 +862,7 @@ pub async fn delete_account(
             let encrypted_secret = user_row.totp_secret_encrypted.as_deref().ok_or_else(|| {
                 AppError::Internal("2FA is enabled but secret is missing.".to_string())
             })?;
-            let secret = decrypt_secret(&state.config.encryption_key, encrypted_secret)?;
+            let secret = decrypt_secret(&state.config.encryption_key, SecretPurpose::TotpSecret, auth.user_id, encrypted_secret)?;
             let Some(matched_step) = verify_totp_code(
                 &secret,
                 code,

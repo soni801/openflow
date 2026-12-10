@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::{
     auth::{AppState, AuthContext},
-    crypto::{decrypt_secret, encrypt_secret, hash_password, sha256_hex, verify_password},
+    crypto::{SecretPurpose, decrypt_secret, encrypt_secret, hash_password, sha256_hex, verify_password},
     error::AppError,
     routes::auth::{MAX_PASSWORD_LEN, build_clear_cookie},
     security::load_password_policy,
@@ -487,7 +487,7 @@ pub async fn setup_totp(
     }
 
     let secret = totp::generate_totp_secret();
-    let encrypted = encrypt_secret(&state.config.encryption_key, &secret)?;
+    let encrypted = encrypt_secret(&state.config.encryption_key, SecretPurpose::TotpSecret, auth.user_id, &secret)?;
 
     sqlx::query(
         r#"
@@ -540,7 +540,7 @@ pub async fn confirm_totp(
     let encrypted = user.totp_secret_encrypted.as_deref().ok_or_else(|| {
         AppError::BadRequest("Start TOTP setup before confirming a code.".to_string())
     })?;
-    let secret = decrypt_secret(&state.config.encryption_key, encrypted)?;
+    let secret = decrypt_secret(&state.config.encryption_key, SecretPurpose::TotpSecret, auth.user_id, encrypted)?;
 
     let Some(matched_step) =
         totp::verify_totp_code(&secret, &req.code, Utc::now().timestamp(), None)
@@ -629,7 +629,7 @@ pub async fn disable_totp(
     let encrypted = user.totp_secret_encrypted.as_deref().ok_or_else(|| {
         AppError::Internal("TOTP is enabled but secret is missing.".to_string())
     })?;
-    let secret = decrypt_secret(&state.config.encryption_key, encrypted)?;
+    let secret = decrypt_secret(&state.config.encryption_key, SecretPurpose::TotpSecret, auth.user_id, encrypted)?;
 
     let mut tx = state.db.begin().await?;
     let totp_ok = totp::verify_totp_code(
@@ -738,7 +738,7 @@ pub async fn regenerate_recovery_codes(
     let encrypted = user.totp_secret_encrypted.as_deref().ok_or_else(|| {
         AppError::Internal("TOTP is enabled but secret is missing.".to_string())
     })?;
-    let secret = decrypt_secret(&state.config.encryption_key, encrypted)?;
+    let secret = decrypt_secret(&state.config.encryption_key, SecretPurpose::TotpSecret, auth.user_id, encrypted)?;
     let Some(matched_step) = totp::verify_totp_code(
         &secret,
         &req.code,

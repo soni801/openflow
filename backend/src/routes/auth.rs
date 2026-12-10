@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use crate::{
     auth::{ActorType, AppState, AuthContext, SESSION_COOKIE_NAME, VALID_SCOPES, format_avatar_url},
-    crypto::{decrypt_secret, generate_random_token, hash_password, sha256_hex, verify_password},
+    crypto::{SecretPurpose, decrypt_secret, generate_random_token, hash_password, sha256_hex, verify_password},
     error::AppError,
     security::{ClientIp, PasswordPolicy, load_password_policy},
     totp,
@@ -690,7 +690,7 @@ pub async fn login(
             let encrypted_secret = user.totp_secret_encrypted.as_deref().ok_or_else(|| {
                 AppError::Internal("TOTP is enabled but secret is missing.".to_string())
             })?;
-            let secret = decrypt_secret(&state.config.encryption_key, encrypted_secret)?;
+            let secret = decrypt_secret(&state.config.encryption_key, SecretPurpose::TotpSecret, user.id, encrypted_secret)?;
             let Some(matched_step) = totp::verify_totp_code(
                 &secret,
                 code,
