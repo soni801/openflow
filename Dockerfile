@@ -2,8 +2,8 @@
 FROM node:22-alpine AS frontend-builder
 WORKDIR /app/frontend
 RUN corepack enable && corepack prepare pnpm@10.13.1 --activate
-COPY frontend/package.json frontend/pnpm-lock.yaml* ./
-RUN pnpm install --frozen-lockfile || pnpm install
+COPY frontend/package.json frontend/pnpm-lock.yaml ./
+RUN pnpm install --frozen-lockfile
 COPY frontend/ ./
 RUN pnpm build
 

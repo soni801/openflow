@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# Dumps contain all financial data: keep them readable by the owner only.
+umask 077
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"

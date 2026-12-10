@@ -143,7 +143,7 @@ REQUIRE_EMAIL_VERIFICATION=true
 
 Forward HTTPS traffic from your reverse proxy to `127.0.0.1:${OPENFLOW_PORT:-8080}` (or to the `openflow:8080` service on a shared Docker network).
 
-- Avoid exposing port `8080` directly to the public internet (e.g., restrict it via firewall or bind `127.0.0.1:${OPENFLOW_PORT:-8080}:8080` in `docker-compose.yml`).
+- The app port is published on `127.0.0.1` only by default (`OPENFLOW_BIND`). Docker-published ports bypass host firewalls such as ufw, so only set `OPENFLOW_BIND=0.0.0.0` if you really need direct LAN access.
 - Ensure your proxy preserves the `Host` header and forwards `X-Forwarded-For` / `X-Real-IP` (required when `TRUST_PROXY=true` for accurate rate limiting and session IP logging). OpenFlow uses the **rightmost** `X-Forwarded-For` entry, i.e. the address your proxy appended, so it expects exactly one proxy hop in front of it.
 - If you use `/mcp` SSE streaming, disable response buffering on the proxy for `/mcp`.
 
@@ -210,12 +210,13 @@ You can override the built-in templates without rebuilding the Docker image in t
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
+| `OPENFLOW_BIND` | `127.0.0.1` | Host interface the app port is published on (`docker-compose.yml`). |
 | `OPENFLOW_PORT` | `8080` | Host port mapped to the OpenFlow container (`docker-compose.yml`). |
 | `POSTGRES_USER` | `openflow` | PostgreSQL username. |
-| `POSTGRES_PASSWORD` | `openflow_dev_password` | PostgreSQL password (must match `DATABASE_URL`). |
+| `POSTGRES_PASSWORD` | — | PostgreSQL password (must match `DATABASE_URL`). |
 | `POSTGRES_DB` | `openflow` | PostgreSQL database name. |
-| `DATABASE_URL` | `postgres://openflow:openflow_dev_password@postgres:5432/openflow` | PostgreSQL connection string (**required**). |
-| `APP_ENCRYPTION_KEY` | `0123...` (dev only) | 64-character hex (32-byte) AES-256-GCM key (**required**). |
+| `DATABASE_URL` | — | PostgreSQL connection string (**required**). |
+| `APP_ENCRYPTION_KEY` | — | 64-character hex (32-byte) AES-256-GCM key (**required**; compose refuses to start without it). |
 | `PUBLIC_BASE_URL` | `http://localhost:8080` | External URL used for OAuth callbacks, HSTS/HTTPS detection, and CSRF allowed origin. |
 | `COOKIE_SECURE` | `false` | Marks session cookies `Secure` and enables HSTS. Automatically on when `PUBLIC_BASE_URL` starts with `https://`. |
 | `ALLOW_REGISTRATION` | `false` | Set `true` to allow open public sign-ups. The very first (admin) account can always register while no account exists. |

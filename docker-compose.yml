@@ -4,7 +4,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-openflow}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-openflow_dev_password}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: ${POSTGRES_DB:-openflow}
     volumes:
       - openflow_pgdata:/var/lib/postgresql/data
@@ -23,12 +23,13 @@ services:
       postgres:
         condition: service_healthy
     ports:
-      - "${OPENFLOW_PORT:-8080}:8080"
+      # Loopback only by default: put a reverse proxy in front, or set OPENFLOW_BIND=0.0.0.0 deliberately.
+      - "${OPENFLOW_BIND:-127.0.0.1}:${OPENFLOW_PORT:-8080}:8080"
     environment:
       HOST: 0.0.0.0
       PORT: 8080
-      DATABASE_URL: ${DATABASE_URL:-postgres://openflow:openflow_dev_password@postgres:5432/openflow}
-      APP_ENCRYPTION_KEY: ${APP_ENCRYPTION_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
+      APP_ENCRYPTION_KEY: ${APP_ENCRYPTION_KEY:?Set APP_ENCRYPTION_KEY in .env (openssl rand -hex 32)}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8080}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-false}
