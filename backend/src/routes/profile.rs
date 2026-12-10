@@ -446,6 +446,7 @@ pub async fn delete_avatar(
 struct DeleteAccountAuthRow {
     email: String,
     password_hash: String,
+    is_admin: bool,
     totp_enabled: bool,
     totp_secret_encrypted: Option<String>,
 }
@@ -460,7 +461,8 @@ struct DeleteAccountAuthRow {
         (status = 204, description = "User account and all associated data permanently deleted"),
         (status = 400, description = "Invalid input or missing 2FA code", body = crate::error::ProblemDetails),
         (status = 401, description = "Unauthorized or invalid credentials", body = crate::error::ProblemDetails),
-        (status = 403, description = "Owner session required", body = crate::error::ProblemDetails)
+        (status = 403, description = "Owner session required", body = crate::error::ProblemDetails),
+        (status = 409, description = "Cannot delete the last administrator", body = crate::error::ProblemDetails)
     )
 )]
 pub async fn delete_account(
@@ -479,7 +481,7 @@ pub async fn delete_account(
 
     let user_row = sqlx::query_as::<_, DeleteAccountAuthRow>(
         r#"
-        SELECT email, password_hash, totp_enabled, totp_secret_encrypted
+        SELECT email, password_hash, is_admin, totp_enabled, totp_secret_encrypted
         FROM users
         WHERE id = $1
         "#,
@@ -540,6 +542,21 @@ pub async fn delete_account(
         } else {
             return Err(AppError::BadRequest(
                 "Two-factor authentication code or recovery code is required.".to_string(),
+            ));
+        }
+    }
+
+    if user_row.is_admin {
+        let (other_users, other_admins): (i64, i64) = sqlx::query_as(
+            "SELECT COUNT(*), COUNT(*) FILTER (WHERE is_admin) FROM users WHERE id <> $1",
+        )
+        .bind(auth.user_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if other_users > 0 && other_admins == 0 {
+            return Err(AppError::Conflict(
+                "You are the only administrator on this instance. Promote another user to admin before deleting your account."
+                    .to_string(),
             ));
         }
     }

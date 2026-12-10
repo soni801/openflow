@@ -140,8 +140,9 @@ export function App() {
 
   function handleSignedOut() {
     queryClient.setQueryData(['auth', 'me'], null);
-    queryClient.removeQueries({ queryKey: ['tokens'] });
-    queryClient.removeQueries({ queryKey: ['admin', 'invitations'] });
+    queryClient.removeQueries({
+      predicate: (query) => query.queryKey[0] !== 'auth',
+    });
     void queryClient.invalidateQueries({ queryKey: ['auth', 'config'] });
   }
 

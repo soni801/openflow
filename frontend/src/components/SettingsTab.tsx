@@ -236,6 +236,7 @@ function ProfileSection({
   const [deletePassword, setDeletePassword] = useState('');
   const [deleteTotpCode, setDeleteTotpCode] = useState('');
   const [deleteUseRecovery, setDeleteUseRecovery] = useState(false);
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -272,7 +273,6 @@ function ProfileSection({
   const deleteAccountMutation = useMutation({
     mutationFn: api.deleteAccount,
     onSuccess: () => {
-      queryClient.clear();
       onSignedOut();
     },
     onError: (err) => {
@@ -285,6 +285,10 @@ function ProfileSection({
     setDeleteError(null);
     if (!deletePassword) {
       setDeleteError('Please enter your current password.');
+      return;
+    }
+    if (deleteConfirmText.trim() !== 'DELETE') {
+      setDeleteError('Type DELETE to confirm permanent account deletion.');
       return;
     }
     if (user.totp_enabled && !deleteTotpCode.trim()) {
@@ -710,7 +714,15 @@ function ProfileSection({
           <button
             type="button"
             onClick={() => {
-              setDeleteOpen((prev) => !prev);
+              setDeleteOpen((prev) => {
+                const next = !prev;
+                if (!next) {
+                  setDeleteConfirmText('');
+                  setDeletePassword('');
+                  setDeleteTotpCode('');
+                }
+                return next;
+              });
               setDeleteError(null);
             }}
             className="inline-flex w-fit shrink-0 items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3.5 py-2 text-xs font-medium text-rose-200 transition hover:bg-rose-500/20"
@@ -785,11 +797,52 @@ function ProfileSection({
               )}
             </div>
 
+            <div>
+              <label
+                htmlFor="delete-account-confirm"
+                className="mb-1.5 block text-xs font-medium uppercase tracking-wider text-slate-400"
+              >
+                Type <span className="font-mono text-rose-300">DELETE</span> to
+                confirm
+              </label>
+              <input
+                id="delete-account-confirm"
+                type="text"
+                required
+                value={deleteConfirmText}
+                onChange={(e) => setDeleteConfirmText(e.target.value)}
+                placeholder="DELETE"
+                disabled={deleteAccountMutation.isPending}
+                className="w-full rounded-lg border border-slate-700/80 bg-slate-950/70 px-3.5 py-2 font-mono text-sm text-slate-100 placeholder:text-slate-500 focus:border-rose-500 focus:outline-none disabled:opacity-60 sm:max-w-xs"
+              />
+            </div>
+
+            {(!user.totp_enabled || user.is_admin) && (
+              <div className="space-y-1 text-xs text-slate-400">
+                {!user.totp_enabled && (
+                  <p>
+                    Two-factor authentication is not enabled on this account;
+                    enabling 2FA in Security is recommended for stronger
+                    protection.
+                  </p>
+                )}
+                {user.is_admin && (
+                  <p>
+                    As an administrator, your account cannot be deleted if you
+                    are the last remaining admin while other users still exist.
+                  </p>
+                )}
+              </div>
+            )}
+
             <div className="flex justify-end">
               <button
                 type="submit"
-                disabled={deleteAccountMutation.isPending}
-                className="inline-flex items-center gap-2 rounded-lg bg-rose-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-rose-500 disabled:opacity-60"
+                disabled={
+                  deleteAccountMutation.isPending ||
+                  deleteConfirmText.trim() !== 'DELETE'
+                }
+                className="inline-flex items-center gap-2 rounded-lg bg-rose-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-rose-500 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {deleteAccountMutation.isPending ? (
                   <>
