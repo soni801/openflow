@@ -223,6 +223,8 @@ pub async fn list_rules(
     Ok(Json(rules))
 }
 
+const MAX_RULES_PER_USER: i64 = 1000;
+
 pub async fn create_rule_for_user(
     db: &PgPool,
     auth: &AuthContext,
@@ -248,6 +250,16 @@ pub async fn create_rule_for_user(
         .map_err(|e| AppError::Internal(format!("Failed to serialize conditions: {e}")))?;
 
     let mut tx = db.begin().await?;
+    let rule_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM categorization_rules WHERE user_id = $1")
+            .bind(auth.user_id)
+            .fetch_one(&mut *tx)
+            .await?;
+    if rule_count >= MAX_RULES_PER_USER {
+        return Err(AppError::BadRequest(format!(
+            "You can have at most {MAX_RULES_PER_USER} rules. Delete unused rules first."
+        )));
+    }
     if let Some(cat_id) = req.target_category_id {
         ensure_category_owned(&mut tx, auth.user_id, cat_id).await?;
     }

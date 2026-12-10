@@ -367,10 +367,12 @@ impl RuleConditions {
         }
 
         if let Some(ref pattern) = self.remittance_regex {
-            RegexBuilder::new(pattern)
-                .size_limit(1 << 20)
-                .case_insensitive(true)
-                .build()
+            if pattern.chars().count() > MAX_REMITTANCE_REGEX_LEN {
+                return Err(AppError::BadRequest(format!(
+                    "remittance_regex must be at most {MAX_REMITTANCE_REGEX_LEN} characters."
+                )));
+            }
+            build_remittance_regex(pattern)
                 .map_err(|e| AppError::BadRequest(format!("Invalid remittance_regex: {e}")))?;
         }
 
@@ -391,6 +393,33 @@ pub struct CategorizableTx {
 }
 
 /// Evaluates whether all specified conditions on a rule match the transaction.
+pub const MAX_REMITTANCE_REGEX_LEN: usize = 512;
+const REGEX_CACHE_CAPACITY: usize = 512;
+
+fn build_remittance_regex(pattern: &str) -> Result<Regex, regex::Error> {
+    RegexBuilder::new(pattern)
+        .size_limit(1 << 20)
+        .case_insensitive(true)
+        .build()
+}
+
+/// Compiled rule regexes, shared across categorization runs. Matching runs once per
+/// transaction x rule, so recompiling each time let large patterns pin the CPU.
+fn cached_remittance_regex(pattern: &str) -> Option<Regex> {
+    static CACHE: std::sync::LazyLock<std::sync::Mutex<HashMap<String, Option<Regex>>>> =
+        std::sync::LazyLock::new(Default::default);
+    let mut cache = CACHE.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(entry) = cache.get(pattern) {
+        return entry.clone();
+    }
+    if cache.len() >= REGEX_CACHE_CAPACITY {
+        cache.clear();
+    }
+    let compiled = build_remittance_regex(pattern).ok();
+    cache.insert(pattern.to_string(), compiled.clone());
+    compiled
+}
+
 pub fn rule_matches(conditions: &RuleConditions, tx: &CategorizableTx) -> bool {
     if !conditions.has_any() {
         return false;
@@ -451,11 +480,7 @@ pub fn rule_matches(conditions: &RuleConditions, tx: &CategorizableTx) -> bool {
         let Some(ref rem) = tx.remittance_info else {
             return false;
         };
-        let Ok(re) = RegexBuilder::new(pattern)
-            .size_limit(1 << 20)
-            .case_insensitive(true)
-            .build()
-        else {
+        let Some(re) = cached_remittance_regex(pattern) else {
             return false;
         };
         if !re.is_match(rem) {
