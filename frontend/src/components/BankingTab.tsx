@@ -291,6 +291,11 @@ function AccountRow({ account, canWrite = true, onUpdated }: AccountRowProps) {
             >
               {getAccountTypeLabel(account.account_type)}
             </span>
+            {!account.connection_id && (
+              <span className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-300">
+                Manual / Disconnected
+              </span>
+            )}
             {account.is_archived && (
               <span className="rounded-md border border-slate-700 bg-slate-800 px-2 py-0.5 text-[11px] font-medium text-slate-400">
                 Archived
@@ -592,8 +597,8 @@ export function BankingTab({
       setActionBanner({
         type: 'success',
         message: variables.deleteTransactions
-          ? 'Bank connection and imported transactions removed.'
-          : 'Bank connection removed. Existing transactions were kept as manual records.',
+          ? 'Bank connection, synced accounts, and imported transactions removed.'
+          : 'Bank connection removed. Accounts and existing transactions were kept as manual records.',
       });
     },
     onError: (err) => {
@@ -1367,7 +1372,7 @@ export function BankingTab({
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h2 className="text-base font-semibold text-slate-100">
-              Synced Accounts
+              Accounts
             </h2>
             <p className="text-xs text-slate-400">
               Customize display names, account types, and whether balances count
@@ -1400,7 +1405,7 @@ export function BankingTab({
           <div className="rounded-lg border border-dashed border-slate-800 bg-slate-950/40 px-4 py-8 text-center">
             <CreditCard className="mx-auto h-7 w-7 text-slate-600" />
             <p className="mt-2 text-sm font-medium text-slate-300">
-              No synced accounts
+              No accounts yet
             </p>
             <p className="mt-1 text-xs text-slate-500">
               Connect and sync a bank above to import your accounts and balances.
@@ -1443,8 +1448,9 @@ export function BankingTab({
               </h2>
               <p className="mt-1 text-xs leading-relaxed text-slate-400">
                 Disconnecting stops automatic bank syncing and withdraws your
-                Art. 9(2)(a) consent for future imports. Choose what should
-                happen to transactions already imported from this connection:
+                Art. 9(2)(a) consent for future imports. Choose whether to
+                delete the synced accounts and transactions from this connection
+                or keep them as manual records:
               </p>
               <p className="mt-2 text-xs leading-relaxed text-slate-400">
                 Choosing to keep transactions as manual records means your
@@ -1481,7 +1487,7 @@ export function BankingTab({
               {deleteMutation.isPending && (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
               )}
-              <span>Disconnect &amp; delete imported transactions</span>
+              <span>Disconnect &amp; delete accounts and transactions</span>
             </button>
 
             <button

@@ -834,6 +834,7 @@ pub async fn delete_connection(
     }
 
     let mut deleted_transactions_count: u64 = 0;
+    let mut deleted_accounts_count: u64 = 0;
     if delete_transactions {
         let deleted_tx = sqlx::query(
             r#"
@@ -849,6 +850,15 @@ pub async fn delete_connection(
         .execute(&mut *tx)
         .await?;
         deleted_transactions_count = deleted_tx.rows_affected();
+
+        let deleted_acc = sqlx::query(
+            "DELETE FROM accounts WHERE connection_id = $1 AND user_id = $2",
+        )
+        .bind(id)
+        .bind(auth.user_id)
+        .execute(&mut *tx)
+        .await?;
+        deleted_accounts_count = deleted_acc.rows_affected();
     }
 
     let res = sqlx::query("DELETE FROM bank_connections WHERE id = $1 AND user_id = $2")
@@ -872,6 +882,7 @@ pub async fn delete_connection(
     .bind(serde_json::json!({
         "delete_transactions": delete_transactions,
         "deleted_transactions_count": deleted_transactions_count,
+        "deleted_accounts_count": deleted_accounts_count,
         "continued_art9_consent_for_retained": !delete_transactions,
     }))
     .execute(&mut *tx)
