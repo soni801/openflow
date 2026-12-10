@@ -1050,6 +1050,33 @@ export function describeAuditEntry(
   }
 
   // Profile & avatar
+  if (action === 'profile.email_change_requested') {
+    return {
+      title: `${actorPhrase} requested an email address change`,
+      sourceBadge,
+      icon: <User className="h-4 w-4" />,
+      iconContainerClass: 'border-amber-500/30 bg-amber-500/10 text-amber-300',
+      details: diff ? extractProfileDetails(diff) : [],
+    };
+  }
+  if (action === 'profile.email_changed') {
+    return {
+      title: `${actorPhrase} updated their email address`,
+      sourceBadge,
+      icon: <User className="h-4 w-4" />,
+      iconContainerClass: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300',
+      details: diff ? extractProfileDetails(diff) : [],
+    };
+  }
+  if (action === 'profile.email_change_cancelled') {
+    return {
+      title: `${actorPhrase} cancelled a pending email change`,
+      sourceBadge,
+      icon: <User className="h-4 w-4" />,
+      iconContainerClass: 'border-slate-700 bg-slate-800 text-slate-300',
+      details: [],
+    };
+  }
   if (action.startsWith('profile.') || action.startsWith('avatar.')) {
     return {
       title: `${actorPhrase} updated profile settings`,

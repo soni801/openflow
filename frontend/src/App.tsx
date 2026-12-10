@@ -12,23 +12,36 @@ interface InitialEmailTokens {
   verifyToken: string | null;
   resetToken: string | null;
   inviteToken: string | null;
+  emailChangeToken: string | null;
 }
 
 function readInitialEmailTokens(): InitialEmailTokens {
   if (typeof window === 'undefined') {
-    return { verifyToken: null, resetToken: null, inviteToken: null };
+    return {
+      verifyToken: null,
+      resetToken: null,
+      inviteToken: null,
+      emailChangeToken: null,
+    };
   }
   const params = new URLSearchParams(window.location.search);
   const verifyToken = params.get('verify_email');
   const resetToken = params.get('reset_password');
   const inviteToken = params.get('invite');
-  if (verifyToken !== null || resetToken !== null || inviteToken !== null) {
+  const emailChangeToken = params.get('confirm_email_change');
+  if (
+    verifyToken !== null ||
+    resetToken !== null ||
+    inviteToken !== null ||
+    emailChangeToken !== null
+  ) {
     window.history.replaceState({}, '', window.location.pathname);
   }
   return {
     verifyToken: verifyToken?.trim() || null,
     resetToken: resetToken?.trim() || null,
     inviteToken: inviteToken?.trim() || null,
+    emailChangeToken: emailChangeToken?.trim() || null,
   };
 }
 
@@ -52,11 +65,15 @@ export function App() {
   const [inviteToken, setInviteToken] = useState<string | null>(
     initialTokens.inviteToken,
   );
+  const [emailChangeToken, setEmailChangeToken] = useState<string | null>(
+    initialTokens.emailChangeToken,
+  );
   const [emailNotice, setEmailNotice] = useState<{
     variant: 'success' | 'error';
     message: string;
   } | null>(null);
   const verifiedTokenRef = useRef<string | null>(null);
+  const emailChangeTokenRef = useRef<string | null>(null);
 
   useEffect(() => {
     function handlePopState() {
@@ -133,6 +150,37 @@ export function App() {
     setInviteToken(null);
   }, [user, inviteToken]);
 
+  useEffect(() => {
+    if (!user || !emailChangeToken) return;
+    if (emailChangeTokenRef.current === emailChangeToken) return;
+    emailChangeTokenRef.current = emailChangeToken;
+
+    let cancelled = false;
+    void api
+      .confirmEmailChange({ token: emailChangeToken })
+      .then((res) => {
+        if (cancelled) return;
+        setEmailNotice({
+          variant: 'success',
+          message: res.message,
+        });
+        setEmailChangeToken(null);
+        void queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        setEmailNotice({
+          variant: 'error',
+          message: getErrorMessage(error),
+        });
+        setEmailChangeToken(null);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [user, emailChangeToken, queryClient]);
+
   function handleAuthenticated(authenticatedUser: AuthUserResponse) {
     queryClient.setQueryData(['auth', 'me'], authenticatedUser);
     void queryClient.invalidateQueries({ queryKey: ['auth', 'config'] });
@@ -188,6 +236,8 @@ export function App() {
         onVerifyHandled={() => setVerifyToken(null)}
         initialInviteToken={inviteToken}
         onInviteHandled={() => setInviteToken(null)}
+        initialEmailChangeToken={emailChangeToken}
+        onEmailChangeHandled={() => setEmailChangeToken(null)}
         onAuthenticated={handleAuthenticated}
       />
     );

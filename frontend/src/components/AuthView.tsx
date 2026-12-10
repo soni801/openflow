@@ -57,6 +57,8 @@ interface AuthViewProps {
   onResetComplete?: () => void;
   initialInviteToken?: string | null;
   onInviteHandled?: () => void;
+  initialEmailChangeToken?: string | null;
+  onEmailChangeHandled?: () => void;
 }
 
 function getErrorMessage(error: unknown): string {
@@ -77,6 +79,8 @@ export function AuthView({
   onResetComplete,
   initialInviteToken,
   onInviteHandled,
+  initialEmailChangeToken,
+  onEmailChangeHandled,
 }: AuthViewProps) {
   const [mode, setMode] = useState<AuthMode>(() => {
     if (initialResetToken) return 'reset-password';
@@ -104,6 +108,7 @@ export function AuthView({
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
   const verifyProcessedRef = useRef<string | null>(null);
   const inviteProcessedRef = useRef<string | null>(null);
+  const emailChangeProcessedRef = useRef<string | null>(null);
 
   const authConfigQuery = useQuery({
     queryKey: ['auth', 'config'],
@@ -143,6 +148,36 @@ export function AuthView({
       cancelled = true;
     };
   }, [initialVerifyToken, onVerifyHandled]);
+
+  useEffect(() => {
+    if (!initialEmailChangeToken) return;
+    if (emailChangeProcessedRef.current === initialEmailChangeToken) return;
+    emailChangeProcessedRef.current = initialEmailChangeToken;
+
+    let cancelled = false;
+    void api
+      .confirmEmailChange({ token: initialEmailChangeToken })
+      .then((res) => {
+        if (cancelled) return;
+        setEmail(res.email);
+        setInfoMessage(
+          `Email address updated to ${res.email} — sign in with your new email address.`,
+        );
+        setClientError(null);
+        setMode('signin');
+        onEmailChangeHandled?.();
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        setClientError(getErrorMessage(error));
+        setMode('signin');
+        onEmailChangeHandled?.();
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [initialEmailChangeToken, onEmailChangeHandled]);
 
   useEffect(() => {
     if (!initialInviteToken) return;

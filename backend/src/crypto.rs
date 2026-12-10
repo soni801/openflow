@@ -45,6 +45,17 @@ pub fn generate_random_token(prefix: &str) -> (String, String, String) {
     (plaintext, prefix_preview, hash)
 }
 
+pub fn generate_numeric_code_6() -> String {
+    loop {
+        let mut buf = [0u8; 4];
+        AeadOsRng.fill_bytes(&mut buf);
+        let value = u32::from_le_bytes(buf);
+        if value < 4_294_000_000 {
+            return format!("{:06}", value % 1_000_000);
+        }
+    }
+}
+
 /// Encrypts plaintext using AES-256-GCM with a random 96-bit nonce prepended, base64-encoded.
 pub fn encrypt_secret(key: &[u8; 32], plaintext: &str) -> Result<String, AppError> {
     let cipher = Aes256Gcm::new_from_slice(key)
@@ -109,5 +120,14 @@ mod tests {
         raw[last] ^= 0xff;
         let tampered = BASE64.encode(raw);
         assert!(decrypt_secret(&key, &tampered).is_err());
+    }
+
+    #[test]
+    fn generates_6_digit_numeric_code() {
+        for _ in 0..20 {
+            let code = generate_numeric_code_6();
+            assert_eq!(code.len(), 6);
+            assert!(code.bytes().all(|b| b.is_ascii_digit()));
+        }
     }
 }

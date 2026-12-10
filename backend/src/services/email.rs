@@ -101,6 +101,62 @@ impl Mailer {
         Ok(())
     }
 
+    pub async fn send_email_change_confirmation(
+        &self,
+        new_email: &str,
+        display_name: &str,
+        raw_token: &str,
+    ) -> Result<(), AppError> {
+        let message =
+            self.build_email_change_confirmation_message(new_email, display_name, raw_token)?;
+        self.transport.send(message).await.map_err(|err| {
+            tracing::error!(error = %err, to = %new_email, "Failed to send email change confirmation");
+            AppError::Internal("Failed to send email confirmation.".to_string())
+        })?;
+        Ok(())
+    }
+
+    pub async fn send_email_change_notice(
+        &self,
+        old_email: &str,
+        display_name: &str,
+        new_email: &str,
+    ) -> Result<(), AppError> {
+        let message = self.build_email_change_notice_message(old_email, display_name, new_email)?;
+        self.transport.send(message).await.map_err(|err| {
+            tracing::error!(error = %err, to = %old_email, "Failed to send email change notice");
+            AppError::Internal("Failed to send email change notice.".to_string())
+        })?;
+        Ok(())
+    }
+
+    pub async fn send_account_deletion_code_email(
+        &self,
+        to_email: &str,
+        display_name: &str,
+        code: &str,
+    ) -> Result<(), AppError> {
+        let message = self.build_account_deletion_code_message(to_email, display_name, code)?;
+        self.transport.send(message).await.map_err(|err| {
+            tracing::error!(error = %err, to = %to_email, "Failed to send account deletion code email");
+            AppError::Internal("Failed to send account deletion confirmation code.".to_string())
+        })?;
+        Ok(())
+    }
+
+    pub async fn send_account_deleted_receipt_email(
+        &self,
+        to_email: &str,
+        display_name: &str,
+    ) -> Result<(), AppError> {
+        let message = self.build_account_deleted_receipt_message(to_email, display_name)?;
+        self.transport.send(message).await.map_err(|err| {
+            tracing::error!(error = %err, to = %to_email, "Failed to send account deleted receipt email");
+            AppError::Internal("Failed to send account deleted receipt.".to_string())
+        })?;
+        Ok(())
+    }
+
     fn build_verification_message(
         &self,
         to_email: &str,
@@ -295,6 +351,229 @@ Privacy notice: Your email address was used solely to send this invitation at {i
             )
             .map_err(|err| AppError::Internal(format!("Failed to build invitation email: {err}")))
     }
+
+    fn build_email_change_confirmation_message(
+        &self,
+        new_email: &str,
+        display_name: &str,
+        raw_token: &str,
+    ) -> Result<Message, AppError> {
+        let to_mailbox: Mailbox = new_email
+            .parse()
+            .map_err(|_| AppError::BadRequest("Invalid recipient email address.".to_string()))?;
+        let link = build_action_link(&self.public_base_url, "confirm_email_change", raw_token);
+        let safe_name = escape_html(display_name);
+        let safe_link = escape_html(&link);
+
+        let text_body = format!(
+            "Hi {display_name},\n\n\
+Confirm your new email address for your OpenFlow account by opening the link below:\n\n\
+{link}\n\n\
+This link expires in 24 hours. If you did not request an email change, you can safely ignore this message.\n"
+        );
+
+        let html_body = format!(
+            r#"<!DOCTYPE html>
+<html lang="en">
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #0f172a; color: #e2e8f0; padding: 24px;">
+  <div style="max-width: 520px; margin: 0 auto; background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 24px;">
+    <h2 style="margin: 0 0 12px; color: #f8fafc;">Confirm your new OpenFlow email</h2>
+    <p style="margin: 0 0 16px; line-height: 1.5;">Hi {safe_name},</p>
+    <p style="margin: 0 0 20px; line-height: 1.5;">Click the button below to confirm changing your OpenFlow account email address.</p>
+    <p style="margin: 0 0 20px;">
+      <a href="{safe_link}" style="display: inline-block; background: #10b981; color: #020617; font-weight: 600; text-decoration: none; padding: 10px 18px; border-radius: 8px;">Confirm New Email</a>
+    </p>
+    <p style="margin: 0 0 8px; font-size: 13px; color: #94a3b8;">Or copy this link into your browser:</p>
+    <p style="margin: 0 0 16px; font-size: 12px; word-break: break-all; color: #cbd5e1;">{safe_link}</p>
+    <p style="margin: 0; font-size: 12px; color: #94a3b8;">This link expires in 24 hours. If you did not request this change, you can ignore this message.</p>
+  </div>
+</body>
+</html>"#
+        );
+
+        Message::builder()
+            .from(self.from.clone())
+            .to(to_mailbox)
+            .subject("Confirm your new OpenFlow email address")
+            .multipart(
+                MultiPart::alternative()
+                    .singlepart(
+                        SinglePart::builder()
+                            .header(ContentType::TEXT_PLAIN)
+                            .body(text_body),
+                    )
+                    .singlepart(
+                        SinglePart::builder()
+                            .header(ContentType::TEXT_HTML)
+                            .body(html_body),
+                    ),
+            )
+            .map_err(|err| {
+                AppError::Internal(format!("Failed to build email change confirmation: {err}"))
+            })
+    }
+
+    fn build_email_change_notice_message(
+        &self,
+        old_email: &str,
+        display_name: &str,
+        new_email: &str,
+    ) -> Result<Message, AppError> {
+        let to_mailbox: Mailbox = old_email
+            .parse()
+            .map_err(|_| AppError::BadRequest("Invalid recipient email address.".to_string()))?;
+        let safe_name = escape_html(display_name);
+        let safe_new_email = escape_html(new_email);
+
+        let text_body = format!(
+            "Hi {display_name},\n\n\
+A request was made to change the email address on your OpenFlow account to {new_email}.\n\n\
+Your email will remain {old_email} until the new address is confirmed. If you did not make this request, cancel the pending change in Settings -> Profile and change your password immediately.\n"
+        );
+
+        let html_body = format!(
+            r#"<!DOCTYPE html>
+<html lang="en">
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #0f172a; color: #e2e8f0; padding: 24px;">
+  <div style="max-width: 520px; margin: 0 auto; background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 24px;">
+    <h2 style="margin: 0 0 12px; color: #f8fafc;">Email change requested</h2>
+    <p style="margin: 0 0 16px; line-height: 1.5;">Hi {safe_name},</p>
+    <p style="margin: 0 0 16px; line-height: 1.5;">A request was made to change the email address on your OpenFlow account to <strong>{safe_new_email}</strong>.</p>
+    <p style="margin: 0; font-size: 13px; line-height: 1.5; color: #94a3b8;">Your current email remains active until the new address is confirmed. If you did not request this, cancel the pending change in <strong>Settings → Profile</strong> and change your password immediately.</p>
+  </div>
+</body>
+</html>"#
+        );
+
+        Message::builder()
+            .from(self.from.clone())
+            .to(to_mailbox)
+            .subject("Email change requested for your OpenFlow account")
+            .multipart(
+                MultiPart::alternative()
+                    .singlepart(
+                        SinglePart::builder()
+                            .header(ContentType::TEXT_PLAIN)
+                            .body(text_body),
+                    )
+                    .singlepart(
+                        SinglePart::builder()
+                            .header(ContentType::TEXT_HTML)
+                            .body(html_body),
+                    ),
+            )
+            .map_err(|err| {
+                AppError::Internal(format!("Failed to build email change notice: {err}"))
+            })
+    }
+
+    fn build_account_deletion_code_message(
+        &self,
+        to_email: &str,
+        display_name: &str,
+        code: &str,
+    ) -> Result<Message, AppError> {
+        let to_mailbox: Mailbox = to_email
+            .parse()
+            .map_err(|_| AppError::BadRequest("Invalid recipient email address.".to_string()))?;
+        let safe_name = escape_html(display_name);
+        let safe_code = escape_html(code);
+
+        let text_body = format!(
+            "Hi {display_name},\n\n\
+You requested to permanently delete your OpenFlow account. This action cannot be undone and permanently deletes all your accounts, transactions, budgets, rules, bank connections, shared access, API tokens, and webhooks.\n\n\
+Your 6-digit confirmation code is: {code}\n\n\
+This code expires in 15 minutes. If you did not request account deletion, ignore this email and change your password immediately.\n"
+        );
+
+        let html_body = format!(
+            r#"<!DOCTYPE html>
+<html lang="en">
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #0f172a; color: #e2e8f0; padding: 24px;">
+  <div style="max-width: 520px; margin: 0 auto; background: #1e293b; border: 1px solid #7f1d1d; border-radius: 12px; padding: 24px;">
+    <h2 style="margin: 0 0 12px; color: #fca5a5;">Confirm permanent account deletion</h2>
+    <p style="margin: 0 0 16px; line-height: 1.5;">Hi {safe_name},</p>
+    <p style="margin: 0 0 16px; line-height: 1.5;">You requested to permanently delete your OpenFlow account. This <strong>cannot be undone</strong> and removes all financial data, bank connections, budgets, rules, and tokens.</p>
+    <div style="margin: 0 0 20px; padding: 14px; background: #0f172a; border: 1px solid #334155; border-radius: 8px; text-align: center;">
+      <span style="font-family: monospace; font-size: 28px; font-weight: 700; letter-spacing: 6px; color: #f8fafc;">{safe_code}</span>
+    </div>
+    <p style="margin: 0; font-size: 12px; line-height: 1.5; color: #94a3b8;">This code expires in 15 minutes. If you did not request this, ignore this message and change your password immediately.</p>
+  </div>
+</body>
+</html>"#
+        );
+
+        Message::builder()
+            .from(self.from.clone())
+            .to(to_mailbox)
+            .subject("Confirm permanent deletion of your OpenFlow account")
+            .multipart(
+                MultiPart::alternative()
+                    .singlepart(
+                        SinglePart::builder()
+                            .header(ContentType::TEXT_PLAIN)
+                            .body(text_body),
+                    )
+                    .singlepart(
+                        SinglePart::builder()
+                            .header(ContentType::TEXT_HTML)
+                            .body(html_body),
+                    ),
+            )
+            .map_err(|err| {
+                AppError::Internal(format!("Failed to build account deletion code email: {err}"))
+            })
+    }
+
+    fn build_account_deleted_receipt_message(
+        &self,
+        to_email: &str,
+        display_name: &str,
+    ) -> Result<Message, AppError> {
+        let to_mailbox: Mailbox = to_email
+            .parse()
+            .map_err(|_| AppError::BadRequest("Invalid recipient email address.".to_string()))?;
+        let safe_name = escape_html(display_name);
+
+        let text_body = format!(
+            "Hi {display_name},\n\n\
+Your OpenFlow account ({to_email}) and all associated financial data have been permanently deleted.\n"
+        );
+
+        let html_body = format!(
+            r#"<!DOCTYPE html>
+<html lang="en">
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #0f172a; color: #e2e8f0; padding: 24px;">
+  <div style="max-width: 520px; margin: 0 auto; background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 24px;">
+    <h2 style="margin: 0 0 12px; color: #f8fafc;">Your OpenFlow account has been deleted</h2>
+    <p style="margin: 0 0 12px; line-height: 1.5;">Hi {safe_name},</p>
+    <p style="margin: 0; font-size: 13px; line-height: 1.5; color: #94a3b8;">Your OpenFlow account and all associated financial data have been permanently deleted.</p>
+  </div>
+</body>
+</html>"#
+        );
+
+        Message::builder()
+            .from(self.from.clone())
+            .to(to_mailbox)
+            .subject("Your OpenFlow account has been deleted")
+            .multipart(
+                MultiPart::alternative()
+                    .singlepart(
+                        SinglePart::builder()
+                            .header(ContentType::TEXT_PLAIN)
+                            .body(text_body),
+                    )
+                    .singlepart(
+                        SinglePart::builder()
+                            .header(ContentType::TEXT_HTML)
+                            .body(html_body),
+                    ),
+            )
+            .map_err(|err| {
+                AppError::Internal(format!("Failed to build account deleted receipt: {err}"))
+            })
+    }
 }
 
 pub fn escape_html(input: &str) -> String {
@@ -414,5 +693,43 @@ mod tests {
                 .count(),
             2
         );
+
+        let change_confirm = mailer
+            .build_email_change_confirmation_message("new@example.com", "Ola <Admin>", "of_ec_tok111")
+            .unwrap();
+        let change_confirm_raw = String::from_utf8(change_confirm.formatted())
+            .unwrap()
+            .replace("=\r\n", "");
+        assert!(
+            change_confirm_raw.contains("confirm_email_change=3Dof_ec_tok111")
+                || change_confirm_raw.contains("confirm_email_change=of_ec_tok111")
+        );
+        assert!(change_confirm_raw.contains("Ola &lt;Admin&gt;"));
+
+        let change_notice = mailer
+            .build_email_change_notice_message("old@example.com", "Ola", "new@example.com")
+            .unwrap();
+        let change_notice_raw = String::from_utf8(change_notice.formatted())
+            .unwrap()
+            .replace("=\r\n", "");
+        assert!(change_notice_raw.contains("new@example.com"));
+        assert!(change_notice_raw.contains("Email change requested"));
+
+        let delete_code = mailer
+            .build_account_deletion_code_message("user@example.com", "Ola", "482910")
+            .unwrap();
+        let delete_code_raw = String::from_utf8(delete_code.formatted())
+            .unwrap()
+            .replace("=\r\n", "");
+        assert!(delete_code_raw.contains("482910"));
+        assert!(delete_code_raw.contains("15 minutes"));
+
+        let delete_receipt = mailer
+            .build_account_deleted_receipt_message("user@example.com", "Ola")
+            .unwrap();
+        let delete_receipt_raw = String::from_utf8(delete_receipt.formatted())
+            .unwrap()
+            .replace("=\r\n", "");
+        assert!(delete_receipt_raw.contains("Your OpenFlow account has been deleted"));
     }
 }

@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
   AlertCircle,
+  AlertTriangle,
   BookOpen,
   Camera,
   CheckCircle2,
@@ -10,6 +11,7 @@ import {
   Info,
   KeyRound,
   Loader2,
+  Mail,
   Save,
   ShieldCheck,
   Sparkles,
@@ -18,12 +20,14 @@ import {
   UserPlus,
   Users,
   Webhook,
+  X,
 } from 'lucide-react';
 import { type ChangeEvent, type FormEvent, useEffect, useRef, useState } from 'react';
 import { type AuthUserResponse, type CurrencyMigrationSummary, type SharePermission, api } from '../lib/api';
 import { formatMinorAmount, getErrorMessage } from '../lib/format';
 import { AuditLogsPanel } from './AuditLogsPanel';
 import { Collapsible } from './Collapsible';
+import { Modal } from './Modal';
 import { SecurityTab } from './SecurityTab';
 import { SelectDropdown, type SelectOption } from './SelectDropdown';
 import { TokensTab } from './TokensTab';
@@ -237,7 +241,25 @@ function ProfileSection({
   const [deleteTotpCode, setDeleteTotpCode] = useState('');
   const [deleteUseRecovery, setDeleteUseRecovery] = useState(false);
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [deleteEmailCode, setDeleteEmailCode] = useState('');
+  const [deleteCodeSentMessage, setDeleteCodeSentMessage] = useState<
+    string | null
+  >(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [emailChangeOpen, setEmailChangeOpen] = useState(false);
+  const [newEmailInput, setNewEmailInput] = useState('');
+  const [emailChangePassword, setEmailChangePassword] = useState('');
+  const [emailChangeError, setEmailChangeError] = useState<string | null>(null);
+  const [emailChangeSuccess, setEmailChangeSuccess] = useState<string | null>(
+    null,
+  );
+
+  const authConfigQuery = useQuery({
+    queryKey: ['auth', 'config'],
+    queryFn: api.getAuthConfig,
+    staleTime: 300_000,
+  });
+  const emailEnabled = Boolean(authConfigQuery.data?.email_enabled);
 
   useEffect(() => {
     setDisplayName(user.display_name);
@@ -270,9 +292,22 @@ function ProfileSection({
     },
   });
 
+  const requestDeleteCodeMutation = useMutation({
+    mutationFn: api.requestDeleteAccountCode,
+    onSuccess: (res) => {
+      setDeleteError(null);
+      setDeleteCodeSentMessage(res.message);
+    },
+    onError: (err) => {
+      setDeleteCodeSentMessage(null);
+      setDeleteError(getErrorMessage(err));
+    },
+  });
+
   const deleteAccountMutation = useMutation({
     mutationFn: api.deleteAccount,
     onSuccess: () => {
+      setDeleteOpen(false);
       onSignedOut();
     },
     onError: (err) => {
@@ -280,11 +315,28 @@ function ProfileSection({
     },
   });
 
+  function closeDeleteModal() {
+    if (deleteAccountMutation.isPending) return;
+    setDeleteOpen(false);
+    setDeleteConfirmText('');
+    setDeletePassword('');
+    setDeleteTotpCode('');
+    setDeleteEmailCode('');
+    setDeleteCodeSentMessage(null);
+    setDeleteError(null);
+  }
+
   function handleDeleteAccount(event: FormEvent) {
     event.preventDefault();
     setDeleteError(null);
     if (!deletePassword) {
       setDeleteError('Please enter your current password.');
+      return;
+    }
+    if (emailEnabled && !deleteEmailCode.trim()) {
+      setDeleteError(
+        'Please request and enter the 6-digit email confirmation code.',
+      );
       return;
     }
     if (deleteConfirmText.trim() !== 'DELETE') {
@@ -301,6 +353,7 @@ function ProfileSection({
     }
     deleteAccountMutation.mutate({
       password: deletePassword,
+      ...(emailEnabled ? { email_code: deleteEmailCode.trim() } : {}),
       ...(user.totp_enabled
         ? deleteUseRecovery
           ? { recovery_code: deleteTotpCode.trim() }
@@ -332,6 +385,54 @@ function ProfileSection({
       setProfileError(getErrorMessage(error));
     },
   });
+
+  const requestEmailChangeMutation = useMutation({
+    mutationFn: api.requestEmailChange,
+    onSuccess: (res) => {
+      setEmailChangeError(null);
+      setEmailChangeSuccess(res.message);
+      setNewEmailInput('');
+      setEmailChangePassword('');
+      setEmailChangeOpen(false);
+      void queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
+    },
+    onError: (error) => {
+      setEmailChangeSuccess(null);
+      setEmailChangeError(getErrorMessage(error));
+    },
+  });
+
+  const cancelEmailChangeMutation = useMutation({
+    mutationFn: api.cancelEmailChange,
+    onSuccess: () => {
+      setEmailChangeError(null);
+      setEmailChangeSuccess('Pending email change cancelled.');
+      void queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
+    },
+    onError: (error) => {
+      setEmailChangeSuccess(null);
+      setEmailChangeError(getErrorMessage(error));
+    },
+  });
+
+  function handleEmailChangeSubmit(event: FormEvent) {
+    event.preventDefault();
+    setEmailChangeError(null);
+    setEmailChangeSuccess(null);
+    const trimmed = newEmailInput.trim();
+    if (!trimmed || !trimmed.includes('@')) {
+      setEmailChangeError('Please enter a valid new email address.');
+      return;
+    }
+    if (!emailChangePassword) {
+      setEmailChangeError('Please enter your current password.');
+      return;
+    }
+    requestEmailChangeMutation.mutate({
+      new_email: trimmed,
+      current_password: emailChangePassword,
+    });
+  }
 
   async function handleAvatarFileChange(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
@@ -511,12 +612,51 @@ function ProfileSection({
             </div>
 
             <div>
-              <span className="mb-1.5 block text-xs font-medium uppercase tracking-wider text-slate-400">
-                Email Address
-              </span>
-              <div className="flex h-[42px] items-center rounded-lg border border-slate-800 bg-slate-950/50 px-3.5 text-sm text-slate-400">
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <span className="block text-xs font-medium uppercase tracking-wider text-slate-400">
+                  Email Address
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEmailChangeOpen((prev) => !prev);
+                    setEmailChangeError(null);
+                    setEmailChangeSuccess(null);
+                  }}
+                  className="text-xs font-medium text-emerald-400 transition hover:text-emerald-300"
+                >
+                  {emailChangeOpen ? 'Cancel' : 'Change'}
+                </button>
+              </div>
+              <div className="flex h-[42px] items-center rounded-lg border border-slate-800 bg-slate-950/50 px-3.5 text-sm text-slate-300">
                 <span className="truncate">{user.email}</span>
               </div>
+              {user.pending_email && (
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                  <span>
+                    Pending confirmation for{' '}
+                    <strong className="font-semibold">
+                      {user.pending_email}
+                    </strong>
+                    . Check your inbox.
+                  </span>
+                  <button
+                    type="button"
+                    disabled={cancelEmailChangeMutation.isPending}
+                    onClick={() => cancelEmailChangeMutation.mutate()}
+                    className="font-semibold text-amber-100 underline hover:text-white disabled:opacity-60"
+                  >
+                    {cancelEmailChangeMutation.isPending
+                      ? 'Cancelling…'
+                      : 'Cancel'}
+                  </button>
+                </div>
+              )}
+              {emailChangeSuccess && !user.pending_email && (
+                <p className="mt-2 text-xs text-emerald-300">
+                  {emailChangeSuccess}
+                </p>
+              )}
             </div>
           </div>
 
@@ -698,6 +838,111 @@ function ProfileSection({
         </form>
       </section>
 
+      <Collapsible open={emailChangeOpen}>
+        <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 sm:p-6">
+          <div className="mb-4 flex items-start justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold text-slate-100">
+                Change Email Address
+              </h2>
+              <p className="mt-1 text-xs text-slate-400">
+                {emailEnabled
+                  ? 'We will send a 24-hour confirmation link to your new email address and notify your current address.'
+                  : 'Enter your new email address and current password to update it immediately.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setEmailChangeOpen(false)}
+              className="rounded-md p-1 text-slate-400 transition hover:bg-slate-800 hover:text-slate-200"
+              aria-label="Close email change form"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          {emailChangeError && (
+            <div className="mb-4">
+              <InlineBanner variant="error" message={emailChangeError} />
+            </div>
+          )}
+
+          <form onSubmit={handleEmailChangeSubmit} className="space-y-4">
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div>
+                <label
+                  htmlFor="settings-new-email"
+                  className="mb-1.5 block text-xs font-medium uppercase tracking-wider text-slate-400"
+                >
+                  New Email Address
+                </label>
+                <input
+                  id="settings-new-email"
+                  type="email"
+                  required
+                  value={newEmailInput}
+                  onChange={(e) => setNewEmailInput(e.target.value)}
+                  placeholder="new@example.com"
+                  disabled={requestEmailChangeMutation.isPending}
+                  className={INPUT_CLASS}
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="settings-email-password"
+                  className="mb-1.5 block text-xs font-medium uppercase tracking-wider text-slate-400"
+                >
+                  Current Password
+                </label>
+                <input
+                  id="settings-email-password"
+                  type="password"
+                  required
+                  value={emailChangePassword}
+                  onChange={(e) => setEmailChangePassword(e.target.value)}
+                  placeholder="Enter your password"
+                  disabled={requestEmailChangeMutation.isPending}
+                  className={INPUT_CLASS}
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={requestEmailChangeMutation.isPending}
+                onClick={() => setEmailChangeOpen(false)}
+                className="rounded-lg border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-medium text-slate-200 transition hover:bg-slate-700 disabled:opacity-60"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={requestEmailChangeMutation.isPending}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-60"
+              >
+                {requestEmailChangeMutation.isPending ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <span>{emailEnabled ? 'Sending…' : 'Updating…'}</span>
+                  </>
+                ) : (
+                  <>
+                    <Mail className="h-3.5 w-3.5" />
+                    <span>
+                      {emailEnabled
+                        ? 'Send Confirmation Email'
+                        : 'Update Email'}
+                    </span>
+                  </>
+                )}
+              </button>
+            </div>
+          </form>
+        </section>
+      </Collapsible>
+
       {/* Delete Account */}
       <section className="rounded-xl border border-rose-500/25 bg-slate-900/70 p-6">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -714,30 +959,140 @@ function ProfileSection({
           <button
             type="button"
             onClick={() => {
-              setDeleteOpen((prev) => {
-                const next = !prev;
-                if (!next) {
-                  setDeleteConfirmText('');
-                  setDeletePassword('');
-                  setDeleteTotpCode('');
-                }
-                return next;
-              });
               setDeleteError(null);
+              setDeleteOpen(true);
             }}
             className="inline-flex w-fit shrink-0 items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3.5 py-2 text-xs font-medium text-rose-200 transition hover:bg-rose-500/20"
           >
             <Trash2 className="h-3.5 w-3.5" />
-            <span>{deleteOpen ? 'Cancel' : 'Delete Account…'}</span>
+            <span>Delete Account…</span>
           </button>
         </div>
 
-        <Collapsible open={deleteOpen}>
-          <form
-            onSubmit={handleDeleteAccount}
-            className="mt-5 space-y-4 border-t border-rose-500/20 pt-5"
-          >
-            {deleteError && <InlineBanner variant="error" message={deleteError} />}
+        <Modal
+          open={deleteOpen}
+          onClose={closeDeleteModal}
+          closeDisabled={deleteAccountMutation.isPending}
+          labelledBy="delete-account-modal-title"
+          alignBottomOnMobile={false}
+          panelClassName="w-full max-w-lg rounded-2xl border border-rose-500/40 bg-slate-900 p-6 shadow-2xl"
+        >
+          <form onSubmit={handleDeleteAccount} className="space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-rose-500/35 bg-rose-500/15 text-rose-300">
+                  <AlertTriangle className="h-5 w-5" />
+                </div>
+                <div>
+                  <h2
+                    id="delete-account-modal-title"
+                    className="text-base font-semibold text-rose-200"
+                  >
+                    Permanently Delete Account
+                  </h2>
+                  <p className="mt-1 text-xs leading-relaxed text-slate-300">
+                    This action is{' '}
+                    <strong className="text-rose-200">
+                      permanent and cannot be undone
+                    </strong>
+                    . Export any CSV or JSON backups before continuing.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={deleteAccountMutation.isPending}
+                onClick={closeDeleteModal}
+                aria-label="Close modal"
+                className="rounded-md p-1 text-slate-400 transition hover:bg-slate-800 hover:text-slate-200"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-rose-500/25 bg-rose-950/25 p-3.5 text-xs text-rose-100/90">
+              <p className="font-semibold text-rose-200">
+                The following data will be permanently erased:
+              </p>
+              <ul className="mt-1.5 list-disc space-y-1 pl-4 text-rose-200/85">
+                <li>Your user profile, sessions, 2FA, and avatar</li>
+                <li>All bank connections, synced accounts, and transactions</li>
+                <li>All budgets, categories, rules, and recurring items</li>
+                <li>All workspace shares, API/MCP tokens, and webhooks</li>
+              </ul>
+            </div>
+
+            {deleteError && (
+              <InlineBanner variant="error" message={deleteError} />
+            )}
+
+            {emailEnabled && (
+              <div className="space-y-2.5 rounded-xl border border-slate-800 bg-slate-950/60 p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-semibold text-slate-200">
+                      Email Confirmation Required
+                    </p>
+                    <p className="text-[11px] text-slate-400">
+                      Send a 6-digit code to{' '}
+                      <span className="font-mono text-slate-300">
+                        {user.email}
+                      </span>{' '}
+                      (valid 15 min).
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={
+                      requestDeleteCodeMutation.isPending ||
+                      deleteAccountMutation.isPending
+                    }
+                    onClick={() => requestDeleteCodeMutation.mutate()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-100 transition hover:bg-slate-700 disabled:opacity-60"
+                  >
+                    {requestDeleteCodeMutation.isPending ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Mail className="h-3.5 w-3.5" />
+                    )}
+                    <span>
+                      {deleteCodeSentMessage
+                        ? 'Resend code'
+                        : 'Send 6-digit confirmation code'}
+                    </span>
+                  </button>
+                </div>
+
+                {deleteCodeSentMessage && (
+                  <p className="text-xs text-emerald-300">
+                    {deleteCodeSentMessage}
+                  </p>
+                )}
+
+                <div>
+                  <label
+                    htmlFor="delete-account-email-code"
+                    className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-slate-400"
+                  >
+                    Email Confirmation Code
+                  </label>
+                  <input
+                    id="delete-account-email-code"
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    required
+                    value={deleteEmailCode}
+                    onChange={(e) =>
+                      setDeleteEmailCode(e.target.value.replace(/\D/g, ''))
+                    }
+                    placeholder="123456"
+                    disabled={deleteAccountMutation.isPending}
+                    className="w-full rounded-lg border border-slate-700/80 bg-slate-900 px-3.5 py-2 font-mono text-sm tracking-widest text-slate-100 placeholder:text-slate-500 focus:border-rose-500 focus:outline-none disabled:opacity-60"
+                  />
+                </div>
+              </div>
+            )}
 
             <div className="grid gap-4 sm:grid-cols-2">
               <div>
@@ -813,34 +1168,33 @@ function ProfileSection({
                 onChange={(e) => setDeleteConfirmText(e.target.value)}
                 placeholder="DELETE"
                 disabled={deleteAccountMutation.isPending}
-                className="w-full rounded-lg border border-slate-700/80 bg-slate-950/70 px-3.5 py-2 font-mono text-sm text-slate-100 placeholder:text-slate-500 focus:border-rose-500 focus:outline-none disabled:opacity-60 sm:max-w-xs"
+                className="w-full rounded-lg border border-slate-700/80 bg-slate-950/70 px-3.5 py-2 font-mono text-sm text-slate-100 placeholder:text-slate-500 focus:border-rose-500 focus:outline-none disabled:opacity-60"
               />
             </div>
 
-            {(!user.totp_enabled || user.is_admin) && (
-              <div className="space-y-1 text-xs text-slate-400">
-                {!user.totp_enabled && (
-                  <p>
-                    Two-factor authentication is not enabled on this account;
-                    enabling 2FA in Security is recommended for stronger
-                    protection.
-                  </p>
-                )}
-                {user.is_admin && (
-                  <p>
-                    As an administrator, your account cannot be deleted if you
-                    are the last remaining admin while other users still exist.
-                  </p>
-                )}
-              </div>
+            {user.is_admin && (
+              <p className="text-xs text-slate-400">
+                As an administrator, your account cannot be deleted if you are
+                the last remaining admin while other users still exist.
+              </p>
             )}
 
-            <div className="flex justify-end">
+            <div className="flex justify-end gap-2.5 border-t border-slate-800 pt-4">
+              <button
+                type="button"
+                disabled={deleteAccountMutation.isPending}
+                onClick={closeDeleteModal}
+                className="rounded-lg border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-medium text-slate-200 transition hover:bg-slate-700 disabled:opacity-60"
+              >
+                Cancel
+              </button>
               <button
                 type="submit"
                 disabled={
                   deleteAccountMutation.isPending ||
-                  deleteConfirmText.trim() !== 'DELETE'
+                  deleteConfirmText.trim() !== 'DELETE' ||
+                  !deletePassword ||
+                  (emailEnabled && deleteEmailCode.trim().length !== 6)
                 }
                 className="inline-flex items-center gap-2 rounded-lg bg-rose-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-rose-500 disabled:cursor-not-allowed disabled:opacity-50"
               >
@@ -852,13 +1206,13 @@ function ProfileSection({
                 ) : (
                   <>
                     <Trash2 className="h-3.5 w-3.5" />
-                    <span>Permanently Delete Account</span>
+                    <span>Permanently Delete My Account</span>
                   </>
                 )}
               </button>
             </div>
           </form>
-        </Collapsible>
+        </Modal>
       </section>
     </div>
   );

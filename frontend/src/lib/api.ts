@@ -39,6 +39,7 @@ export interface AuthUserResponse {
   avatar_url: string | null;
   verification_required?: boolean;
   currency_migration?: CurrencyMigrationSummary | null;
+  pending_email?: string | null;
 }
 
 export interface UpdateProfileRequest {
@@ -51,6 +52,29 @@ export interface DeleteAccountRequest {
   password: string;
   totp_code?: string;
   recovery_code?: string;
+  email_code?: string;
+}
+
+export interface DeleteCodeResponse {
+  message: string;
+  expires_in_minutes: number;
+}
+
+export interface ChangeEmailRequest {
+  new_email: string;
+  current_password: string;
+}
+
+export interface ChangeEmailResponse {
+  status: 'verification_sent' | 'updated' | string;
+  email: string;
+  pending_email: string | null;
+  message: string;
+}
+
+export interface ConfirmEmailChangeResponse {
+  email: string;
+  message: string;
 }
 
 export interface ChangelogSection {
@@ -1226,6 +1250,14 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  confirmEmailChange: (
+    payload: VerifyEmailRequest,
+  ): Promise<ConfirmEmailChangeResponse> =>
+    request<ConfirmEmailChangeResponse>('/api/v1/auth/confirm-email-change', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   resendVerification: (payload: EmailActionRequest): Promise<MessageResponse> =>
     request<MessageResponse>('/api/v1/auth/resend-verification', {
       method: 'POST',
@@ -1749,6 +1781,24 @@ export const api = {
     request<void>('/api/v1/profile', {
       method: 'DELETE',
       body: JSON.stringify(body),
+    }),
+
+  requestDeleteAccountCode: (): Promise<DeleteCodeResponse> =>
+    request<DeleteCodeResponse>('/api/v1/profile/delete-code', {
+      method: 'POST',
+    }),
+
+  requestEmailChange: (
+    body: ChangeEmailRequest,
+  ): Promise<ChangeEmailResponse> =>
+    request<ChangeEmailResponse>('/api/v1/profile/email', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  cancelEmailChange: (): Promise<void> =>
+    request<void>('/api/v1/profile/email/pending', {
+      method: 'DELETE',
     }),
 
   uploadAvatar: (blob: Blob): Promise<AuthUserResponse> =>

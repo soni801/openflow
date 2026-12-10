@@ -76,6 +76,8 @@ pub struct AuthUserResponse {
     pub scopes: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub currency_migration: Option<CurrencyMigrationSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_email: Option<String>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -125,6 +127,12 @@ pub struct VerifyEmailRequest {
 pub struct VerifyEmailResponse {
     pub email: String,
     pub verified: bool,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ConfirmEmailChangeResponse {
+    pub email: String,
+    pub message: String,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -530,6 +538,7 @@ pub async fn register(
                 verification_required: true,
                 scopes: vec![],
                 currency_migration: None,
+                pending_email: None,
             }),
         ));
     }
@@ -584,6 +593,7 @@ pub async fn register(
             verification_required: false,
             scopes: VALID_SCOPES.iter().map(|s| (*s).to_string()).collect(),
             currency_migration: None,
+            pending_email: None,
         }),
     ))
 }
@@ -757,6 +767,7 @@ pub async fn login(
     .execute(&state.db)
     .await?;
 
+    let pending_email = fetch_pending_email(&state.db, user.id).await;
     let jar = jar.add(build_session_cookie(session_token, state.config.cookie_secure));
     Ok((
         jar,
@@ -773,6 +784,7 @@ pub async fn login(
             verification_required: false,
             scopes: VALID_SCOPES.iter().map(|s| (*s).to_string()).collect(),
             currency_migration: None,
+            pending_email,
         }),
     ))
 }
@@ -801,6 +813,27 @@ pub async fn logout(
     Ok((StatusCode::NO_CONTENT, jar))
 }
 
+pub(crate) async fn fetch_pending_email(db: &sqlx::PgPool, user_id: Uuid) -> Option<String> {
+    sqlx::query_scalar::<_, Option<String>>(
+        r#"
+        SELECT payload
+        FROM email_action_tokens
+        WHERE user_id = $1
+          AND purpose = 'change_email'
+          AND used_at IS NULL
+          AND expires_at > now()
+        ORDER BY created_at DESC
+        LIMIT 1
+        "#,
+    )
+    .bind(user_id)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten()
+    .flatten()
+}
+
 #[utoipa::path(
     get,
     path = "/api/v1/auth/me",
@@ -811,12 +844,13 @@ pub async fn logout(
         (status = 401, description = "Unauthorized", body = crate::error::ProblemDetails)
     )
 )]
-pub async fn me(auth: AuthContext) -> Json<AuthUserResponse> {
+pub async fn me(State(state): State<AppState>, auth: AuthContext) -> Json<AuthUserResponse> {
     let auth_method = match auth.actor_type {
         ActorType::User => "session",
         ActorType::ApiToken => "api_token",
         ActorType::Mcp => "mcp",
     };
+    let pending_email = fetch_pending_email(&state.db, auth.actor_user_id).await;
 
     Json(AuthUserResponse {
         id: auth.actor_user_id,
@@ -831,6 +865,7 @@ pub async fn me(auth: AuthContext) -> Json<AuthUserResponse> {
         verification_required: false,
         scopes: auth.scopes,
         currency_migration: None,
+        pending_email,
     })
 }
 
@@ -905,6 +940,117 @@ pub async fn verify_email(
     Ok(Json(VerifyEmailResponse {
         email,
         verified: true,
+    }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/confirm-email-change",
+    tag = "Auth",
+    request_body = VerifyEmailRequest,
+    responses(
+        (status = 200, description = "Email address updated", body = ConfirmEmailChangeResponse),
+        (status = 400, description = "Invalid or expired email change token", body = crate::error::ProblemDetails),
+        (status = 409, description = "Email address already in use", body = crate::error::ProblemDetails)
+    )
+)]
+pub async fn confirm_email_change(
+    State(state): State<AppState>,
+    Json(req): Json<VerifyEmailRequest>,
+) -> Result<Json<ConfirmEmailChangeResponse>, AppError> {
+    let trimmed = req.token.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::BadRequest(
+            "Email change link is invalid or has expired.".to_string(),
+        ));
+    }
+
+    let token_hash = sha256_hex(trimmed);
+    let mut tx = state.db.begin().await?;
+
+    let token_row: Option<(Uuid, Uuid, Option<String>)> = sqlx::query_as(
+        r#"
+        SELECT id, user_id, payload
+        FROM email_action_tokens
+        WHERE token_hash = $1
+          AND purpose = 'change_email'
+          AND used_at IS NULL
+          AND expires_at > now()
+        FOR UPDATE
+        "#,
+    )
+    .bind(&token_hash)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let Some((token_id, user_id, payload)) = token_row else {
+        return Err(AppError::BadRequest(
+            "Email change link is invalid or has expired.".to_string(),
+        ));
+    };
+
+    let new_email = payload
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            AppError::BadRequest("Email change link is invalid or has expired.".to_string())
+        })?;
+
+    let conflict: Option<(Uuid,)> = sqlx::query_as(
+        "SELECT id FROM users WHERE lower(email) = lower($1) AND id <> $2",
+    )
+    .bind(&new_email)
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if conflict.is_some() {
+        return Err(AppError::Conflict(
+            "An account with this email already exists.".to_string(),
+        ));
+    }
+
+    let previous_email: String = sqlx::query_scalar("SELECT email FROM users WHERE id = $1")
+        .bind(user_id)
+        .fetch_one(&mut *tx)
+        .await?;
+
+    sqlx::query(
+        r#"
+        UPDATE users
+        SET email = $2,
+            email_verified_at = COALESCE(email_verified_at, now())
+        WHERE id = $1
+        "#,
+    )
+    .bind(user_id)
+    .bind(&new_email)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query("UPDATE email_action_tokens SET used_at = now() WHERE id = $1")
+        .bind(token_id)
+        .execute(&mut *tx)
+        .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO audit_logs (user_id, actor_type, actor_id, action, entity_type, entity_id, diff)
+        VALUES ($1, 'user', $1, 'profile.email_changed', 'user', $1, $2)
+        "#,
+    )
+    .bind(user_id)
+    .bind(serde_json::json!({
+        "previous_email": previous_email,
+        "new_email": new_email,
+    }))
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    Ok(Json(ConfirmEmailChangeResponse {
+        message: format!("Email address updated to {new_email}."),
+        email: new_email,
     }))
 }
 

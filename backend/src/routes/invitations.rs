@@ -576,6 +576,7 @@ pub async fn accept_invitation(
             verification_required: false,
             scopes: VALID_SCOPES.iter().map(|s| (*s).to_string()).collect(),
             currency_migration: None,
+            pending_email: None,
         }),
     ))
 }
@@ -743,3 +744,4 @@ pub async fn update_password_policy(
     tx.commit().await?;
     Ok(Json(policy))
 }
+

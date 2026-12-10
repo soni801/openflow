@@ -6,18 +6,23 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use axum_extra::extract::cookie::CookieJar;
-use chrono::{DateTime, Utc};
-use serde::Deserialize;
+use chrono::{DateTime, Duration, Utc};
+use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::{
     auth::{ActorType, AppState, AuthContext, VALID_SCOPES, format_avatar_url},
-    crypto::{decrypt_secret, sha256_hex, verify_password},
+    crypto::{
+        decrypt_secret, generate_numeric_code_6, generate_random_token, sha256_hex,
+        verify_password,
+    },
     error::AppError,
     routes::auth::{
-        AuthUserResponse, CurrencyMigrationSummary, build_clear_cookie, validate_currency,
+        AuthUserResponse, CurrencyMigrationSummary, build_clear_cookie, fetch_pending_email,
+        validate_currency,
     },
+    security::ClientIp,
     services::fx::{
         convert_minor_amount, get_fx_rate, refresh_fx_rates,
         revalue_all_user_transactions_for_base_currency,
@@ -44,6 +49,27 @@ pub struct DeleteAccountRequest {
     pub password: String,
     pub totp_code: Option<String>,
     pub recovery_code: Option<String>,
+    pub email_code: Option<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct DeleteCodeResponse {
+    pub message: String,
+    pub expires_in_minutes: i64,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct ChangeEmailRequest {
+    pub new_email: String,
+    pub current_password: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ChangeEmailResponse {
+    pub status: String,
+    pub email: String,
+    pub pending_email: Option<String>,
+    pub message: String,
 }
 
 #[derive(sqlx::FromRow)]
@@ -95,6 +121,7 @@ fn build_auth_user_response(
     row: ProfileUserRow,
     auth_method: &str,
     currency_migration: Option<CurrencyMigrationSummary>,
+    pending_email: Option<String>,
 ) -> AuthUserResponse {
     AuthUserResponse {
         id: row.id,
@@ -109,6 +136,7 @@ fn build_auth_user_response(
         verification_required: false,
         scopes: VALID_SCOPES.iter().map(|s| (*s).to_string()).collect(),
         currency_migration,
+        pending_email,
     }
 }
 
@@ -335,6 +363,7 @@ pub async fn update_profile(
     };
 
     let updated = fetch_profile_user(&state.db, auth.user_id).await?;
+    let pending_email = fetch_pending_email(&state.db, auth.user_id).await;
     let auth_method = match auth.actor_type {
         ActorType::User => "session",
         ActorType::ApiToken => "api_token",
@@ -344,6 +373,7 @@ pub async fn update_profile(
         updated,
         auth_method,
         currency_migration,
+        pending_email,
     )))
 }
 
@@ -389,7 +419,13 @@ pub async fn upload_avatar(
     tx.commit().await?;
 
     let updated = fetch_profile_user(&state.db, auth.user_id).await?;
-    Ok(Json(build_auth_user_response(updated, "session", None)))
+    let pending_email = fetch_pending_email(&state.db, auth.user_id).await;
+    Ok(Json(build_auth_user_response(
+        updated,
+        "session",
+        None,
+        pending_email,
+    )))
 }
 
 #[utoipa::path(
@@ -439,16 +475,325 @@ pub async fn delete_avatar(
     tx.commit().await?;
 
     let updated = fetch_profile_user(&state.db, auth.user_id).await?;
-    Ok(Json(build_auth_user_response(updated, "session", None)))
+    let pending_email = fetch_pending_email(&state.db, auth.user_id).await;
+    Ok(Json(build_auth_user_response(
+        updated,
+        "session",
+        None,
+        pending_email,
+    )))
+}
+
+#[derive(sqlx::FromRow)]
+struct EmailChangeUserRow {
+    email: String,
+    display_name: String,
+    password_hash: String,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/profile/email",
+    tag = "Profile",
+    security(("cookie_auth" = [])),
+    request_body = ChangeEmailRequest,
+    responses(
+        (status = 200, description = "Email updated or confirmation sent", body = ChangeEmailResponse),
+        (status = 400, description = "Invalid email address", body = crate::error::ProblemDetails),
+        (status = 401, description = "Invalid current password", body = crate::error::ProblemDetails),
+        (status = 409, description = "Email already in use", body = crate::error::ProblemDetails),
+        (status = 429, description = "Too many requests", body = crate::error::ProblemDetails)
+    )
+)]
+pub async fn request_email_change(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    client_ip: ClientIp,
+    Json(req): Json<ChangeEmailRequest>,
+) -> Result<Json<ChangeEmailResponse>, AppError> {
+    auth.require_owner_session()?;
+
+    let new_email = req.new_email.trim().to_lowercase();
+    if !new_email.contains('@') || new_email.len() < 5 {
+        return Err(AppError::BadRequest(
+            "Please provide a valid email address.".to_string(),
+        ));
+    }
+    if req.current_password.is_empty() {
+        return Err(AppError::BadRequest(
+            "Current password is required to change your email address.".to_string(),
+        ));
+    }
+
+    let user = sqlx::query_as::<_, EmailChangeUserRow>(
+        "SELECT email, display_name, password_hash FROM users WHERE id = $1",
+    )
+    .bind(auth.user_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or(AppError::Unauthorized)?;
+
+    if !verify_password(&req.current_password, &user.password_hash)? {
+        return Err(AppError::Unauthorized);
+    }
+    if new_email == user.email.trim().to_lowercase() {
+        return Err(AppError::BadRequest(
+            "New email address must be different from your current email address.".to_string(),
+        ));
+    }
+
+    let conflict: Option<(Uuid,)> = sqlx::query_as(
+        "SELECT id FROM users WHERE lower(email) = lower($1) AND id <> $2",
+    )
+    .bind(&new_email)
+    .bind(auth.user_id)
+    .fetch_optional(&state.db)
+    .await?;
+    if conflict.is_some() {
+        return Err(AppError::Conflict(
+            "An account with this email already exists.".to_string(),
+        ));
+    }
+
+    if let Some(mailer) = state.mailer.as_ref() {
+        state.auth_rate_limiter.check_email_action(&new_email, &client_ip.0)?;
+
+        let (raw_token, _, token_hash) = generate_random_token("of_ec_");
+        let expires_at = Utc::now() + Duration::hours(24);
+        let mut tx = state.db.begin().await?;
+
+        sqlx::query(
+            "DELETE FROM email_action_tokens WHERE user_id = $1 AND purpose = 'change_email' AND used_at IS NULL",
+        )
+        .bind(auth.user_id)
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            r#"
+            INSERT INTO email_action_tokens (user_id, purpose, token_hash, expires_at, payload)
+            VALUES ($1, 'change_email', $2, $3, $4)
+            "#,
+        )
+        .bind(auth.user_id)
+        .bind(&token_hash)
+        .bind(expires_at)
+        .bind(&new_email)
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            r#"
+            INSERT INTO audit_logs (user_id, actor_type, actor_id, action, entity_type, entity_id, diff)
+            VALUES ($1, 'user', $1, 'profile.email_change_requested', 'user', $1, $2)
+            "#,
+        )
+        .bind(auth.user_id)
+        .bind(serde_json::json!({
+            "previous_email": user.email,
+            "requested_email": new_email,
+        }))
+        .execute(&mut *tx)
+        .await?;
+
+        tx.commit().await?;
+
+        mailer
+            .send_email_change_confirmation(&new_email, &user.display_name, &raw_token)
+            .await?;
+
+        if let Err(err) = mailer
+            .send_email_change_notice(&user.email, &user.display_name, &new_email)
+            .await
+        {
+            tracing::warn!(error = %err, "Failed to send email change security notice to previous email");
+        }
+
+        Ok(Json(ChangeEmailResponse {
+            status: "verification_sent".to_string(),
+            email: user.email,
+            pending_email: Some(new_email.clone()),
+            message: format!(
+                "Confirmation link sent to {new_email}. Click it within 24 hours to complete the change."
+            ),
+        }))
+    } else {
+        let mut tx = state.db.begin().await?;
+
+        sqlx::query("UPDATE users SET email = $2 WHERE id = $1")
+            .bind(auth.user_id)
+            .bind(&new_email)
+            .execute(&mut *tx)
+            .await?;
+
+        sqlx::query(
+            "DELETE FROM email_action_tokens WHERE user_id = $1 AND purpose = 'change_email'",
+        )
+        .bind(auth.user_id)
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            r#"
+            INSERT INTO audit_logs (user_id, actor_type, actor_id, action, entity_type, entity_id, diff)
+            VALUES ($1, 'user', $1, 'profile.email_changed', 'user', $1, $2)
+            "#,
+        )
+        .bind(auth.user_id)
+        .bind(serde_json::json!({
+            "previous_email": user.email,
+            "new_email": new_email,
+        }))
+        .execute(&mut *tx)
+        .await?;
+
+        tx.commit().await?;
+
+        Ok(Json(ChangeEmailResponse {
+            status: "updated".to_string(),
+            email: new_email,
+            pending_email: None,
+            message: "Email address updated.".to_string(),
+        }))
+    }
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/v1/profile/email/pending",
+    tag = "Profile",
+    security(("cookie_auth" = [])),
+    responses(
+        (status = 204, description = "Pending email change cancelled"),
+        (status = 401, description = "Unauthorized", body = crate::error::ProblemDetails)
+    )
+)]
+pub async fn cancel_email_change(
+    State(state): State<AppState>,
+    auth: AuthContext,
+) -> Result<StatusCode, AppError> {
+    auth.require_owner_session()?;
+
+    let mut tx = state.db.begin().await?;
+    let res = sqlx::query(
+        "DELETE FROM email_action_tokens WHERE user_id = $1 AND purpose = 'change_email' AND used_at IS NULL",
+    )
+    .bind(auth.user_id)
+    .execute(&mut *tx)
+    .await?;
+
+    if res.rows_affected() > 0 {
+        sqlx::query(
+            r#"
+            INSERT INTO audit_logs (user_id, actor_type, actor_id, action, entity_type, entity_id, diff)
+            VALUES ($1, 'user', $1, 'profile.email_change_cancelled', 'user', $1, '{}'::jsonb)
+            "#,
+        )
+        .bind(auth.user_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(sqlx::FromRow)]
 struct DeleteAccountAuthRow {
     email: String,
+    display_name: String,
     password_hash: String,
     is_admin: bool,
     totp_enabled: bool,
     totp_secret_encrypted: Option<String>,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/profile/delete-code",
+    tag = "Profile",
+    security(("cookie_auth" = [])),
+    responses(
+        (status = 200, description = "6-digit confirmation code sent", body = DeleteCodeResponse),
+        (status = 400, description = "Email delivery not configured", body = crate::error::ProblemDetails),
+        (status = 401, description = "Unauthorized", body = crate::error::ProblemDetails),
+        (status = 409, description = "Cannot delete the last administrator", body = crate::error::ProblemDetails),
+        (status = 429, description = "Too many requests", body = crate::error::ProblemDetails)
+    )
+)]
+pub async fn request_delete_account_code(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    client_ip: ClientIp,
+) -> Result<Json<DeleteCodeResponse>, AppError> {
+    auth.require_owner_session()?;
+
+    let Some(mailer) = state.mailer.as_ref() else {
+        return Err(AppError::BadRequest(
+            "Email delivery is not configured on this server.".to_string(),
+        ));
+    };
+
+    let user: Option<(String, String, bool)> =
+        sqlx::query_as("SELECT email, display_name, is_admin FROM users WHERE id = $1")
+            .bind(auth.user_id)
+            .fetch_optional(&state.db)
+            .await?;
+    let Some((email, display_name, is_admin)) = user else {
+        return Err(AppError::Unauthorized);
+    };
+
+    if is_admin {
+        let (other_users, other_admins): (i64, i64) = sqlx::query_as(
+            "SELECT COUNT(*), COUNT(*) FILTER (WHERE is_admin) FROM users WHERE id <> $1",
+        )
+        .bind(auth.user_id)
+        .fetch_one(&state.db)
+        .await?;
+        if other_users > 0 && other_admins == 0 {
+            return Err(AppError::Conflict(
+                "You are the only administrator on this instance. Promote another user to admin before deleting your account."
+                    .to_string(),
+            ));
+        }
+    }
+
+    state.auth_rate_limiter.check_email_action(&email, &client_ip.0)?;
+
+    let code = generate_numeric_code_6();
+    let token_hash = sha256_hex(&format!("of_del:{}:{}", auth.user_id, code));
+    let expires_at = Utc::now() + Duration::minutes(15);
+
+    let mut tx = state.db.begin().await?;
+    sqlx::query(
+        "DELETE FROM email_action_tokens WHERE user_id = $1 AND purpose = 'delete_account' AND used_at IS NULL",
+    )
+    .bind(auth.user_id)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO email_action_tokens (user_id, purpose, token_hash, expires_at)
+        VALUES ($1, 'delete_account', $2, $3)
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&token_hash)
+    .bind(expires_at)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    mailer
+        .send_account_deletion_code_email(&email, &display_name, &code)
+        .await?;
+
+    Ok(Json(DeleteCodeResponse {
+        message: format!("A 6-digit confirmation code was sent to {email}."),
+        expires_in_minutes: 15,
+    }))
 }
 
 #[utoipa::path(
@@ -481,7 +826,7 @@ pub async fn delete_account(
 
     let user_row = sqlx::query_as::<_, DeleteAccountAuthRow>(
         r#"
-        SELECT email, password_hash, is_admin, totp_enabled, totp_secret_encrypted
+        SELECT email, display_name, password_hash, is_admin, totp_enabled, totp_secret_encrypted
         FROM users
         WHERE id = $1
         "#,
@@ -561,6 +906,42 @@ pub async fn delete_account(
         }
     }
 
+    if state.mailer.is_some() {
+        let email_code = req
+            .email_code
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                AppError::BadRequest(
+                    "A 6-digit email confirmation code is required to delete your account."
+                        .to_string(),
+                )
+            })?;
+        let token_hash = sha256_hex(&format!("of_del:{}:{}", auth.user_id, email_code));
+        let consumed: Option<(Uuid,)> = sqlx::query_as(
+            r#"
+            UPDATE email_action_tokens
+            SET used_at = now()
+            WHERE user_id = $1
+              AND purpose = 'delete_account'
+              AND token_hash = $2
+              AND used_at IS NULL
+              AND expires_at > now()
+            RETURNING id
+            "#,
+        )
+        .bind(auth.user_id)
+        .bind(&token_hash)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if consumed.is_none() {
+            return Err(AppError::BadRequest(
+                "Invalid or expired email confirmation code.".to_string(),
+            ));
+        }
+    }
+
     sqlx::query("DELETE FROM user_invitations WHERE lower(email) = lower($1)")
         .bind(&user_row.email)
         .execute(&mut *tx)
@@ -572,6 +953,14 @@ pub async fn delete_account(
         .await?;
 
     tx.commit().await?;
+
+    if let Some(mailer) = state.mailer.as_ref()
+        && let Err(err) = mailer
+            .send_account_deleted_receipt_email(&user_row.email, &user_row.display_name)
+            .await
+    {
+        tracing::warn!(error = %err, "Failed to send post-deletion receipt email");
+    }
 
     let cleared = jar.add(build_clear_cookie(state.config.cookie_secure));
     Ok((StatusCode::NO_CONTENT, cleared))
