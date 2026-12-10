@@ -121,7 +121,7 @@ PUBLIC_BASE_URL=https://budget.example.com
 COOKIE_SECURE=true
 TRUST_PROXY=true
 ENABLE_API_DOCS=false
-ALLOW_REGISTRATION=true
+ALLOW_REGISTRATION=false
 
 # Optional SMTP for email verification & password reset recovery
 SMTP_HOST=smtp.example.com
@@ -137,7 +137,7 @@ REQUIRE_EMAIL_VERIFICATION=true
 > **Back up `APP_ENCRYPTION_KEY` securely.** OpenFlow uses it (AES-256-GCM) to encrypt Enable Banking session tokens and user TOTP secrets at rest. If you lose this key, encrypted bank connections and 2FA secrets cannot be recovered.
 
 > [!NOTE]
-> **Built-in startup safety checks:** When `COOKIE_SECURE=true` or `PUBLIC_BASE_URL` starts with `https://`, the server refuses to boot if `APP_ENCRYPTION_KEY` is still the example dev key (or a repeated byte), or if `COOKIE_SECURE=false`.
+> **Built-in startup safety checks:** When `COOKIE_SECURE=true` or `PUBLIC_BASE_URL` starts with `https://`, the server refuses to boot if `APP_ENCRYPTION_KEY` is still the example dev key (or a repeated byte), or if the database still uses the dev password. An `https://` `PUBLIC_BASE_URL` always enables `Secure` cookies and HSTS, even if `COOKIE_SECURE` is unset.
 
 ### 2. Place OpenFlow Behind a Reverse Proxy
 
@@ -166,19 +166,11 @@ curl -fsS https://budget.example.com/api/v1/health
 
 SQLx database migrations in `backend/migrations/` run automatically on container startup.
 
-### 4. Create Your Account & Lock Down Registration
+### 4. Create Your Account
 
-1. Open `https://budget.example.com` and register the first account (the first registered user automatically becomes an **Admin**).
+1. Open `https://budget.example.com` and register the first account (the first registered user automatically becomes an **Admin**). This first sign-up is always allowed while no account exists, even with `ALLOW_REGISTRATION=false`, so register right after the first boot.
 2. Immediately open the **Security** tab, enable **Two-Factor Authentication (2FA)**, and save your 8 one-time recovery codes in a password manager.
-3. Disable public sign-ups in `.env` and recreate the app container:
-
-   ```env
-   ALLOW_REGISTRATION=false
-   ```
-
-   ```bash
-   docker compose up -d openflow
-   ```
+3. Keep `ALLOW_REGISTRATION=false` (the default). Only set it to `true` if you deliberately want open public sign-ups.
 
 4. To onboard additional users (such as family members) while keeping `ALLOW_REGISTRATION=false`, invite them by email from **Security → User Invitations**. When SMTP is configured, OpenFlow emails them a one-time invitation link (`/?invite=...`); otherwise you can copy and share the generated link manually.
 
@@ -225,8 +217,8 @@ You can override the built-in templates without rebuilding the Docker image in t
 | `DATABASE_URL` | `postgres://openflow:openflow_dev_password@postgres:5432/openflow` | PostgreSQL connection string (**required**). |
 | `APP_ENCRYPTION_KEY` | `0123...` (dev only) | 64-character hex (32-byte) AES-256-GCM key (**required**). |
 | `PUBLIC_BASE_URL` | `http://localhost:8080` | External URL used for OAuth callbacks, HSTS/HTTPS detection, and CSRF allowed origin. |
-| `COOKIE_SECURE` | `false` | Set `true` in production HTTPS; marks session cookies `Secure` and enables HSTS. |
-| `ALLOW_REGISTRATION` | `true` | Set `false` after creating your accounts to block new registrations. |
+| `COOKIE_SECURE` | `false` | Marks session cookies `Secure` and enables HSTS. Automatically on when `PUBLIC_BASE_URL` starts with `https://`. |
+| `ALLOW_REGISTRATION` | `false` | Set `true` to allow open public sign-ups. The very first (admin) account can always register while no account exists. |
 | `TRUST_PROXY` | `false` | Set `true` behind a trusted reverse proxy so `X-Forwarded-For` / `X-Real-IP` are used for rate limiting and session IPs. |
 | `ENABLE_API_DOCS` | `true` | Set `false` in production to disable `/api/docs` and `/api/openapi.json`. |
 | `WEBHOOK_ALLOW_PRIVATE_IPS` | `false` | Set `true` to allow outbound webhooks to target private/LAN/loopback hosts (e.g., Home Assistant or n8n). |

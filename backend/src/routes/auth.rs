@@ -400,12 +400,24 @@ pub async fn auth_config(
 
     let password_policy = load_password_policy(&state.db).await;
 
-    Json(build_auth_config_response(
+    let mut response = build_auth_config_response(
         &state.config,
         state.mailer.is_some(),
         is_authenticated,
         password_policy,
-    ))
+    );
+    if !response.allow_registration {
+        response.allow_registration = !has_any_users(&state.db).await.unwrap_or(true);
+    }
+    Json(response)
+}
+
+/// Whether at least one account exists. While none does, the first (admin) account may always
+/// register, so `ALLOW_REGISTRATION` can stay `false` from the very first boot.
+async fn has_any_users(db: &sqlx::PgPool) -> Result<bool, AppError> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users)")
+        .fetch_one(db)
+        .await?)
 }
 
 #[utoipa::path(
@@ -445,10 +457,11 @@ pub async fn register(
     jar: CookieJar,
     Json(req): Json<RegisterRequest>,
 ) -> Result<(StatusCode, CookieJar, Json<AuthUserResponse>), AppError> {
-    if !state.config.allow_registration {
-        return Err(AppError::Forbidden(
-            "User registration is disabled on this server.".to_string(),
-        ));
+    let registration_disabled = || {
+        AppError::Forbidden("User registration is disabled on this server.".to_string())
+    };
+    if !state.config.allow_registration && has_any_users(&state.db).await? {
+        return Err(registration_disabled());
     }
 
     state.auth_rate_limiter.check_register(&client_ip.0)?;
@@ -485,6 +498,9 @@ pub async fn register(
     let has_any_users: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users)")
         .fetch_one(&mut *tx)
         .await?;
+    if !state.config.allow_registration && has_any_users {
+        return Err(registration_disabled());
+    }
     let is_admin = !has_any_users;
 
     let user_id: (Uuid,) = sqlx::query_as(

@@ -154,10 +154,16 @@ impl Config {
 
         let allow_registration = env::var("ALLOW_REGISTRATION")
             .map(|v| v.eq_ignore_ascii_case("true") || v == "1")
-            .unwrap_or(true);
+            .unwrap_or(false);
 
         let public_base_url = env::var("PUBLIC_BASE_URL")
             .unwrap_or_else(|_| format!("http://localhost:{port}"));
+        // An HTTPS public URL always needs Secure cookies (and HSTS), whatever COOKIE_SECURE says.
+        let cookie_secure = cookie_secure
+            || public_base_url
+                .trim()
+                .to_ascii_lowercase()
+                .starts_with("https://");
 
         let static_dir = PathBuf::from(
             env::var("STATIC_DIR").unwrap_or_else(|_| "./static".to_string()),
