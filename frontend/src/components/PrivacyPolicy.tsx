@@ -1,7 +1,8 @@
 import { useQuery } from '@tanstack/react-query';
-import { ArrowLeft, Printer } from 'lucide-react';
+import { ArrowLeft, ExternalLink, Printer } from 'lucide-react';
 import { type MouseEvent, useEffect } from 'react';
 import { api } from '../lib/api';
+import { extractMarkdownTitle, LegalMarkdown } from './LegalMarkdown';
 
 export interface PrivacyPolicyPageProps {
   onBack: () => void;
@@ -91,8 +92,28 @@ export function PrivacyPolicyPage({ onBack }: PrivacyPolicyPageProps) {
   const enableBankingConfigured = Boolean(config?.enable_banking_configured);
   const policyVersion = config?.privacy_policy_version?.trim() || null;
   const policyUpdatedAt = config?.privacy_policy_updated_at?.trim() || null;
+  const externalPrivacyUrl = config?.privacy_policy_url?.trim() || null;
+  const hasCustomPrivacy = Boolean(config?.has_custom_privacy_policy);
   const instanceOrigin =
     typeof window !== 'undefined' ? window.location.origin : '';
+
+  const legalDocsQuery = useQuery({
+    queryKey: ['legal', 'documents'],
+    queryFn: api.getLegalDocuments,
+    enabled: hasCustomPrivacy && !externalPrivacyUrl,
+    staleTime: 0,
+  });
+
+  useEffect(() => {
+    if (externalPrivacyUrl) {
+      window.location.replace(externalPrivacyUrl);
+    }
+  }, [externalPrivacyUrl]);
+
+  const customMarkdown = legalDocsQuery.data?.privacy_markdown?.trim() || null;
+  const customParsed = customMarkdown
+    ? extractMarkdownTitle(customMarkdown)
+    : null;
 
   const hasMailProcessorListed = processors.some((p) => {
     const text = `${p.name} ${p.purpose}`.toLowerCase();
@@ -138,6 +159,54 @@ export function PrivacyPolicyPage({ onBack }: PrivacyPolicyPageProps) {
       </header>
 
       <main className="legal-document mx-auto max-w-3xl px-5 py-10 sm:px-8 sm:py-14">
+        {externalPrivacyUrl ? (
+          <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-6">
+            <h1 className="text-2xl font-bold tracking-tight text-slate-50">
+              Privacy Policy
+            </h1>
+            <p className="mt-3 text-sm text-slate-300">
+              Redirecting to the instance&apos;s external Privacy Policy…
+            </p>
+            <a
+              href={externalPrivacyUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400"
+            >
+              <span>Open Privacy Policy</span>
+              <ExternalLink className="h-3.5 w-3.5" />
+            </a>
+          </div>
+        ) : authConfigQuery.isLoading ||
+          (hasCustomPrivacy && legalDocsQuery.isLoading) ? (
+          <div className="space-y-4 py-4">
+            <div className="h-9 w-56 animate-pulse rounded-lg bg-slate-900" />
+            <div className="h-4 w-40 animate-pulse rounded bg-slate-900" />
+            <div className="h-24 w-full animate-pulse rounded-xl bg-slate-900/70" />
+          </div>
+        ) : customParsed ? (
+          <>
+            <div
+              className="animate-stagger-in border-b border-slate-800 pb-8"
+              style={{ animationDelay: '0ms' }}
+            >
+              <h1 className="text-3xl font-bold tracking-tight text-slate-50 sm:text-4xl">
+                {customParsed.title ?? 'Privacy Policy'}
+              </h1>
+              {(policyUpdatedAt || policyVersion) && (
+                <p className="mt-2 text-xs text-slate-400">
+                  {policyUpdatedAt && (
+                    <span>Last updated: {policyUpdatedAt}</span>
+                  )}
+                  {policyUpdatedAt && policyVersion && <span> · </span>}
+                  {policyVersion && <span>Version {policyVersion}</span>}
+                </p>
+              )}
+            </div>
+            <LegalMarkdown markdown={customParsed.body} />
+          </>
+        ) : (
+          <>
         <div
           className="animate-stagger-in border-b border-slate-800 pb-8"
           style={{ animationDelay: '0ms' }}
@@ -900,6 +969,8 @@ export function PrivacyPolicyPage({ onBack }: PrivacyPolicyPageProps) {
             </p>
           </section>
         </article>
+          </>
+        )}
 
         <footer className="mt-4 flex flex-wrap items-center justify-between gap-4 border-t border-slate-800 pt-8 text-xs text-slate-500">
           <span>

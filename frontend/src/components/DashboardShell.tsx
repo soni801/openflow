@@ -288,6 +288,10 @@ export function DashboardShell({
     },
   });
 
+  const externalPrivacyUrl =
+    authConfigQuery.data?.privacy_policy_url?.trim() || null;
+  const externalTermsUrl = authConfigQuery.data?.terms_url?.trim() || null;
+
   const appVersion = healthQuery.data?.version ?? '0.3.1';
 
   return (
@@ -840,16 +844,22 @@ export function DashboardShell({
               <span>API Docs</span>
             </a>
             <a
-              href="/privacy"
-              onClick={navigateToPrivacy}
+              href={externalPrivacyUrl ?? '/privacy'}
+              onClick={externalPrivacyUrl ? undefined : navigateToPrivacy}
+              {...(externalPrivacyUrl
+                ? { target: '_blank', rel: 'noopener noreferrer' }
+                : {})}
               className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-slate-400 transition hover:bg-slate-900 hover:text-emerald-300"
             >
               <ShieldCheck className="h-3.5 w-3.5" />
               <span>Privacy Policy</span>
             </a>
             <a
-              href="/terms"
-              onClick={navigateToTerms}
+              href={externalTermsUrl ?? '/terms'}
+              onClick={externalTermsUrl ? undefined : navigateToTerms}
+              {...(externalTermsUrl
+                ? { target: '_blank', rel: 'noopener noreferrer' }
+                : {})}
               className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-slate-400 transition hover:bg-slate-900 hover:text-emerald-300"
             >
               <span>Terms</span>

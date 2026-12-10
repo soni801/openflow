@@ -489,6 +489,14 @@ export function BankingTab({
   const [reconnectingId, setReconnectingId] = useState<string | null>(null);
   const [includeArchived, setIncludeArchived] = useState(false);
 
+  const authConfigQuery = useQuery({
+    queryKey: ['auth', 'config'],
+    queryFn: api.getAuthConfig,
+    staleTime: 300_000,
+  });
+  const externalPrivacyUrl =
+    authConfigQuery.data?.privacy_policy_url?.trim() || null;
+
   const statusQuery = useQuery({
     queryKey: ['bank-status'],
     queryFn: api.getBankStatus,
@@ -1024,7 +1032,10 @@ export function BankingTab({
                 bank and choosing whether to delete imported transactions. See
                 our{' '}
                 <a
-                  href="/privacy"
+                  href={externalPrivacyUrl ?? '/privacy'}
+                  {...(externalPrivacyUrl
+                    ? { target: '_blank', rel: 'noopener noreferrer' }
+                    : {})}
                   className="text-emerald-300 underline decoration-emerald-500/40 underline-offset-2 hover:text-emerald-200"
                 >
                   Privacy Policy

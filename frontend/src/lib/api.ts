@@ -197,11 +197,22 @@ export interface AuthConfigResponse {
   enable_banking_gdpr_role?: string;
   privacy_policy_version?: string;
   privacy_policy_updated_at?: string | null;
+  privacy_policy_url?: string | null;
+  has_custom_privacy_policy?: boolean;
   terms_version?: string;
   terms_updated_at?: string | null;
+  terms_url?: string | null;
+  has_custom_terms?: boolean;
   terms_termination_notice_days?: number;
   consent_valid_days?: number;
   enable_banking_configured?: boolean;
+}
+
+export interface LegalDocumentsResponse {
+  privacy_markdown?: string | null;
+  privacy_url?: string | null;
+  terms_markdown?: string | null;
+  terms_url?: string | null;
 }
 
 export interface VerifyEmailRequest {
@@ -1187,6 +1198,9 @@ export const api = {
 
   getAuthConfig: (): Promise<AuthConfigResponse> =>
     request<AuthConfigResponse>('/api/v1/auth/config'),
+
+  getLegalDocuments: (): Promise<LegalDocumentsResponse> =>
+    request<LegalDocumentsResponse>('/api/v1/legal/documents'),
 
   verifyEmail: (payload: VerifyEmailRequest): Promise<VerifyEmailResponse> =>
     request<VerifyEmailResponse>('/api/v1/auth/verify-email', {

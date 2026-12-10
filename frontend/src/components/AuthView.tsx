@@ -105,6 +105,9 @@ export function AuthView({
     queryFn: api.getAuthConfig,
     staleTime: 300_000,
   });
+  const externalPrivacyUrl =
+    authConfigQuery.data?.privacy_policy_url?.trim() || null;
+  const externalTermsUrl = authConfigQuery.data?.terms_url?.trim() || null;
 
   useEffect(() => {
     if (!initialVerifyToken) return;
@@ -760,16 +763,26 @@ export function AuthView({
                         I confirm that I am at least 18 years old and agree to
                         the{' '}
                         <a
-                          href="/terms"
-                          onClick={navigateToTerms}
+                          href={externalTermsUrl ?? '/terms'}
+                          onClick={
+                            externalTermsUrl ? undefined : navigateToTerms
+                          }
+                          {...(externalTermsUrl
+                            ? { target: '_blank', rel: 'noopener noreferrer' }
+                            : {})}
                           className="text-emerald-300 underline decoration-emerald-500/40 underline-offset-2 hover:text-emerald-200"
                         >
                           Terms of Service
                         </a>
                         . (
                         <a
-                          href="/privacy"
-                          onClick={navigateToPrivacy}
+                          href={externalPrivacyUrl ?? '/privacy'}
+                          onClick={
+                            externalPrivacyUrl ? undefined : navigateToPrivacy
+                          }
+                          {...(externalPrivacyUrl
+                            ? { target: '_blank', rel: 'noopener noreferrer' }
+                            : {})}
                           className="text-slate-300 underline decoration-slate-600 underline-offset-2 hover:text-white"
                         >
                           Read the Privacy Policy
@@ -1070,16 +1083,24 @@ export function AuthView({
                     <span>
                       I confirm that I am at least 18 years old and agree to the{' '}
                       <a
-                        href="/terms"
-                        onClick={navigateToTerms}
+                        href={externalTermsUrl ?? '/terms'}
+                        onClick={externalTermsUrl ? undefined : navigateToTerms}
+                        {...(externalTermsUrl
+                          ? { target: '_blank', rel: 'noopener noreferrer' }
+                          : {})}
                         className="text-emerald-300 underline decoration-emerald-500/40 underline-offset-2 hover:text-emerald-200"
                       >
                         Terms of Service
                       </a>
                       . (
                       <a
-                        href="/privacy"
-                        onClick={navigateToPrivacy}
+                        href={externalPrivacyUrl ?? '/privacy'}
+                        onClick={
+                          externalPrivacyUrl ? undefined : navigateToPrivacy
+                        }
+                        {...(externalPrivacyUrl
+                          ? { target: '_blank', rel: 'noopener noreferrer' }
+                          : {})}
                         className="text-slate-300 underline decoration-slate-600 underline-offset-2 hover:text-white"
                       >
                         Read the Privacy Policy
@@ -1241,16 +1262,26 @@ export function AuthView({
                         I confirm that I am at least 18 years old and agree to
                         the{' '}
                         <a
-                          href="/terms"
-                          onClick={navigateToTerms}
+                          href={externalTermsUrl ?? '/terms'}
+                          onClick={
+                            externalTermsUrl ? undefined : navigateToTerms
+                          }
+                          {...(externalTermsUrl
+                            ? { target: '_blank', rel: 'noopener noreferrer' }
+                            : {})}
                           className="text-emerald-300 underline decoration-emerald-500/40 underline-offset-2 hover:text-emerald-200"
                         >
                           Terms of Service
                         </a>
                         . (
                         <a
-                          href="/privacy"
-                          onClick={navigateToPrivacy}
+                          href={externalPrivacyUrl ?? '/privacy'}
+                          onClick={
+                            externalPrivacyUrl ? undefined : navigateToPrivacy
+                          }
+                          {...(externalPrivacyUrl
+                            ? { target: '_blank', rel: 'noopener noreferrer' }
+                            : {})}
                           className="text-slate-300 underline decoration-slate-600 underline-offset-2 hover:text-white"
                         >
                           Read the Privacy Policy
@@ -1300,16 +1331,22 @@ export function AuthView({
           <span>Local-first encryption • HTTP-only session cookies</span>
           <span>•</span>
           <a
-            href="/privacy"
-            onClick={navigateToPrivacy}
+            href={externalPrivacyUrl ?? '/privacy'}
+            onClick={externalPrivacyUrl ? undefined : navigateToPrivacy}
+            {...(externalPrivacyUrl
+              ? { target: '_blank', rel: 'noopener noreferrer' }
+              : {})}
             className="text-slate-400 underline decoration-slate-700 underline-offset-2 transition hover:text-emerald-300 hover:decoration-emerald-400/50"
           >
             Privacy Policy
           </a>
           <span>•</span>
           <a
-            href="/terms"
-            onClick={navigateToTerms}
+            href={externalTermsUrl ?? '/terms'}
+            onClick={externalTermsUrl ? undefined : navigateToTerms}
+            {...(externalTermsUrl
+              ? { target: '_blank', rel: 'noopener noreferrer' }
+              : {})}
             className="text-slate-400 underline decoration-slate-700 underline-offset-2 transition hover:text-emerald-300 hover:decoration-emerald-400/50"
           >
             Terms
