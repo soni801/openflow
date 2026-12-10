@@ -642,16 +642,16 @@ pub async fn get_balance_history(
         FROM accounts
         WHERE user_id = $1
           AND is_archived = false
-          AND ($2::UUID IS NULL OR id = $2)
         ORDER BY created_at ASC, name ASC
         "#,
     )
     .bind(user_id)
-    .bind(account_id)
     .fetch_all(db)
     .await?;
 
-    if account_id.is_some() && account_rows.is_empty() {
+    if let Some(target_id) = account_id
+        && !account_rows.iter().any(|row| row.id == target_id)
+    {
         return Err(AppError::NotFound("Account not found.".to_string()));
     }
 
@@ -660,15 +660,18 @@ pub async fn get_balance_history(
     let mut current_balance_minor = 0_i64;
 
     for acct in account_rows {
-        let fx = get_fx_rate(db, today, &acct.currency, base_currency).await?;
-        let converted = convert_minor_amount(
-            acct.booked_balance_minor,
-            &acct.currency,
-            base_currency,
-            fx.rate,
-        );
-        current_balance_minor += converted;
-        account_ids.push(acct.id);
+        let include_in_series = account_id.is_none() || account_id == Some(acct.id);
+        if include_in_series {
+            let fx = get_fx_rate(db, today, &acct.currency, base_currency).await?;
+            let converted = convert_minor_amount(
+                acct.booked_balance_minor,
+                &acct.currency,
+                base_currency,
+                fx.rate,
+            );
+            current_balance_minor += converted;
+            account_ids.push(acct.id);
+        }
         accounts.push(BalanceHistoryAccount {
             id: acct.id,
             name: acct.name,
