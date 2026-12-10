@@ -40,25 +40,6 @@ export default defineConfig({
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
         navigateFallback: '/index.html',
         navigateFallbackDenylist: [/^\/api\//, /^\/mcp\b/],
-        runtimeCaching: [
-          {
-            urlPattern:
-              /^\/api\/v1\/(budget\/overview|budget\/plan|accounts|transactions|categories|categorization-rules|recurring-items|analytics\/|fx\/rates|health)/,
-            handler: 'NetworkFirst',
-            method: 'GET',
-            options: {
-              cacheName: 'openflow-api-read-v1',
-              networkTimeoutSeconds: 4,
-              expiration: {
-                maxEntries: 100,
-                maxAgeSeconds: 86400,
-              },
-              cacheableResponse: {
-                statuses: [200],
-              },
-            },
-          },
-        ],
       },
     }),
   ],
