@@ -533,6 +533,7 @@ pub async fn request_email_change(
     .await?
     .ok_or(AppError::Unauthorized)?;
 
+    state.auth_rate_limiter.check_reauth(&auth.user_id.to_string())?;
     if !verify_password(&req.current_password, &user.password_hash)? {
         return Err(AppError::Unauthorized);
     }
@@ -556,7 +557,7 @@ pub async fn request_email_change(
     }
 
     if let Some(mailer) = state.mailer.as_ref() {
-        state.auth_rate_limiter.check_email_action(&new_email, &client_ip.0)?;
+        state.auth_rate_limiter.check_email_action(&client_ip.0, &new_email)?;
 
         let (raw_token, _, token_hash) = generate_random_token("of_ec_");
         let expires_at = Utc::now() + Duration::hours(24);
@@ -758,7 +759,7 @@ pub async fn request_delete_account_code(
         }
     }
 
-    state.auth_rate_limiter.check_email_action(&email, &client_ip.0)?;
+    state.auth_rate_limiter.check_email_action(&client_ip.0, &email)?;
 
     let code = generate_numeric_code_6();
     let token_hash = sha256_hex(&format!("of_del:{}:{}", auth.user_id, code));
@@ -836,6 +837,7 @@ pub async fn delete_account(
     .await?
     .ok_or(AppError::Unauthorized)?;
 
+    state.auth_rate_limiter.check_reauth(&auth.user_id.to_string())?;
     if !verify_password(&req.password, &user_row.password_hash)? {
         return Err(AppError::Unauthorized);
     }

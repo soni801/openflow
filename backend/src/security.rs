@@ -129,9 +129,13 @@ const DEFAULT_MAX_REGISTER_PER_IP: usize = 5;
 const DEFAULT_MAX_EMAIL_ACTION_PER_EMAIL: usize = 3;
 const DEFAULT_MAX_EMAIL_ACTION_PER_IP: usize = 5;
 const DEFAULT_MAX_INVITE_LOOKUP_PER_IP: usize = 20;
+const DEFAULT_MAX_REAUTH_PER_USER: usize = 10;
 const MAX_TRACKED_BUCKETS: usize = 1024;
 
 /// Extracts the remote client IP, optionally honoring proxy headers when `TRUST_PROXY=true`.
+///
+/// With `TRUST_PROXY=true` the *rightmost* `X-Forwarded-For` entry is used: it is the address
+/// the trusted reverse proxy appended itself, whereas earlier entries are client-controlled.
 #[derive(Clone, Debug)]
 pub struct ClientIp(pub String);
 
@@ -142,8 +146,8 @@ pub fn resolve_client_ip(
 ) -> String {
     if trust_proxy {
         if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok())
-            && let Some(first) = xff.split(',').next().map(str::trim)
-            && let Ok(ip) = first.parse::<IpAddr>()
+            && let Some(last) = xff.rsplit(',').next().map(str::trim)
+            && let Ok(ip) = last.parse::<IpAddr>()
         {
             return ip.to_string();
         }
@@ -266,6 +270,27 @@ impl AuthRateLimiter {
 
         buckets.entry(ip_key).or_default().push_back(now);
         buckets.entry(email_key).or_default().push_back(now);
+        Ok(())
+    }
+
+    /// Caps current-password re-checks by signed-in users (password change, 2FA, email change,
+    /// account deletion) so a stolen session cannot brute-force the password or burn Argon2 CPU.
+    pub fn check_reauth(&self, user_id: &str) -> Result<(), AppError> {
+        let now = Instant::now();
+        let cutoff = now.checked_sub(self.window).unwrap_or(now);
+        let mut buckets = self
+            .buckets
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        Self::prune_if_oversized(&mut buckets, cutoff);
+        let queue = buckets.entry(format!("reauth:user:{user_id}")).or_default();
+        Self::prune_queue(queue, cutoff);
+        if queue.len() >= DEFAULT_MAX_REAUTH_PER_USER {
+            return Err(AppError::TooManyRequests(
+                "Too many password attempts. Please try again later.".to_string(),
+            ));
+        }
+        queue.push_back(now);
         Ok(())
     }
 
@@ -614,12 +639,26 @@ mod tests {
     }
 
     #[test]
+    fn reauth_limit_is_per_user() {
+        let limiter = AuthRateLimiter::default();
+        for _ in 0..DEFAULT_MAX_REAUTH_PER_USER {
+            assert!(limiter.check_reauth("user-a").is_ok());
+        }
+        assert!(limiter.check_reauth("user-a").is_err());
+        assert!(limiter.check_reauth("user-b").is_ok());
+    }
+
+    #[test]
     fn resolve_client_ip_respects_trust_proxy_flag() {
         let mut headers = HeaderMap::new();
         headers.insert("x-forwarded-for", HeaderValue::from_static("198.51.100.7, 10.0.0.1"));
         let peer: IpAddr = "127.0.0.1".parse().unwrap();
 
         assert_eq!(resolve_client_ip(&headers, Some(peer), false), "127.0.0.1");
+        assert_eq!(resolve_client_ip(&headers, Some(peer), true), "10.0.0.1");
+
+        // A client-supplied (spoofed) leading entry must not win over the proxy-appended one.
+        headers.insert("x-forwarded-for", HeaderValue::from_static("1.2.3.4, 198.51.100.7"));
         assert_eq!(resolve_client_ip(&headers, Some(peer), true), "198.51.100.7");
 
         headers.insert("x-forwarded-for", HeaderValue::from_static("not-an-ip"));

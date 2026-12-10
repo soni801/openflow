@@ -132,7 +132,13 @@ async fn load_user_security(state: &AppState, user_id: Uuid) -> Result<UserSecur
     .ok_or(AppError::Unauthorized)
 }
 
-fn verify_current_password(password: &str, hash: &str) -> Result<(), AppError> {
+fn verify_current_password(
+    state: &AppState,
+    user_id: Uuid,
+    password: &str,
+    hash: &str,
+) -> Result<(), AppError> {
+    state.auth_rate_limiter.check_reauth(&user_id.to_string())?;
     if password.len() > MAX_PASSWORD_LEN || !verify_password(password, hash)? {
         return Err(AppError::BadRequest(
             "Current password is incorrect.".to_string(),
@@ -230,7 +236,7 @@ pub async fn change_password(
 ) -> Result<StatusCode, AppError> {
     auth.require_owner_session()?;
     let user = load_user_security(&state, auth.user_id).await?;
-    verify_current_password(&req.current_password, &user.password_hash)?;
+    verify_current_password(&state, auth.user_id, &req.current_password, &user.password_hash)?;
 
     let policy = load_password_policy(&state.db).await;
     policy.validate(&req.new_password)?;
@@ -472,7 +478,7 @@ pub async fn setup_totp(
 ) -> Result<Json<TotpSetupResponse>, AppError> {
     auth.require_owner_session()?;
     let user = load_user_security(&state, auth.user_id).await?;
-    verify_current_password(&req.current_password, &user.password_hash)?;
+    verify_current_password(&state, auth.user_id, &req.current_password, &user.password_hash)?;
 
     if user.totp_enabled {
         return Err(AppError::Conflict(
@@ -600,7 +606,7 @@ pub async fn disable_totp(
 ) -> Result<StatusCode, AppError> {
     auth.require_owner_session()?;
     let user = load_user_security(&state, auth.user_id).await?;
-    verify_current_password(&req.current_password, &user.password_hash)?;
+    verify_current_password(&state, auth.user_id, &req.current_password, &user.password_hash)?;
 
     if !user.totp_enabled {
         return Err(AppError::BadRequest(
@@ -709,7 +715,7 @@ pub async fn regenerate_recovery_codes(
 ) -> Result<Json<RecoveryCodesResponse>, AppError> {
     auth.require_owner_session()?;
     let user = load_user_security(&state, auth.user_id).await?;
-    verify_current_password(&req.current_password, &user.password_hash)?;
+    verify_current_password(&state, auth.user_id, &req.current_password, &user.password_hash)?;
 
     if !user.totp_enabled {
         return Err(AppError::BadRequest(

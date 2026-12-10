@@ -144,7 +144,7 @@ REQUIRE_EMAIL_VERIFICATION=true
 Forward HTTPS traffic from your reverse proxy to `127.0.0.1:${OPENFLOW_PORT:-8080}` (or to the `openflow:8080` service on a shared Docker network).
 
 - Avoid exposing port `8080` directly to the public internet (e.g., restrict it via firewall or bind `127.0.0.1:${OPENFLOW_PORT:-8080}:8080` in `docker-compose.yml`).
-- Ensure your proxy preserves the `Host` header and forwards `X-Forwarded-For` / `X-Real-IP` (required when `TRUST_PROXY=true` for accurate rate limiting and session IP logging).
+- Ensure your proxy preserves the `Host` header and forwards `X-Forwarded-For` / `X-Real-IP` (required when `TRUST_PROXY=true` for accurate rate limiting and session IP logging). OpenFlow uses the **rightmost** `X-Forwarded-For` entry, i.e. the address your proxy appended, so it expects exactly one proxy hop in front of it.
 - If you use `/mcp` SSE streaming, disable response buffering on the proxy for `/mcp`.
 
 Example **Caddy** (`Caddyfile`):

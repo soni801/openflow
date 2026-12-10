@@ -16,6 +16,7 @@ use crate::{
     crypto::generate_random_token,
     enable_banking::{AspspInfo, AuthAccess, AuthAspsp, AuthRequest, BankProvider, PsuHeaders},
     error::AppError,
+    security::ClientIp,
     services::sync::{SyncRunSummary, complete_bank_session, compute_connection_status, sync_connection},
 };
 
@@ -133,18 +134,12 @@ struct AuthStateRow {
     consent_valid_until: DateTime<Utc>,
 }
 
-fn extract_psu_headers(headers: &HeaderMap) -> PsuHeaders {
-    let ip_address = headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(',').next())
-        .map(|s| s.trim().to_string())
-        .or_else(|| {
-            headers
-                .get("x-real-ip")
-                .and_then(|v| v.to_str().ok())
-                .map(|s| s.trim().to_string())
-        });
+fn extract_psu_headers(headers: &HeaderMap, client_ip: &ClientIp) -> PsuHeaders {
+    let ip_address = client_ip
+        .0
+        .parse::<std::net::IpAddr>()
+        .ok()
+        .map(|ip| ip.to_string());
 
     let user_agent = headers
         .get("user-agent")
@@ -426,6 +421,7 @@ pub async fn oauth_callback(
     State(state): State<AppState>,
     jar: CookieJar,
     headers: HeaderMap,
+    client_ip: ClientIp,
     Query(query): Query<CallbackQuery>,
 ) -> Redirect {
     let Some(session_cookie) = jar.get(SESSION_COOKIE_NAME) else {
@@ -520,7 +516,7 @@ pub async fn oauth_callback(
     };
 
     // Best-effort initial sync right after connection
-    let psu = extract_psu_headers(&headers);
+    let psu = extract_psu_headers(&headers, &client_ip);
     if let Err(err) =
         sync_connection(&state, auth_state.user_id, connection_id, "manual", Some(psu)).await
     {
@@ -547,6 +543,7 @@ pub async fn complete_manual(
     State(state): State<AppState>,
     auth: AuthContext,
     headers: HeaderMap,
+    client_ip: ClientIp,
     Json(req): Json<CompleteBankRequest>,
 ) -> Result<Json<BankConnectionResponse>, AppError> {
     auth.require_owner_session()?;
@@ -625,7 +622,7 @@ pub async fn complete_manual(
     )
     .await?;
 
-    let psu = extract_psu_headers(&headers);
+    let psu = extract_psu_headers(&headers, &client_ip);
     if let Err(err) = sync_connection(&state, auth.user_id, connection_id, "manual", Some(psu)).await
     {
         tracing::warn!(%connection_id, error = %err, "Initial sync after manual completion failed");
@@ -688,12 +685,13 @@ pub async fn trigger_sync(
     State(state): State<AppState>,
     auth: AuthContext,
     headers: HeaderMap,
+    client_ip: ClientIp,
     Path(id): Path<Uuid>,
 ) -> Result<Json<SyncRunSummary>, AppError> {
     auth.require_scope("sync:trigger")?;
 
     let psu = if auth.actor_type == ActorType::User {
-        Some(extract_psu_headers(&headers))
+        Some(extract_psu_headers(&headers, &client_ip))
     } else {
         None
     };
