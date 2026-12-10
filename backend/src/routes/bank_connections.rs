@@ -400,11 +400,12 @@ pub async fn start_authorize(
     }))
 }
 
-fn redirect_with_error(msg: &str) -> Redirect {
+/// Redirects back to the banking tab with a fixed error code that the UI maps to a message.
+fn redirect_with_error(code: &str) -> Redirect {
     let mut url = Url::parse("http://localhost/").expect("valid base");
     url.query_pairs_mut()
         .append_pair("tab", "banking")
-        .append_pair("bank_error", msg);
+        .append_pair("bank_error", code);
     let target = format!("/?{}", url.query().unwrap_or("tab=banking"));
     Redirect::to(&target)
 }
@@ -426,41 +427,42 @@ pub async fn oauth_callback(
 ) -> Redirect {
     let Some(session_cookie) = jar.get(SESSION_COOKIE_NAME) else {
         tracing::warn!("OAuth callback attempted without a session cookie");
-        return redirect_with_error("Please sign in to OpenFlow before completing bank authorization.");
+        return redirect_with_error("signin_required");
     };
 
     let session_auth = match authenticate_session_cookie(&state.db, session_cookie.value()).await {
         Ok(Some(auth)) => auth,
         Ok(None) => {
             tracing::warn!("OAuth callback attempted with an invalid or expired session cookie");
-            return redirect_with_error(
-                "Please sign in to OpenFlow before completing bank authorization.",
-            );
+            return redirect_with_error("signin_required");
         }
         Err(err) => {
             tracing::error!(error = %err, "Failed to verify session during OAuth callback");
-            return redirect_with_error("Failed to complete bank authorization. Please try again.");
+            return redirect_with_error("failed");
         }
     };
 
     if let Some(err) = query.error {
-        let desc = query.error_description.unwrap_or(err);
-        return redirect_with_error(&desc);
+        // Provider text is never reflected into the UI: a crafted link could otherwise make
+        // OpenFlow display arbitrary (phishing) text.
+        tracing::warn!(error = %err, description = ?query.error_description, "Bank authorization rejected by provider");
+        return redirect_with_error("provider_rejected");
     }
 
     let (Some(code), Some(state_param)) = (
         query.code.as_deref().map(str::trim).filter(|s| !s.is_empty()),
         query.state.as_deref().map(str::trim).filter(|s| !s.is_empty()),
     ) else {
-        return redirect_with_error("Missing authorization code or state parameter.");
+        return redirect_with_error("missing_params");
     };
 
     let auth_state = match sqlx::query_as::<_, AuthStateRow>(
+        // Consume the state atomically so concurrent callbacks cannot both use it.
         r#"
-        SELECT state, user_id, aspsp_name, TRIM(aspsp_country) AS aspsp_country,
-               reconnect_connection_id, consent_valid_until
-        FROM bank_auth_states
+        DELETE FROM bank_auth_states
         WHERE state = $1 AND expires_at > now()
+        RETURNING state, user_id, aspsp_name, TRIM(aspsp_country) AS aspsp_country,
+                  reconnect_connection_id, consent_valid_until
         "#,
     )
     .bind(state_param)
@@ -468,10 +470,10 @@ pub async fn oauth_callback(
     .await
     {
         Ok(Some(row)) => row,
-        Ok(None) => return redirect_with_error("Authorization state expired or not found."),
+        Ok(None) => return redirect_with_error("state_expired"),
         Err(err) => {
             tracing::error!(error = %err, "Failed to load bank authorization state");
-            return redirect_with_error("Failed to complete bank authorization. Please try again.");
+            return redirect_with_error("failed");
         }
     };
 
@@ -481,9 +483,7 @@ pub async fn oauth_callback(
             state_user_id = %auth_state.user_id,
             "OAuth callback user mismatch"
         );
-        return redirect_with_error(
-            "Bank authorization state does not match your signed-in account.",
-        );
+        return redirect_with_error("state_mismatch");
     }
 
     let connection_id = match complete_bank_session(
@@ -500,18 +500,8 @@ pub async fn oauth_callback(
     {
         Ok(id) => id,
         Err(err) => {
-            let msg = match err {
-                AppError::Database(db_err) => {
-                    tracing::error!(error = %db_err, "Database error completing bank session");
-                    "Failed to complete bank authorization. Please try again.".to_string()
-                }
-                AppError::Internal(internal_msg) => {
-                    tracing::error!(error = %internal_msg, "Internal error completing bank session");
-                    "Failed to complete bank authorization. Please try again.".to_string()
-                }
-                other => other.to_string(),
-            };
-            return redirect_with_error(&msg);
+            tracing::error!(error = %err, "Failed to complete bank session");
+            return redirect_with_error("failed");
         }
     };
 

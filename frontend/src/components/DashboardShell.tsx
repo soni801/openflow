@@ -86,6 +86,17 @@ const WORKSPACE_QUERY_KEYS = [
   'audit-logs',
 ] as const;
 
+// Only fixed messages are shown: the code comes from the URL, so free text would let a
+// crafted link make the app display arbitrary content.
+const BANK_ERROR_MESSAGES: Record<string, string> = {
+  signin_required: 'Please sign in to OpenFlow before completing bank authorization.',
+  provider_rejected: 'The bank authorization was cancelled or rejected. Please try again.',
+  missing_params: 'The bank did not return an authorization code. Please try again.',
+  state_expired: 'The bank authorization expired. Please start again.',
+  state_mismatch: 'This bank authorization belongs to a different OpenFlow account.',
+  failed: 'Failed to complete bank authorization. Please try again.',
+};
+
 function parseInitialBankingRoute(): {
   tab: NavTab;
   banner: BankingBanner | null;
@@ -102,7 +113,10 @@ function parseInitialBankingRoute(): {
 
   let banner: BankingBanner | null = null;
   if (bankError) {
-    banner = { type: 'error', message: bankError };
+    banner = {
+      type: 'error',
+      message: BANK_ERROR_MESSAGES[bankError] ?? BANK_ERROR_MESSAGES.failed,
+    };
   } else if (bankConnected !== null) {
     const normalized = bankConnected.trim().toLowerCase();
     banner = {
