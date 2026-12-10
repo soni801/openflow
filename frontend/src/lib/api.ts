@@ -1818,6 +1818,15 @@ export const api = {
   listAdminUsers: (): Promise<AdminUserSummary[]> =>
     request<AdminUserSummary[]>('/api/v1/admin/users'),
 
+  updateUserRole: (id: string, is_admin: boolean): Promise<AdminUserSummary> =>
+    request<AdminUserSummary>(
+      `/api/v1/admin/users/${encodeURIComponent(id)}/role`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ is_admin }),
+      },
+    ),
+
   listAdminAuditLogs: (params?: {
     actor_type?: string;
     entity_type?: string;

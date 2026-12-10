@@ -193,6 +193,15 @@ export function DashboardShell({
     }
   }, [workspaceOwnerId, sharesQuery.isSuccess, sharedWithMe, queryClient]);
 
+  useEffect(() => {
+    if (activeTab === 'admin' && !user.is_admin) {
+      setActiveTab('overview');
+    }
+  }, [activeTab, user.is_admin]);
+
+  const effectiveTab: NavTab =
+    activeTab === 'admin' && !user.is_admin ? 'overview' : activeTab;
+
   const isOwner = !activeShare;
   const canWrite = isOwner || activeShare.permission === 'write';
   const effectiveUser = useMemo<AuthUserResponse>(
@@ -322,7 +331,7 @@ export function DashboardShell({
                   type="button"
                   onClick={() => setActiveTab(id)}
                   className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition ${
-                    activeTab === id
+                    effectiveTab === id
                       ? 'bg-slate-800 text-slate-50'
                       : 'text-slate-400 hover:bg-slate-900 hover:text-slate-200'
                   }`}
@@ -617,7 +626,7 @@ export function DashboardShell({
                 type="button"
                 onClick={() => setActiveTab(id)}
                 className={`inline-flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium ${
-                  activeTab === id
+                  effectiveTab === id
                     ? 'bg-slate-800 text-slate-50'
                     : 'text-slate-400'
                 }`}
@@ -764,10 +773,10 @@ export function DashboardShell({
 
       <main className="mx-auto w-full max-w-7xl flex-1 px-5 py-7 sm:px-8 sm:py-10">
         <div
-          key={`${activeTab}:${workspaceOwnerId ?? 'self'}`}
+          key={`${effectiveTab}:${workspaceOwnerId ?? 'self'}`}
           className="animate-tab-enter"
         >
-          {activeTab === 'overview' && (
+          {effectiveTab === 'overview' && (
             <OverviewTab
               user={effectiveUser}
               onNavigateToBudget={() => setActiveTab('budget')}
@@ -776,8 +785,8 @@ export function DashboardShell({
               onNavigateToHealth={() => setActiveTab('health')}
             />
           )}
-          {activeTab === 'budget' && <BudgetTab canWrite={canWrite} />}
-          {activeTab === 'banking' && (
+          {effectiveTab === 'budget' && <BudgetTab canWrite={canWrite} />}
+          {effectiveTab === 'banking' && (
             <BankingTab
               initialBanner={bankingBanner}
               onDismissInitialBanner={() => setBankingBanner(null)}
@@ -785,12 +794,12 @@ export function DashboardShell({
               isOwner={isOwner}
             />
           )}
-          {activeTab === 'transactions' && (
+          {effectiveTab === 'transactions' && (
             <TransactionsTab canWrite={canWrite} />
           )}
-          {activeTab === 'rules' && <RulesTab canWrite={canWrite} />}
-          {activeTab === 'health' && <HealthTab />}
-          {activeTab === 'settings' && (
+          {effectiveTab === 'rules' && <RulesTab canWrite={canWrite} />}
+          {effectiveTab === 'health' && <HealthTab />}
+          {effectiveTab === 'settings' && (
             <SettingsTab
               user={user}
               onSelectWorkspace={(ownerId) => {
@@ -806,7 +815,7 @@ export function DashboardShell({
               }}
             />
           )}
-          {activeTab === 'admin' && user.is_admin && (
+          {effectiveTab === 'admin' && user.is_admin && (
             <AdminTab currentUserEmail={user.email} />
           )}
         </div>

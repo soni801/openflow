@@ -21,10 +21,12 @@ import { type FormEvent, Fragment, useEffect, useState } from 'react';
 import {
   type AdminAuditLogItem,
   type AdminUserSummary,
+  type AuthUserResponse,
   api,
 } from '../lib/api';
 import { formatDate, getErrorMessage } from '../lib/format';
 import { AdminInvitationsSection } from './AdminInvitationsSection';
+import { Modal } from './Modal';
 import { DEFAULT_PASSWORD_POLICY } from './PasswordRequirements';
 import { SelectDropdown, type SelectOption } from './SelectDropdown';
 import { UserAvatar } from './UserAvatar';
@@ -47,9 +49,13 @@ function isStatusOk(value: string | undefined): boolean {
 function RegisteredUserRow({
   user,
   isCurrentUser,
+  canDemote,
+  onToggleRole,
 }: {
   user: AdminUserSummary;
   isCurrentUser: boolean;
+  canDemote: boolean;
+  onToggleRole: (user: AdminUserSummary, nextIsAdmin: boolean) => void;
 }) {
   return (
     <tr className="transition hover:bg-slate-900/60">
@@ -117,6 +123,34 @@ function RegisteredUserRow({
 
       <td className="whitespace-nowrap px-4 py-3 text-xs text-slate-400">
         {formatDate(user.created_at)}
+      </td>
+
+      <td className="whitespace-nowrap px-4 py-3 text-right">
+        {user.is_admin ? (
+          <button
+            type="button"
+            disabled={!canDemote}
+            title={
+              canDemote
+                ? 'Remove administrator privileges'
+                : 'Cannot remove the last remaining administrator'
+            }
+            onClick={() => onToggleRole(user, false)}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700/80 bg-slate-800/70 px-2.5 py-1 text-xs font-medium text-slate-300 transition hover:border-amber-500/40 hover:bg-amber-500/10 hover:text-amber-200 disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            <ShieldOff className="h-3 w-3" />
+            <span>Remove Admin</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => onToggleRole(user, true)}
+            className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-300 transition hover:bg-emerald-500/20"
+          >
+            <ShieldCheck className="h-3 w-3" />
+            <span>Make Admin</span>
+          </button>
+        )}
       </td>
     </tr>
   );
@@ -738,9 +772,54 @@ export function AdminTab({ currentUserEmail }: AdminTabProps) {
   const overallHealthy =
     !healthQuery.isError && healthQuery.isSuccess && apiHealthy && dbHealthy;
 
+  const queryClient = useQueryClient();
   const users = usersQuery.data ?? [];
+  const adminCount = users.filter((u) => u.is_admin).length;
   const emailEnabled = authConfigQuery.data?.email_enabled ?? false;
   const normalizedCurrentEmail = currentUserEmail.trim().toLowerCase();
+  const [roleTarget, setRoleTarget] = useState<{
+    user: AdminUserSummary;
+    nextIsAdmin: boolean;
+  } | null>(null);
+  const [roleBanner, setRoleBanner] = useState<{
+    variant: 'success' | 'error';
+    message: string;
+  } | null>(null);
+
+  const roleMutation = useMutation({
+    mutationFn: ({ id, is_admin }: { id: string; is_admin: boolean }) =>
+      api.updateUserRole(id, is_admin),
+    onSuccess: (updated) => {
+      const isSelfDemote =
+        !updated.is_admin &&
+        updated.email.trim().toLowerCase() === normalizedCurrentEmail;
+      setRoleTarget(null);
+      if (isSelfDemote) {
+        queryClient.removeQueries({ queryKey: ['admin'] });
+        queryClient.setQueryData<AuthUserResponse | null>(
+          ['auth', 'me'],
+          (prev) => (prev ? { ...prev, is_admin: false } : prev),
+        );
+        void queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
+        return;
+      }
+      setRoleBanner({
+        variant: 'success',
+        message: updated.is_admin
+          ? `${updated.display_name || updated.email} is now an administrator.`
+          : `Removed administrator privileges from ${updated.display_name || updated.email}.`,
+      });
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'users'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'audit-logs'] });
+      void queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
+    },
+    onError: (err) => {
+      setRoleBanner({
+        variant: 'error',
+        message: getErrorMessage(err),
+      });
+    },
+  });
 
   return (
     <div className="space-y-6">
@@ -930,6 +1009,24 @@ export function AdminTab({ currentUserEmail }: AdminTabProps) {
           </button>
         </div>
 
+        {roleBanner && (
+          <div
+            role={roleBanner.variant === 'error' ? 'alert' : 'status'}
+            className={`mb-4 flex items-start gap-2.5 rounded-lg border px-3.5 py-2.5 text-sm ${
+              roleBanner.variant === 'error'
+                ? 'border-rose-500/30 bg-rose-500/10 text-rose-200'
+                : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
+            }`}
+          >
+            {roleBanner.variant === 'error' ? (
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+            ) : (
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+            )}
+            <span>{roleBanner.message}</span>
+          </div>
+        )}
+
         {usersQuery.isLoading ? (
           <div className="flex items-center gap-2 py-4 text-sm text-slate-400">
             <Loader2 className="h-4 w-4 animate-spin text-emerald-400" />
@@ -965,6 +1062,9 @@ export function AdminTab({ currentUserEmail }: AdminTabProps) {
                   <th scope="col" className="px-4 py-3">
                     Joined
                   </th>
+                  <th scope="col" className="px-4 py-3 text-right">
+                    Actions
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/80">
@@ -975,6 +1075,12 @@ export function AdminTab({ currentUserEmail }: AdminTabProps) {
                     isCurrentUser={
                       u.email.trim().toLowerCase() === normalizedCurrentEmail
                     }
+                    canDemote={!u.is_admin || adminCount > 1}
+                    onToggleRole={(targetUser, nextIsAdmin) => {
+                      setRoleBanner(null);
+                      roleMutation.reset();
+                      setRoleTarget({ user: targetUser, nextIsAdmin });
+                    }}
                   />
                 ))}
               </tbody>
@@ -991,6 +1097,103 @@ export function AdminTab({ currentUserEmail }: AdminTabProps) {
 
       {/* User Invitations Section */}
       <AdminInvitationsSection emailEnabled={emailEnabled} />
+
+      <Modal
+        open={Boolean(roleTarget)}
+        onClose={() => {
+          if (!roleMutation.isPending) setRoleTarget(null);
+        }}
+        closeDisabled={roleMutation.isPending}
+        labelledBy="admin-role-modal-title"
+        alignBottomOnMobile={false}
+        panelClassName="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-2xl"
+      >
+        {roleTarget && (
+          <div className="space-y-4">
+            <div>
+              <h2
+                id="admin-role-modal-title"
+                className="text-base font-semibold text-slate-50"
+              >
+                {roleTarget.nextIsAdmin
+                  ? 'Grant Administrator Privileges'
+                  : 'Remove Administrator Privileges'}
+              </h2>
+              <p className="mt-1.5 text-sm text-slate-300">
+                {roleTarget.nextIsAdmin ? (
+                  <>
+                    Promote{' '}
+                    <strong className="text-slate-100">
+                      {roleTarget.user.display_name || roleTarget.user.email}
+                    </strong>{' '}
+                    ({roleTarget.user.email}) to administrator? They will gain
+                    access to the Admin Console, user directory, invitations,
+                    password policy, and system audit logs.
+                  </>
+                ) : (
+                  <>
+                    Remove administrator privileges from{' '}
+                    <strong className="text-slate-100">
+                      {roleTarget.user.display_name || roleTarget.user.email}
+                    </strong>{' '}
+                    ({roleTarget.user.email})?
+                    {roleTarget.user.email.trim().toLowerCase() ===
+                      normalizedCurrentEmail && (
+                      <span className="mt-2 block text-xs text-amber-300">
+                        You are removing your own admin role. You will
+                        immediately lose access to the Admin Console.
+                      </span>
+                    )}
+                  </>
+                )}
+              </p>
+            </div>
+
+            {roleMutation.isError && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200"
+              >
+                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" />
+                <span>{getErrorMessage(roleMutation.error)}</span>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2.5">
+              <button
+                type="button"
+                disabled={roleMutation.isPending}
+                onClick={() => setRoleTarget(null)}
+                className="rounded-lg border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-medium text-slate-200 transition hover:bg-slate-700 disabled:opacity-60"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={roleMutation.isPending}
+                onClick={() =>
+                  roleMutation.mutate({
+                    id: roleTarget.user.id,
+                    is_admin: roleTarget.nextIsAdmin,
+                  })
+                }
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition disabled:opacity-60 ${
+                  roleTarget.nextIsAdmin
+                    ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+                    : 'bg-amber-500 text-slate-950 hover:bg-amber-400'
+                }`}
+              >
+                {roleMutation.isPending && (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                )}
+                <span>
+                  {roleTarget.nextIsAdmin ? 'Make Admin' : 'Remove Admin'}
+                </span>
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }

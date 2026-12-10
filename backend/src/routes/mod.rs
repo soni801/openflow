@@ -100,6 +100,7 @@ pub fn build_router(state: AppState) -> Router {
         .routes(routes!(invitations::validate_invitation))
         .routes(routes!(invitations::accept_invitation))
         .routes(routes!(invitations::list_admin_users))
+        .routes(routes!(invitations::update_admin_user_role))
         .routes(routes!(invitations::update_password_policy))
         .routes(routes!(
             invitations::list_invitations,

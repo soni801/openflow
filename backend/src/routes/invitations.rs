@@ -745,3 +745,110 @@ pub async fn update_password_policy(
     Ok(Json(policy))
 }
 
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateUserRoleRequest {
+    pub is_admin: bool,
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/v1/admin/users/{id}/role",
+    tag = "Admin",
+    security(("cookie_auth" = [])),
+    params(
+        ("id" = Uuid, Path, description = "User ID")
+    ),
+    request_body = UpdateUserRoleRequest,
+    responses(
+        (status = 200, description = "Updated user administrator role", body = AdminUserSummary),
+        (status = 401, description = "Unauthorized", body = crate::error::ProblemDetails),
+        (status = 403, description = "Administrator privileges required", body = crate::error::ProblemDetails),
+        (status = 404, description = "User not found", body = crate::error::ProblemDetails),
+        (status = 409, description = "Cannot demote the last remaining administrator", body = crate::error::ProblemDetails)
+    )
+)]
+pub async fn update_admin_user_role(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<Uuid>,
+    Json(req): Json<UpdateUserRoleRequest>,
+) -> Result<Json<AdminUserSummary>, AppError> {
+    auth.require_admin_session()?;
+
+    let mut tx = state.db.begin().await?;
+    let target = sqlx::query_as::<_, AdminUserRow>(
+        r#"
+        SELECT
+            id,
+            email,
+            display_name,
+            TRIM(base_currency) AS base_currency,
+            is_admin,
+            email_verified_at,
+            totp_enabled,
+            avatar_updated_at,
+            created_at
+        FROM users
+        WHERE id = $1
+        FOR UPDATE
+        "#,
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::NotFound("User not found.".to_string()))?;
+
+    if !req.is_admin && target.is_admin {
+        let other_admins: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM users WHERE is_admin = true AND id <> $1",
+        )
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+
+        if other_admins == 0 {
+            return Err(AppError::Conflict(
+                "Cannot remove administrator privileges from the last remaining administrator."
+                    .to_string(),
+            ));
+        }
+    }
+
+    if target.is_admin != req.is_admin {
+        sqlx::query("UPDATE users SET is_admin = $2 WHERE id = $1")
+            .bind(id)
+            .bind(req.is_admin)
+            .execute(&mut *tx)
+            .await?;
+
+        sqlx::query(
+            r#"
+            INSERT INTO audit_logs (user_id, actor_type, actor_id, action, entity_type, entity_id, diff)
+            VALUES ($1, 'user', $1, 'admin.user_role_updated', 'user', $2, $3)
+            "#,
+        )
+        .bind(auth.user_id)
+        .bind(target.id)
+        .bind(serde_json::json!({
+            "target_email": target.email,
+            "previous_is_admin": target.is_admin,
+            "is_admin": req.is_admin,
+        }))
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await?;
+
+    Ok(Json(AdminUserSummary {
+        id: target.id,
+        email: target.email,
+        display_name: target.display_name,
+        base_currency: target.base_currency,
+        is_admin: req.is_admin,
+        email_verified: target.email_verified_at.is_some(),
+        totp_enabled: target.totp_enabled,
+        avatar_url: format_avatar_url(target.id, target.avatar_updated_at),
+        created_at: target.created_at,
+    }))
+}
