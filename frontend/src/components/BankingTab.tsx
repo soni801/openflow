@@ -39,6 +39,7 @@ import {
   maskAccountIdentifier,
 } from '../lib/format';
 import { BalanceHistoryChart } from './BalanceHistoryChart';
+import { Modal } from './Modal';
 
 export interface BankingBanner {
   type: 'success' | 'error';
@@ -472,6 +473,7 @@ export function BankingTab({
   const [country, setCountry] = useState<string>('NO');
   const [aspspSearch, setAspspSearch] = useState('');
   const [selectedAspsp, setSelectedAspsp] = useState<AspspInfo | null>(null);
+  const [art9ConsentChecked, setArt9ConsentChecked] = useState(false);
 
   const [showManualFallback, setShowManualFallback] = useState(false);
   const [callbackUrlOrCode, setCallbackUrlOrCode] = useState('');
@@ -565,14 +567,25 @@ export function BankingTab({
   });
 
   const deleteMutation = useMutation({
-    mutationFn: api.deleteBankConnection,
-    onSuccess: () => {
+    mutationFn: ({
+      id,
+      deleteTransactions,
+    }: {
+      id: string;
+      deleteTransactions: boolean;
+    }) => api.deleteBankConnection(id, deleteTransactions),
+    onSuccess: (_data, variables) => {
       setConfirmDeleteId(null);
       void queryClient.invalidateQueries({ queryKey: ['bank-connections'] });
       void queryClient.invalidateQueries({ queryKey: ['accounts'] });
+      void queryClient.invalidateQueries({ queryKey: ['transactions'] });
+      void queryClient.invalidateQueries({ queryKey: ['budget'] });
+      void queryClient.invalidateQueries({ queryKey: ['analytics'] });
       setActionBanner({
         type: 'success',
-        message: 'Bank connection removed.',
+        message: variables.deleteTransactions
+          ? 'Bank connection and imported transactions removed.'
+          : 'Bank connection removed. Existing transactions were kept as manual records.',
       });
     },
     onError: (err) => {
@@ -981,37 +994,78 @@ export function BankingTab({
             )}
           </div>
 
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="text-xs text-slate-400">
-              {selectedAspsp ? (
-                <span>
-                  Selected:{' '}
-                  <strong className="text-slate-200">
-                    {selectedAspsp.name}
-                  </strong>{' '}
-                  ({selectedAspsp.country})
-                </span>
-              ) : (
-                <span>Select a bank above to start authorization.</span>
-              )}
-            </div>
+          <div className="space-y-3 border-t border-slate-800/80 pt-3">
+            <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-slate-800 bg-slate-950/60 p-3 text-xs leading-relaxed text-slate-300">
+              <input
+                type="checkbox"
+                checked={art9ConsentChecked}
+                onChange={(e) => setArt9ConsentChecked(e.target.checked)}
+                className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-600 bg-slate-900 accent-emerald-500"
+              />
+              <span>
+                I understand that imported bank transactions may reveal special
+                categories of personal data (such as healthcare expenses, union
+                dues, or religious/charitable donations) and I give my{' '}
+                <strong className="font-semibold text-slate-100">
+                  explicit consent
+                </strong>{' '}
+                (GDPR Art. 9(2)(a)) for this instance to store and process them.
+                Before bank login, you will also review Enable Banking&apos;s
+                terms and{' '}
+                <a
+                  href="https://auth.enablebanking.com/privacy"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-emerald-300 underline decoration-emerald-500/40 underline-offset-2 hover:text-emerald-200"
+                >
+                  privacy notice
+                </a>
+                . You can withdraw this consent at any time by disconnecting the
+                bank and choosing whether to delete imported transactions. See
+                our{' '}
+                <a
+                  href="/privacy"
+                  className="text-emerald-300 underline decoration-emerald-500/40 underline-offset-2 hover:text-emerald-200"
+                >
+                  Privacy Policy
+                </a>
+                .
+              </span>
+            </label>
 
-            <button
-              type="button"
-              onClick={handleConnectBank}
-              disabled={
-                !selectedAspsp ||
-                (authorizeMutation.isPending && reconnectingId === null)
-              }
-              className="inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {authorizeMutation.isPending && reconnectingId === null ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <Plus className="h-4 w-4" />
-              )}
-              <span>Connect Bank</span>
-            </button>
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="text-xs text-slate-400">
+                {selectedAspsp ? (
+                  <span>
+                    Selected:{' '}
+                    <strong className="text-slate-200">
+                      {selectedAspsp.name}
+                    </strong>{' '}
+                    ({selectedAspsp.country})
+                  </span>
+                ) : (
+                  <span>Select a bank above to start authorization.</span>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={handleConnectBank}
+                disabled={
+                  !selectedAspsp ||
+                  !art9ConsentChecked ||
+                  (authorizeMutation.isPending && reconnectingId === null)
+                }
+                className="inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {authorizeMutation.isPending && reconnectingId === null ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Plus className="h-4 w-4" />
+                )}
+                <span>Connect Bank</span>
+              </button>
+            </div>
           </div>
 
           {/* Collapsible Manual Callback URL / Code Fallback */}
@@ -1162,7 +1216,6 @@ export function BankingTab({
                 syncMutation.isPending && syncingConnectionId === conn.id;
               const isReconnecting =
                 authorizeMutation.isPending && reconnectingId === conn.id;
-              const isConfirmingDelete = confirmDeleteId === conn.id;
 
               return (
                 <div
@@ -1259,39 +1312,17 @@ export function BankingTab({
                         )}
                       </button>
 
-                      {isOwner &&
-                        (isConfirmingDelete ? (
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => deleteMutation.mutate(conn.id)}
-                              disabled={deleteMutation.isPending}
-                              className="inline-flex items-center gap-1 rounded-lg bg-rose-500 px-2.5 py-1.5 text-xs font-semibold text-white transition hover:bg-rose-400 disabled:opacity-60"
-                            >
-                              {deleteMutation.isPending && (
-                                <Loader2 className="h-3 w-3 animate-spin" />
-                              )}
-                              <span>Confirm</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteId(null)}
-                              disabled={deleteMutation.isPending}
-                              className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
-                            >
-                              Cancel
-                            </button>
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteId(conn.id)}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-400 transition hover:border-rose-500/30 hover:bg-rose-500/10 hover:text-rose-300"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                            <span>Delete</span>
-                          </button>
-                        ))}
+                      {isOwner && (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(conn.id)}
+                          disabled={deleteMutation.isPending}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-400 transition hover:border-rose-500/30 hover:bg-rose-500/10 hover:text-rose-300 disabled:opacity-50"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          <span>Disconnect</span>
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -1379,6 +1410,96 @@ export function BankingTab({
           </div>
         )}
       </section>
+
+      <Modal
+        open={Boolean(confirmDeleteId)}
+        onClose={() => {
+          if (!deleteMutation.isPending) setConfirmDeleteId(null);
+        }}
+        closeDisabled={deleteMutation.isPending}
+        labelledBy="disconnect-bank-title"
+        alignBottomOnMobile={false}
+        panelClassName="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-2xl"
+      >
+        <div className="space-y-4">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h2
+                id="disconnect-bank-title"
+                className="text-base font-semibold text-slate-50"
+              >
+                Disconnect Bank &amp; Withdraw Consent
+              </h2>
+              <p className="mt-1 text-xs leading-relaxed text-slate-400">
+                Disconnecting stops automatic bank syncing and withdraws your
+                Art. 9(2)(a) consent for future imports. Choose what should
+                happen to transactions already imported from this connection:
+              </p>
+              <p className="mt-2 text-xs leading-relaxed text-slate-400">
+                Choosing to keep transactions as manual records means your
+                consent (GDPR Art. 9(2)(a)) to store any sensitive personal data
+                they contain continues for those retained records until you
+                delete them or delete your account.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={deleteMutation.isPending}
+              onClick={() => setConfirmDeleteId(null)}
+              aria-label="Close modal"
+              className="rounded-md p-1 text-slate-400 transition hover:bg-slate-800 hover:text-slate-200"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          <div className="space-y-2.5">
+            <button
+              type="button"
+              disabled={deleteMutation.isPending || !confirmDeleteId}
+              onClick={() => {
+                if (confirmDeleteId) {
+                  deleteMutation.mutate({
+                    id: confirmDeleteId,
+                    deleteTransactions: true,
+                  });
+                }
+              }}
+              className="flex w-full items-center justify-center gap-2 rounded-lg bg-rose-600 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-rose-500 disabled:opacity-60"
+            >
+              {deleteMutation.isPending && (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              )}
+              <span>Disconnect &amp; delete imported transactions</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={deleteMutation.isPending || !confirmDeleteId}
+              onClick={() => {
+                if (confirmDeleteId) {
+                  deleteMutation.mutate({
+                    id: confirmDeleteId,
+                    deleteTransactions: false,
+                  });
+                }
+              }}
+              className="flex w-full items-center justify-center gap-2 rounded-lg border border-slate-700 bg-slate-800 px-4 py-2.5 text-xs font-medium text-slate-100 transition hover:bg-slate-700 disabled:opacity-60"
+            >
+              <span>Disconnect &amp; keep transactions as manual records</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={deleteMutation.isPending}
+              onClick={() => setConfirmDeleteId(null)}
+              className="w-full rounded-lg px-4 py-2 text-xs font-medium text-slate-400 transition hover:text-slate-200"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }

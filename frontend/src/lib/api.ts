@@ -1355,10 +1355,16 @@ export const api = {
       `/api/v1/bank-connections/${encodeURIComponent(id)}/sync-runs`,
     ),
 
-  deleteBankConnection: (id: string): Promise<void> =>
-    request<void>(`/api/v1/bank-connections/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-    }),
+  deleteBankConnection: (
+    id: string,
+    deleteTransactions?: boolean,
+  ): Promise<void> => {
+    const query = deleteTransactions ? '?delete_transactions=true' : '';
+    return request<void>(
+      `/api/v1/bank-connections/${encodeURIComponent(id)}${query}`,
+      { method: 'DELETE' },
+    );
+  },
 
   listAccounts: (includeArchived?: boolean): Promise<BankAccount[]> => {
     const query =

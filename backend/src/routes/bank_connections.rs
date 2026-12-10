@@ -351,8 +351,8 @@ pub async fn start_authorize(
             valid_until: consent_valid_until.to_rfc3339(),
         },
         aspsp: AuthAspsp {
-            name: aspsp_name,
-            country: aspsp_country,
+            name: aspsp_name.clone(),
+            country: aspsp_country.clone(),
         },
         state: auth_state.clone(),
         redirect_url: state.config.enable_banking_callback_url(),
@@ -360,6 +360,43 @@ pub async fn start_authorize(
     };
 
     let eb_resp = client.start_authorization(&eb_req).await?;
+
+    let _ = sqlx::query(
+        r#"
+        INSERT INTO consent_logs (
+            user_id, bank_connection_id, auth_state, consent_type,
+            legal_basis, policy_version, aspsp_name, aspsp_country, metadata
+        )
+        VALUES ($1, $2, $3, 'bank_art9_explicit_consent', 'GDPR Art. 9(2)(a)', $4, $5, $6, $7)
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(req.reconnect_connection_id)
+    .bind(&auth_state)
+    .bind(&state.config.privacy_policy_version)
+    .bind(&aspsp_name)
+    .bind(&aspsp_country)
+    .bind(serde_json::json!({
+        "reconnect": req.reconnect_connection_id.is_some(),
+    }))
+    .execute(&state.db)
+    .await;
+
+    let _ = sqlx::query(
+        r#"
+        INSERT INTO audit_logs (user_id, actor_type, actor_id, action, entity_type, diff)
+        VALUES ($1, 'user', $1, 'bank_connection.art9_consent_recorded', 'bank_connection', $2)
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(serde_json::json!({
+        "aspsp_name": aspsp_name,
+        "aspsp_country": aspsp_country,
+        "legal_basis": "GDPR Art. 9(2)(a)",
+        "policy_version": state.config.privacy_policy_version,
+    }))
+    .execute(&state.db)
+    .await;
 
     Ok(Json(AuthorizeBankResponse {
         redirect_url: eb_resp.url,
@@ -712,12 +749,20 @@ pub async fn list_sync_runs(
     Ok(Json(runs))
 }
 
+#[derive(Debug, Deserialize, IntoParams)]
+pub struct DeleteBankConnectionQuery {
+    pub delete_transactions: Option<bool>,
+}
+
 #[utoipa::path(
     delete,
     path = "/api/v1/bank-connections/{id}",
     tag = "Banking",
     security(("cookie_auth" = [])),
-    params(("id" = Uuid, Path, description = "Bank connection ID")),
+    params(
+        ("id" = Uuid, Path, description = "Bank connection ID"),
+        DeleteBankConnectionQuery
+    ),
     responses(
         (status = 204, description = "Bank connection deleted"),
         (status = 401, description = "Unauthorized", body = crate::error::ProblemDetails),
@@ -728,10 +773,84 @@ pub async fn delete_connection(
     State(state): State<AppState>,
     auth: AuthContext,
     Path(id): Path<Uuid>,
+    Query(query): Query<DeleteBankConnectionQuery>,
 ) -> Result<StatusCode, AppError> {
     auth.require_owner_session()?;
 
+    let delete_transactions = query.delete_transactions.unwrap_or(false);
     let mut tx = state.db.begin().await?;
+
+    let conn_info: Option<(String, String)> = sqlx::query_as(
+        "SELECT aspsp_name, TRIM(aspsp_country) FROM bank_connections WHERE id = $1 AND user_id = $2",
+    )
+    .bind(id)
+    .bind(auth.user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let Some((aspsp_name, aspsp_country)) = conn_info else {
+        return Err(AppError::NotFound("Bank connection not found.".to_string()));
+    };
+
+    let withdrawal_outcome = if delete_transactions {
+        "deleted_transactions"
+    } else {
+        "kept_as_manual"
+    };
+
+    sqlx::query(
+        r#"
+        UPDATE consent_logs
+        SET withdrawn_at = now(), withdrawal_outcome = $3
+        WHERE user_id = $1 AND bank_connection_id = $2 AND withdrawn_at IS NULL
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(id)
+    .bind(withdrawal_outcome)
+    .execute(&mut *tx)
+    .await?;
+
+    if !delete_transactions {
+        sqlx::query(
+            r#"
+            INSERT INTO consent_logs (
+                user_id, bank_connection_id, consent_type, legal_basis,
+                policy_version, aspsp_name, aspsp_country, metadata
+            )
+            VALUES ($1, NULL, 'retained_transactions_art9_consent', 'GDPR Art. 9(2)(a)', $2, $3, $4, $5)
+            "#,
+        )
+        .bind(auth.user_id)
+        .bind(&state.config.privacy_policy_version)
+        .bind(&aspsp_name)
+        .bind(&aspsp_country)
+        .bind(serde_json::json!({
+            "source_bank_connection_id": id,
+            "outcome": "kept_as_manual",
+        }))
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    let mut deleted_transactions_count: u64 = 0;
+    if delete_transactions {
+        let deleted_tx = sqlx::query(
+            r#"
+            DELETE FROM transactions
+            WHERE user_id = $1
+              AND account_id IN (
+                  SELECT id FROM accounts WHERE connection_id = $2 AND user_id = $1
+              )
+            "#,
+        )
+        .bind(auth.user_id)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+        deleted_transactions_count = deleted_tx.rows_affected();
+    }
+
     let res = sqlx::query("DELETE FROM bank_connections WHERE id = $1 AND user_id = $2")
         .bind(id)
         .bind(auth.user_id)
@@ -744,12 +863,17 @@ pub async fn delete_connection(
 
     sqlx::query(
         r#"
-        INSERT INTO audit_logs (user_id, actor_type, actor_id, action, entity_type, entity_id)
-        VALUES ($1, 'user', $1, 'bank_connection.deleted', 'bank_connection', $2)
+        INSERT INTO audit_logs (user_id, actor_type, actor_id, action, entity_type, entity_id, diff)
+        VALUES ($1, 'user', $1, 'bank_connection.deleted', 'bank_connection', $2, $3)
         "#,
     )
     .bind(auth.user_id)
     .bind(id)
+    .bind(serde_json::json!({
+        "delete_transactions": delete_transactions,
+        "deleted_transactions_count": deleted_transactions_count,
+        "continued_art9_consent_for_retained": !delete_transactions,
+    }))
     .execute(&mut *tx)
     .await?;
 

@@ -104,6 +104,20 @@ async fn run_scheduler_tick(state: &AppState) {
     .bind(state.config.audit_log_retention_days as i32)
     .execute(&state.db)
     .await;
+    let _ = sqlx::query(
+        r#"
+        DELETE FROM consent_logs
+        WHERE (withdrawn_at IS NOT NULL AND withdrawn_at < now() - interval '365 days')
+           OR (
+               consent_type = 'bank_art9_explicit_consent'
+               AND bank_connection_id IS NULL
+               AND withdrawn_at IS NULL
+               AND granted_at < now() - interval '365 days'
+           )
+        "#,
+    )
+    .execute(&state.db)
+    .await;
 
     if state.enable_banking.is_none() {
         return;

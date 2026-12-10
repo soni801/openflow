@@ -431,6 +431,19 @@ pub async fn complete_bank_session(
     }
 
     if let Some(state_key) = auth_state {
+        sqlx::query(
+            r#"
+            UPDATE consent_logs
+            SET bank_connection_id = $1
+            WHERE user_id = $2 AND auth_state = $3 AND bank_connection_id IS NULL
+            "#,
+        )
+        .bind(connection_id)
+        .bind(user_id)
+        .bind(state_key)
+        .execute(&mut *tx)
+        .await?;
+
         sqlx::query("DELETE FROM bank_auth_states WHERE state = $1")
             .bind(state_key)
             .execute(&mut *tx)
