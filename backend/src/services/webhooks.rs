@@ -1,10 +1,14 @@
 use std::{
-    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 use chrono::{DateTime, Utc};
-use reqwest::redirect::Policy;
+use reqwest::{
+    dns::{Addrs, Name, Resolve, Resolving},
+    redirect::Policy,
+};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
@@ -49,6 +53,9 @@ pub fn is_supported_webhook_event(event: &str) -> bool {
 fn is_blocked_ipv4(ip: Ipv4Addr) -> bool {
     let octets = ip.octets();
     let is_cgnat = octets[0] == 100 && (64..=127).contains(&octets[1]);
+    let is_this_network = octets[0] == 0; // 0.0.0.0/8
+    let is_benchmarking = octets[0] == 198 && (octets[1] & 0xfe) == 18; // 198.18.0.0/15
+    let is_reserved = octets[0] >= 240; // 240.0.0.0/4 (incl. broadcast)
     ip.is_loopback()
         || ip.is_private()
         || ip.is_link_local()
@@ -57,13 +64,26 @@ fn is_blocked_ipv4(ip: Ipv4Addr) -> bool {
         || ip.is_multicast()
         || ip.is_documentation()
         || is_cgnat
+        || is_this_network
+        || is_benchmarking
+        || is_reserved
 }
 
 fn is_blocked_ipv6(ip: Ipv6Addr) -> bool {
-    if let Some(mapped) = ip.to_ipv4_mapped() {
-        return is_blocked_ipv4(mapped);
+    // IPv4-mapped (::ffff:a.b.c.d) and IPv4-compatible (::a.b.c.d) addresses.
+    if let Some(v4) = ip.to_ipv4() {
+        return is_blocked_ipv4(v4);
     }
-    let seg0 = ip.segments()[0];
+    let segs = ip.segments();
+    let embedded = |hi: u16, lo: u16| Ipv4Addr::from(((hi as u32) << 16) | lo as u32);
+    // NAT64 (64:ff9b::/96 and local-use 64:ff9b:1::/48) and 6to4 (2002::/16) tunnel to IPv4.
+    if segs[0] == 0x0064 && segs[1] == 0xff9b {
+        return segs[2] == 0x0001 || is_blocked_ipv4(embedded(segs[6], segs[7]));
+    }
+    if segs[0] == 0x2002 {
+        return is_blocked_ipv4(embedded(segs[1], segs[2]));
+    }
+    let seg0 = segs[0];
     let is_ula = (seg0 & 0xfe00) == 0xfc00;
     let is_link_local = (seg0 & 0xffc0) == 0xfe80;
     ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() || is_ula || is_link_local
@@ -174,6 +194,37 @@ pub async fn verify_webhook_target_ip(url: &Url, allow_private_ips: bool) -> Res
     Ok(())
 }
 
+/// DNS resolver for outbound webhooks that drops the whole lookup if any address is blocked.
+/// Using it for the actual connection (not just a pre-check) closes the DNS-rebinding gap
+/// between validating a host and connecting to it.
+struct SsrfSafeResolver;
+
+impl Resolve for SsrfSafeResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        Box::pin(async move {
+            let addrs: Vec<SocketAddr> = tokio::net::lookup_host((name.as_str(), 0))
+                .await?
+                .collect();
+            if addrs.is_empty() || addrs.iter().any(|a| is_blocked_ip(a.ip())) {
+                return Err("webhook host resolves to a blocked address".into());
+            }
+            Ok(Box::new(addrs.into_iter()) as Addrs)
+        })
+    }
+}
+
+/// Maps transport errors to coarse, user-safe messages so delivery logs cannot be used to
+/// fingerprint network internals.
+fn describe_delivery_error(err: &reqwest::Error) -> &'static str {
+    if err.is_timeout() {
+        "Request timed out"
+    } else if err.is_connect() {
+        "Could not connect to the endpoint"
+    } else {
+        "Request failed"
+    }
+}
+
 fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
     const BLOCK_SIZE: usize = 64;
     let mut key_block = [0u8; BLOCK_SIZE];
@@ -259,11 +310,14 @@ async fn deliver_webhook_once(
 
     let signature = sign_webhook_payload(secret, timestamp, &body_bytes);
 
-    let client = match reqwest::Client::builder()
+    let mut builder = reqwest::Client::builder()
         .redirect(Policy::none())
-        .timeout(Duration::from_secs(10))
-        .build()
-    {
+        .timeout(Duration::from_secs(10));
+    if !allow_private_ips {
+        // A proxy would resolve the host itself and bypass the resolver check.
+        builder = builder.no_proxy().dns_resolver(Arc::new(SsrfSafeResolver));
+    }
+    let client = match builder.build() {
         Ok(c) => c,
         Err(err) => {
             return DeliveryAttemptResult {
@@ -312,7 +366,7 @@ async fn deliver_webhook_once(
             status_code: None,
             success: false,
             duration_ms,
-            error_message: Some(err.to_string()),
+            error_message: Some(describe_delivery_error(&err).to_string()),
         },
     }
 }
@@ -532,6 +586,13 @@ mod tests {
         assert!(is_blocked_ip("fc00::1".parse().unwrap()));
         assert!(is_blocked_ip("::ffff:127.0.0.1".parse().unwrap()));
         assert!(is_blocked_ip("::ffff:169.254.169.254".parse().unwrap()));
+        assert!(is_blocked_ip("0.1.2.3".parse().unwrap()));
+        assert!(is_blocked_ip("198.18.0.1".parse().unwrap()));
+        assert!(is_blocked_ip("240.0.0.1".parse().unwrap()));
+        assert!(is_blocked_ip("::127.0.0.1".parse().unwrap()));
+        assert!(is_blocked_ip("64:ff9b::a9fe:a9fe".parse().unwrap())); // NAT64 169.254.169.254
+        assert!(is_blocked_ip("2002:7f00:1::".parse().unwrap())); // 6to4 127.0.0.1
+        assert!(!is_blocked_ip("64:ff9b::808:808".parse().unwrap())); // NAT64 8.8.8.8
 
         // Public IPs allowed
         assert!(!is_blocked_ip("8.8.8.8".parse().unwrap()));
