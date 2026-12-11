@@ -318,7 +318,7 @@ export function TokensTab() {
                     </h2>
                     <p className="mt-0.5 text-xs text-emerald-300/80">
                       Copy this token now. For security, OpenFlow only hashes
-                      and stores it once — you will not be able to see the full
+                      and stores it once. You will not be able to see the full
                       token again.
                     </p>
                   </div>

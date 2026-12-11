@@ -773,7 +773,7 @@ function ProfileSection({
             >
               <div className="font-semibold">
                 {currencyMigration.fx_fallback
-                  ? 'FX rates unavailable — fallback 1.0 rate used'
+                  ? 'FX rates unavailable, so a fallback rate of 1.0 was used'
                   : `Currency migration complete (${currencyMigration.from_currency} → ${currencyMigration.to_currency})`}
               </div>
               <div className="space-y-0.5 text-slate-200">
@@ -1220,11 +1220,11 @@ function ProfileSection({
 const SHARE_PERMISSION_FORM_OPTIONS: SelectOption[] = [
   {
     value: 'read',
-    label: 'Read-only — View accounts, transactions, budget & health',
+    label: 'Read-only: view accounts, transactions, budget & health',
   },
   {
     value: 'write',
-    label: 'Can modify — Categorize transactions, edit budget, rules & sync',
+    label: 'Can modify: categorize transactions, edit budget, rules & sync',
   },
 ];
 

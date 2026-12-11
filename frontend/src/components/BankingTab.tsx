@@ -701,7 +701,7 @@ export function BankingTab({
         >
           <Eye className="h-4 w-4 shrink-0 text-amber-400" />
           <span>
-            Read-only workspace — bank syncs, connections, and account settings
+            Read-only workspace: bank syncs, connections, and account settings
             cannot be modified.
           </span>
         </div>

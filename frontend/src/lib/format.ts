@@ -82,7 +82,7 @@ export function formatMinorAmount(
 }
 
 export function formatDate(iso: string | null): string {
-  if (!iso) return '—';
+  if (!iso) return '–';
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
   return new Intl.DateTimeFormat('en-US', {
@@ -93,7 +93,7 @@ export function formatDate(iso: string | null): string {
 }
 
 export function formatDateTime(iso: string | null): string {
-  if (!iso) return '—';
+  if (!iso) return '–';
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
   return new Intl.DateTimeFormat('en-US', {

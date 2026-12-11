@@ -700,7 +700,7 @@ export function RulesTab({ canWrite = true }: { canWrite?: boolean }) {
       {!canWrite && (
         <div className="flex items-center gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs font-medium text-amber-200">
           <Eye className="h-4 w-4 shrink-0 text-amber-300" />
-          <span>Read-only access — viewing categories &amp; rules</span>
+          <span>Read-only access: viewing categories &amp; rules</span>
         </div>
       )}
 

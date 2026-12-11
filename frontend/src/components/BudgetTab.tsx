@@ -1569,7 +1569,7 @@ export function BudgetTab({ canWrite = true }: { canWrite?: boolean }) {
         >
           <Eye className="h-4 w-4 shrink-0 text-amber-400" />
           <span>
-            Read-only workspace — budget settings, FX refresh, income overrides,
+            Read-only workspace: budget settings, FX refresh, income overrides,
             and recurring items cannot be modified.
           </span>
         </div>

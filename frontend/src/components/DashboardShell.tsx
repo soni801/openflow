@@ -715,7 +715,7 @@ export function DashboardShell({
           <div className="mx-auto flex max-w-7xl items-center gap-2">
             <WifiOff className="h-3.5 w-3.5 shrink-0 text-amber-400" />
             <span>
-              Offline mode — showing cached read-only data. Edits and sync
+              Offline mode: showing cached read-only data. Edits and sync
               require a connection.
             </span>
           </div>

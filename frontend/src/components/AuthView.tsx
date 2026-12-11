@@ -40,13 +40,13 @@ const EMAIL_NOT_VERIFIED_ERROR_TYPE =
   'https://openflow.local/errors/email-not-verified';
 
 const CURRENCY_OPTIONS = [
-  { code: 'NOK', label: 'NOK — Norwegian Krone' },
-  { code: 'EUR', label: 'EUR — Euro' },
-  { code: 'USD', label: 'USD — US Dollar' },
-  { code: 'SEK', label: 'SEK — Swedish Krona' },
-  { code: 'DKK', label: 'DKK — Danish Krone' },
-  { code: 'GBP', label: 'GBP — British Pound' },
-  { code: 'CHF', label: 'CHF — Swiss Franc' },
+  { code: 'NOK', label: 'NOK · Norwegian Krone' },
+  { code: 'EUR', label: 'EUR · Euro' },
+  { code: 'USD', label: 'USD · US Dollar' },
+  { code: 'SEK', label: 'SEK · Swedish Krona' },
+  { code: 'DKK', label: 'DKK · Danish Krone' },
+  { code: 'GBP', label: 'GBP · British Pound' },
+  { code: 'CHF', label: 'CHF · Swiss Franc' },
 ] as const;
 
 interface AuthViewProps {
@@ -161,7 +161,7 @@ export function AuthView({
         if (cancelled) return;
         setEmail(res.email);
         setInfoMessage(
-          `Email address updated to ${res.email} — sign in with your new email address.`,
+          `Email address updated to ${res.email}. Sign in with your new email address.`,
         );
         setClientError(null);
         setMode('signin');

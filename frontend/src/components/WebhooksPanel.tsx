@@ -906,7 +906,7 @@ export function WebhooksPanel() {
                             </span>
                             {inlineTest.delivery.error_message && (
                               <span className="text-rose-200/90">
-                                — {inlineTest.delivery.error_message}
+                                · {inlineTest.delivery.error_message}
                               </span>
                             )}
                           </>

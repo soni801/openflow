@@ -844,35 +844,35 @@ function TransactionDetailModal({
                 <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-3">
                   <dt className="text-slate-400">Normalized Merchant</dt>
                   <dd className="mt-1 text-slate-100">
-                    {tx.merchant_normalized || '—'}
+                    {tx.merchant_normalized || '–'}
                   </dd>
                 </div>
 
                 <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-3">
                   <dt className="text-slate-400">Raw Merchant</dt>
                   <dd className="mt-1 font-mono text-slate-200">
-                    {tx.merchant_raw || '—'}
+                    {tx.merchant_raw || '–'}
                   </dd>
                 </div>
 
                 <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-3 sm:col-span-2">
                   <dt className="text-slate-400">Remittance Info</dt>
                   <dd className="mt-1 break-words text-slate-200">
-                    {tx.remittance_info || '—'}
+                    {tx.remittance_info || '–'}
                   </dd>
                 </div>
 
                 <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-3">
                   <dt className="text-slate-400">Counterparty IBAN</dt>
                   <dd className="mt-1 font-mono text-slate-200">
-                    {tx.counterparty_iban || '—'}
+                    {tx.counterparty_iban || '–'}
                   </dd>
                 </div>
 
                 <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-3">
                   <dt className="text-slate-400">MCC / Categorization</dt>
                   <dd className="mt-1 text-slate-200">
-                    <span className="font-mono">{tx.mcc || '—'}</span>
+                    <span className="font-mono">{tx.mcc || '–'}</span>
                     {' · '}
                     <span>{tx.categorization_source}</span>
                     {tx.categorization_confidence !== null && (
@@ -892,14 +892,14 @@ function TransactionDetailModal({
                 <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-3">
                   <dt className="text-slate-400">External Transaction ID</dt>
                   <dd className="mt-1 break-all font-mono text-slate-300">
-                    {tx.external_transaction_id || '—'}
+                    {tx.external_transaction_id || '–'}
                   </dd>
                 </div>
 
                 <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-3">
                   <dt className="text-slate-400">Entry Reference</dt>
                   <dd className="mt-1 break-all font-mono text-slate-300">
-                    {tx.entry_reference || '—'}
+                    {tx.entry_reference || '–'}
                   </dd>
                 </div>
 

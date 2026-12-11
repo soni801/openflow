@@ -84,7 +84,7 @@ function ChangelogItemRow({
             <span className="font-semibold text-slate-100">{title}</span>
             {description && (
               <>
-                <span className="text-slate-500"> — </span>
+                <span className="text-slate-500">: </span>
                 <span className="text-slate-400">{description}</span>
               </>
             )}

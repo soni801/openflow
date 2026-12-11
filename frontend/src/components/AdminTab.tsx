@@ -518,7 +518,7 @@ function AdminAuditLogsSection() {
                               )}
                             </button>
                           ) : (
-                            <span className="text-xs text-slate-600">—</span>
+                            <span className="text-xs text-slate-600">–</span>
                           )}
                         </td>
                       </tr>
@@ -964,8 +964,8 @@ export function AdminTab({ currentUserEmail }: AdminTabProps) {
               </div>
               <div className="mt-2 font-mono text-sm font-medium tabular-nums text-slate-100">
                 {healthQuery.isLoading
-                  ? '—'
-                  : (healthQuery.data?.version ?? '—')}
+                  ? '–'
+                  : (healthQuery.data?.version ?? '–')}
               </div>
             </div>
           </div>
