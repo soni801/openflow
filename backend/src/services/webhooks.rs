@@ -197,7 +197,7 @@ pub async fn verify_webhook_target_ip(url: &Url, allow_private_ips: bool) -> Res
 /// DNS resolver for outbound webhooks that drops the whole lookup if any address is blocked.
 /// Using it for the actual connection (not just a pre-check) closes the DNS-rebinding gap
 /// between validating a host and connecting to it.
-struct SsrfSafeResolver;
+pub(crate) struct SsrfSafeResolver;
 
 impl Resolve for SsrfSafeResolver {
     fn resolve(&self, name: Name) -> Resolving {

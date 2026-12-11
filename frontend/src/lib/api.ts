@@ -414,6 +414,21 @@ export interface BankIntegrationStatus {
   callback_url: string;
   sync_interval_hours: number;
   consent_valid_days: number;
+  simplefin_available?: boolean;
+  teller_configured?: boolean;
+  teller_application_id?: string | null;
+  teller_environment?: string;
+}
+
+export interface ConnectTellerRequest {
+  access_token: string;
+  enrollment_id?: string | null;
+  reconnect_connection_id?: string | null;
+}
+
+export interface ConnectSimplefinRequest {
+  setup_token: string;
+  reconnect_connection_id?: string | null;
 }
 
 export interface AspspInfo {
@@ -428,6 +443,7 @@ export interface AspspInfo {
 export interface BankConnection {
   id: string;
   provider: string;
+  provider_ref?: string | null;
   aspsp_name: string;
   aspsp_country: string;
   status: string;
@@ -1405,6 +1421,20 @@ export const api = {
     payload: CompleteBankRequest,
   ): Promise<BankConnection> =>
     request<BankConnection>('/api/v1/bank-connections/complete', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  connectSimplefin: (
+    payload: ConnectSimplefinRequest,
+  ): Promise<BankConnection> =>
+    request<BankConnection>('/api/v1/bank-connections/simplefin', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  connectTeller: (payload: ConnectTellerRequest): Promise<BankConnection> =>
+    request<BankConnection>('/api/v1/bank-connections/teller', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
