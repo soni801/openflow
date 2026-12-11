@@ -124,10 +124,6 @@ async fn run_scheduler_tick(state: &AppState) {
     .execute(&state.db)
     .await;
 
-    if state.enable_banking.is_none() {
-        return;
-    }
-
     // Failed attempts also wait a full interval, since they count towards the bank's daily limit
     let cutoff = Utc::now() - chrono::Duration::hours(state.config.sync_interval_hours as i64);
     let due_connections = sqlx::query_as::<_, DueConnectionRow>(
@@ -145,10 +141,17 @@ async fn run_scheduler_tick(state: &AppState) {
                 AND r.trigger = 'scheduled'
                 AND r.started_at >= $1
           )
+          AND CASE c.provider
+                WHEN 'simplefin' THEN true
+                WHEN 'teller' THEN $3
+                ELSE $2
+              END
         ORDER BY c.last_synced_at ASC NULLS FIRST
         "#,
     )
     .bind(cutoff)
+    .bind(state.enable_banking.is_some())
+    .bind(state.teller.is_some())
     .fetch_all(&state.db)
     .await;
 

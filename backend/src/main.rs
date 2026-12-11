@@ -3,6 +3,8 @@ mod config;
 mod crypto;
 mod db;
 mod enable_banking;
+mod simplefin;
+mod teller;
 mod error;
 mod idempotency;
 mod mcp;
@@ -94,10 +96,24 @@ async fn main() {
             std::process::exit(1);
         });
 
+    let teller = match teller::TellerClient::from_config(&config) {
+        Ok(Some(client)) => {
+            tracing::info!(environment = %client.environment, "Teller client initialized");
+            Some(Arc::new(client))
+        }
+        Ok(None) => None,
+        Err(err) => {
+            // Keep the server up; Teller is just unavailable until the config is fixed.
+            tracing::error!(error = %err, "Teller is misconfigured and has been disabled");
+            None
+        }
+    };
+
     let state = AppState {
         db: pool,
         config,
         enable_banking,
+        teller,
         mailer,
         syncing_connections: Arc::new(Mutex::new(HashSet::new())),
         auth_rate_limiter: Arc::new(security::AuthRateLimiter::default()),

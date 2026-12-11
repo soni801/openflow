@@ -386,7 +386,8 @@ pub fn csp_for_path(path: &str) -> &'static str {
     if path.starts_with("/api/docs") {
         "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://validator.swagger.io; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
     } else {
-        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+        // Teller Connect loads its script from cdn.teller.io and renders in a teller.io iframe.
+        "default-src 'self'; script-src 'self' https://cdn.teller.io; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.teller.io; font-src 'self' data:; connect-src 'self' https://*.teller.io; frame-src https://teller.io https://*.teller.io; worker-src 'self'; manifest-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
     }
 }
 
@@ -610,7 +611,7 @@ mod tests {
             .unwrap()
             .to_str()
             .unwrap();
-        assert!(app_csp.contains("script-src 'self';"));
+        assert!(app_csp.contains("script-src 'self' https://cdn.teller.io;"));
         assert!(!app_csp.contains("script-src 'self' 'unsafe-inline'"));
         assert!(app_headers.get(header::STRICT_TRANSPORT_SECURITY).is_none());
 
