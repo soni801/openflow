@@ -15,9 +15,7 @@ services:
       retries: 10
 
   openflow:
-    build:
-      context: .
-      dockerfile: Dockerfile
+    image: ghcr.io/soni801/openflow:latest
     restart: unless-stopped
     depends_on:
       postgres:

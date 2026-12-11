@@ -72,7 +72,19 @@ See [SPEC.md](SPEC.md) for the full architecture and domain specification.
 
 ## Quick Start (Local via Docker Compose)
 
-1. Create your environment file and generate a 32-byte encryption key:
+OpenFlow is published as a prebuilt image on the GitHub Container Registry: [`ghcr.io/soni801/openflow`](https://github.com/soni801/openflow/pkgs/container/openflow) (`linux/amd64`). The bundled `docker-compose.yml` runs it together with PostgreSQL 17, so there is nothing to compile.
+
+1. Download the Compose file, environment template and backup script into a new folder:
+
+   ```bash
+   mkdir openflow && cd openflow
+   curl -fsSLO https://raw.githubusercontent.com/soni801/openflow/main/docker-compose.yml
+   curl -fsSLO https://raw.githubusercontent.com/soni801/openflow/main/.env.example
+   curl -fsSL --create-dirs -o scripts/backup.sh https://raw.githubusercontent.com/soni801/openflow/main/scripts/backup.sh
+   chmod +x scripts/backup.sh
+   ```
+
+2. Create your environment file and generate a 32-byte encryption key:
 
    ```bash
    cp .env.example .env
@@ -81,13 +93,13 @@ See [SPEC.md](SPEC.md) for the full architecture and domain specification.
 
    Set `APP_ENCRYPTION_KEY` in `.env` to the generated 64-character hex string.
 
-2. Boot OpenFlow and PostgreSQL 17:
+3. Pull and boot OpenFlow and PostgreSQL 17:
 
    ```bash
-   docker compose up -d --build
+   docker compose up -d
    ```
 
-3. Open the app and API docs:
+4. Open the app and API docs:
    - Web UI / PWA: `http://localhost:8080`
    - OpenAPI 3.1 Swagger UI: `http://localhost:8080/api/docs`
    - OpenAPI 3.1 JSON: `http://localhost:8080/api/openapi.json`
@@ -160,11 +172,11 @@ budget.example.com {
 ### 3. Boot and Verify
 
 ```bash
-docker compose up -d --build
+docker compose up -d
 curl -fsS https://budget.example.com/api/v1/health
 ```
 
-SQLx database migrations in `backend/migrations/` run automatically on container startup.
+Database migrations are bundled in the image and run automatically on container startup.
 
 ### 4. Create Your Account
 
@@ -295,7 +307,7 @@ docker compose exec postgres psql -U "${POSTGRES_USER:-openflow}" -d "${POSTGRES
 
 OpenFlow supports both Enable Banking **Sandbox** and **Restricted Mode** (free personal production access to Norwegian and European banks).
 
-1. Place your Enable Banking RSA private key at `./secrets/enable_banking.pem` (gitignored) and uncomment the read-only volume mount in `docker-compose.yml`:
+1. Place your Enable Banking RSA private key at `./secrets/enable_banking.pem` next to `docker-compose.yml` and uncomment the read-only volume mount in `docker-compose.yml`:
 
    ```yaml
    volumes:
@@ -336,13 +348,33 @@ OpenFlow exposes a Streamable HTTP MCP server at `/mcp`, authenticated with the 
 
 ### Upgrading
 
+Read the [release notes](https://github.com/soni801/openflow/releases) first, and apply any changes they list to your `docker-compose.yml` or `.env`. Then back up and pull the newest image:
+
 ```bash
 ./scripts/backup.sh
-git pull
-docker compose up -d --build
+docker compose pull
+docker compose up -d
 ```
 
-New database migrations are applied automatically when the `openflow` container starts.
+New database migrations are applied automatically when the `openflow` container starts. To stay on a specific release, or to roll back, replace `latest` in `docker-compose.yml` with that release (for example `ghcr.io/soni801/openflow:0.4.1`), run `docker compose up -d`, and when rolling back restore the backup taken before the upgrade.
+
+### Image Tags & Verification
+
+Every [GitHub release](https://github.com/soni801/openflow/releases) publishes these tags:
+
+| Tag | Follows |
+| :--- | :--- |
+| `0.4.1` | Exactly that release. |
+| `0.4` | The newest patch release of the `0.4` line. |
+| `latest` | The newest release (used by `docker-compose.yml`). |
+
+Images are signed with [Sigstore cosign](https://docs.sigstore.dev/cosign/) (keyless, from the release workflow) and ship with SBOM and build provenance attestations. To verify an image before running it:
+
+```bash
+cosign verify ghcr.io/soni801/openflow:0.4.1 \
+  --certificate-identity-regexp '^https://github\.com/soni801/openflow/\.github/workflows/docker-publish\.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
 
 ### Automated Backups & Restore
 
@@ -371,7 +403,21 @@ docker compose exec -T postgres pg_restore \
 
 ## Local Development
 
-Start PostgreSQL (for example via Docker Compose: `docker compose up -d postgres`), then run backend and frontend separately:
+Clone the repository to work on the source:
+
+```bash
+git clone https://github.com/soni801/openflow.git
+cd openflow
+```
+
+To try unreleased changes in the full container stack, build the image locally under the published name and start Compose as usual (`docker compose pull` switches back to the published image):
+
+```bash
+docker build -t ghcr.io/soni801/openflow:latest .
+docker compose up -d
+```
+
+To iterate on the code, start PostgreSQL (for example via Docker Compose: `docker compose up -d postgres`), then run backend and frontend separately:
 
 ```bash
 # Backend (http://localhost:8080)

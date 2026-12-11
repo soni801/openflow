@@ -54,7 +54,7 @@
 | **Backend** | **Rust** (`axum`, `sqlx`, `utoipa`, `rmcp`, `tokio`, `argon2`) | Strict compiler, compile-time checked SQL, low memory footprint, and direct `rmcp` Streamable HTTP integration as a Tower service on `/mcp` (plus optional `stdio` bridge). |
 | **Database** | **PostgreSQL 17** (`postgres:17-alpine`) | True multi-user concurrency, native `UUID`, `TIMESTAMPTZ`, `JSONB`, integer minor units (`BIGINT`) for money, and basis points (`INTEGER`, `10000 = 100.00%`) for percentages. |
 | **Frontend** | **React 19 + Vite + TypeScript** (`TanStack Router & Query`, `Tailwind CSS`, `shadcn/ui`, `Recharts`, `vite-plugin-pwa`) | Served directly as static assets from Axum, zero SSR overhead, PWA-ready on iOS/macOS, and typed client generation from OpenAPI 3.1 via `openapi-typescript`. |
-| **Containerization** | **Docker Compose** (`openflow` + `postgres`) | Multi-stage Rust build (`cargo-chef`), non-root runtime user, healthchecks, and optional Caddy/Tailscale reverse-proxy profile. |
+| **Containerization** | **Docker Compose** (`openflow` + `postgres`) | Multi-stage Rust build (`cargo-chef`), signed release images on `ghcr.io/soni801/openflow`, non-root runtime user, healthchecks, and optional Caddy/Tailscale reverse-proxy profile. |
 | **Future Apple App** | **Tauri 2** or **SwiftUI** (`swift-openapi-generator`) | Vite SPA + Rust logic map cleanly to Tauri 2; alternatively, `utoipa` OpenAPI 3.1 enables a thin native SwiftUI client for iOS Widgets and Apple Shortcuts. |
 
 ### Minimal Repository Layout

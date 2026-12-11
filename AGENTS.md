@@ -17,6 +17,8 @@ Whenever the version changes, **all 7 locations** must stay synchronized:
 6. `CHANGELOG.md` (new top release section)
 7. `backend/src/routes/health.rs` (`parses_embedded_changelog` test asserting `releases[0].version == "x.y.z"`)
 
+To release, push an annotated `vX.Y.Z` tag and publish a GitHub release for it. Publishing the release builds, signs and pushes `ghcr.io/soni801/openflow` as `X.Y.Z`, `X.Y` and `latest` (`.github/workflows/docker-publish.yml`).
+
 ## Changelog Format (`CHANGELOG.md`)
 
 `CHANGELOG.md` is embedded directly into the backend binary and parsed for the in-app **What's New** modal (`ChangelogModal.tsx`). Keep it scannable, human-friendly, and airy:
