@@ -61,6 +61,65 @@ const COUNTRIES = [
   { code: 'XX', label: 'Sandbox (XX)' },
 ] as const;
 
+type BankProviderChoice = 'simplefin' | 'teller' | 'enable_banking';
+const PROVIDER_STORAGE_KEY = 'openflow.bankProvider';
+
+interface TellerEnrollment {
+  accessToken: string;
+  user?: { id?: string };
+  enrollment?: { id?: string; institution?: { name?: string } };
+}
+
+interface TellerConnectInstance {
+  open: () => void;
+  destroy?: () => void;
+}
+
+declare global {
+  interface Window {
+    TellerConnect?: {
+      setup: (config: {
+        applicationId: string;
+        environment?: string;
+        products: string[];
+        enrollmentId?: string;
+        onSuccess: (enrollment: TellerEnrollment) => void;
+        onExit?: () => void;
+        onInit?: () => void;
+      }) => TellerConnectInstance;
+    };
+  }
+}
+
+let tellerScriptPromise: Promise<void> | null = null;
+
+function loadTellerConnect(): Promise<void> {
+  if (window.TellerConnect) return Promise.resolve();
+  if (!tellerScriptPromise) {
+    tellerScriptPromise = new Promise<void>((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = 'https://cdn.teller.io/connect/connect.js';
+      script.onload = () => resolve();
+      script.onerror = () => {
+        tellerScriptPromise = null;
+        reject(new Error('Could not load Teller Connect. Check your connection.'));
+      };
+      document.head.appendChild(script);
+    });
+  }
+  return tellerScriptPromise;
+}
+
+function readStoredProvider(): BankProviderChoice {
+  try {
+    const v = window.localStorage.getItem(PROVIDER_STORAGE_KEY);
+    if (v === 'simplefin' || v === 'teller' || v === 'enable_banking') return v;
+  } catch {
+    // storage unavailable
+  }
+  return 'simplefin';
+}
+
 const ACCOUNT_TYPES = [
   { value: 'checking', label: 'Checking' },
   { value: 'savings', label: 'Savings' },
@@ -494,6 +553,110 @@ export function BankingTab({
   const [reconnectingId, setReconnectingId] = useState<string | null>(null);
   const [includeArchived, setIncludeArchived] = useState(false);
 
+  const [sfToken, setSfToken] = useState('');
+  const [sfConsentChecked, setSfConsentChecked] = useState(false);
+  const [sfReconnect, setSfReconnect] = useState<BankConnection | null>(null);
+
+  const simplefinMutation = useMutation({
+    mutationFn: api.connectSimplefin,
+    onSuccess: (conn) => {
+      void queryClient.invalidateQueries({ queryKey: ['bank-connections'] });
+      void queryClient.invalidateQueries({ queryKey: ['accounts'] });
+      void queryClient.invalidateQueries({ queryKey: ['transactions'] });
+      setSfToken('');
+      setSfReconnect(null);
+      setActionBanner({
+        type: conn.last_error_code ? 'error' : 'success',
+        message: conn.last_error_code
+          ? `Connected ${conn.aspsp_name}, but the first sync reported: ${conn.last_error_message ?? conn.last_error_code}`
+          : `Connected ${conn.aspsp_name} — ${conn.accounts_count} ${conn.accounts_count === 1 ? 'account' : 'accounts'} imported.`,
+      });
+    },
+  });
+
+  const [bankProvider, setBankProviderState] =
+    useState<BankProviderChoice>(readStoredProvider);
+  function setBankProvider(next: BankProviderChoice) {
+    setBankProviderState(next);
+    try {
+      window.localStorage.setItem(PROVIDER_STORAGE_KEY, next);
+    } catch {
+      // storage unavailable
+    }
+  }
+
+  const [tellerConsentChecked, setTellerConsentChecked] = useState(false);
+  const [tellerOpening, setTellerOpening] = useState(false);
+  const [tellerError, setTellerError] = useState<string | null>(null);
+
+  const tellerMutation = useMutation({
+    mutationFn: api.connectTeller,
+    onSuccess: (conn) => {
+      void queryClient.invalidateQueries({ queryKey: ['bank-connections'] });
+      void queryClient.invalidateQueries({ queryKey: ['accounts'] });
+      void queryClient.invalidateQueries({ queryKey: ['transactions'] });
+      setActionBanner({
+        type: conn.last_error_code ? 'error' : 'success',
+        message: conn.last_error_code
+          ? `Connected ${conn.aspsp_name}, but the first sync reported: ${conn.last_error_message ?? conn.last_error_code}`
+          : `Connected ${conn.aspsp_name} via Teller — ${conn.accounts_count} ${conn.accounts_count === 1 ? 'account' : 'accounts'} imported.`,
+      });
+    },
+    onError: (err) => {
+      setActionBanner({
+        type: 'error',
+        message: `Teller connection failed: ${getErrorMessage(err)}`,
+      });
+    },
+  });
+
+  async function openTellerConnect(reconnect?: BankConnection) {
+    const status = statusQuery.data;
+    if (!isOwner || !status?.teller_configured || !status.teller_application_id)
+      return;
+    setTellerError(null);
+    setActionBanner(null);
+    setTellerOpening(true);
+    try {
+      await loadTellerConnect();
+      const teller = window.TellerConnect;
+      if (!teller) throw new Error('Teller Connect did not load.');
+      const instance = teller.setup({
+        applicationId: status.teller_application_id,
+        environment: status.teller_environment ?? 'development',
+        products: ['transactions', 'balance'],
+        ...(reconnect?.provider_ref
+          ? { enrollmentId: reconnect.provider_ref }
+          : {}),
+        onSuccess: (enrollment) => {
+          setTellerOpening(false);
+          tellerMutation.mutate({
+            access_token: enrollment.accessToken,
+            enrollment_id: enrollment.enrollment?.id ?? null,
+            reconnect_connection_id: reconnect?.id ?? null,
+          });
+        },
+        onExit: () => setTellerOpening(false),
+      });
+      instance.open();
+    } catch (err) {
+      setTellerOpening(false);
+      setTellerError(getErrorMessage(err));
+    }
+  }
+
+  function handleSimplefinSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!isOwner) return;
+    const token = sfToken.trim();
+    if (!token || !sfConsentChecked) return;
+    setActionBanner(null);
+    simplefinMutation.mutate({
+      setup_token: token,
+      reconnect_connection_id: sfReconnect?.id ?? null,
+    });
+  }
+
   const authConfigQuery = useQuery({
     queryKey: ['auth', 'config'],
     queryFn: api.getAuthConfig,
@@ -512,7 +675,7 @@ export function BankingTab({
   const aspspsQuery = useQuery({
     queryKey: ['aspsps', country],
     queryFn: () => api.listAspsps(country),
-    enabled: isOwner && isConfigured,
+    enabled: isOwner && isConfigured && bankProvider === 'enable_banking',
   });
 
   const connectionsQuery = useQuery({
@@ -649,6 +812,20 @@ export function BankingTab({
   function handleReconnect(conn: BankConnection) {
     if (!isOwner) return;
     setActionBanner(null);
+    if (conn.provider === 'teller') {
+      setBankProvider('teller');
+      void openTellerConnect(conn);
+      return;
+    }
+    if (conn.provider === 'simplefin') {
+      setBankProvider('simplefin');
+      setSfReconnect(conn);
+      simplefinMutation.reset();
+      document
+        .getElementById('simplefin-connect')
+        ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
+    }
     setReconnectingId(conn.id);
     authorizeMutation.mutate({
       aspsp_name: conn.aspsp_name,
@@ -689,8 +866,9 @@ export function BankingTab({
           Banking &amp; Accounts
         </h1>
         <p className="mt-1 text-sm text-slate-400">
-          Connect Nordic banks via Enable Banking, manage sync schedules, and
-          configure account budgeting rules.
+          Connect US/Canadian banks via SimpleFIN or European banks via Enable
+          Banking, manage sync schedules, and configure account budgeting
+          rules.
         </p>
       </div>
 
@@ -742,7 +920,314 @@ export function BankingTab({
         </div>
       )}
 
+      {/* Provider picker */}
+      {isOwner && (
+        <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-5">
+          <h2 className="text-base font-semibold text-slate-100">
+            Choose a Bank Data Provider
+          </h2>
+          <p className="mt-1 text-xs text-slate-400">
+            Existing connections keep syncing whichever provider you pick here.
+          </p>
+          <div
+            role="radiogroup"
+            aria-label="Bank data provider"
+            className="mt-3 grid gap-2 sm:grid-cols-3"
+          >
+            {(
+              [
+                {
+                  id: 'simplefin',
+                  title: 'SimpleFIN',
+                  region: 'US & Canada',
+                  note: 'Paid (~$15/yr) · paste a setup token',
+                  ready: true,
+                },
+                {
+                  id: 'teller',
+                  title: 'Teller',
+                  region: 'United States',
+                  note: 'Free dev plan (100 logins) · bank login popup',
+                  ready: statusQuery.data?.teller_configured === true,
+                },
+                {
+                  id: 'enable_banking',
+                  title: 'Enable Banking',
+                  region: 'Europe (EU/EEA)',
+                  note: 'Free restricted mode · bank redirect',
+                  ready: isConfigured,
+                },
+              ] as const
+            ).map((opt) => {
+              const selected = bankProvider === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  onClick={() => setBankProvider(opt.id)}
+                  className={`rounded-lg border p-3 text-left transition ${
+                    selected
+                      ? 'border-emerald-500/60 bg-emerald-500/10'
+                      : 'border-slate-800 bg-slate-950/60 hover:border-slate-700'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-semibold text-slate-100">
+                      {opt.title}
+                    </span>
+                    {selected && (
+                      <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                    )}
+                  </div>
+                  <div className="mt-0.5 text-xs text-slate-300">
+                    {opt.region}
+                  </div>
+                  <div className="mt-1 text-[11px] text-slate-500">
+                    {opt.note}
+                  </div>
+                  {!opt.ready && (
+                    <div className="mt-1.5 inline-block rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                      Needs server setup
+                    </div>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* Teller (US) */}
+      {isOwner && bankProvider === 'teller' && (
+        <section className="space-y-4 rounded-xl border border-slate-800 bg-slate-900/70 p-5">
+          <div className="flex items-start gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-violet-500/30 bg-violet-500/10 text-violet-400">
+              <Landmark className="h-5 w-5" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-base font-semibold text-slate-100">
+                  Connect US Banks (Teller)
+                </h2>
+                {statusQuery.data?.teller_configured && (
+                  <span
+                    className={`rounded-full border px-2 py-0.5 text-[11px] font-medium capitalize ${
+                      statusQuery.data.teller_environment === 'sandbox'
+                        ? 'border-amber-500/30 bg-amber-500/10 text-amber-300'
+                        : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                    }`}
+                  >
+                    {statusQuery.data.teller_environment}
+                  </span>
+                )}
+              </div>
+              <p className="mt-1 text-xs leading-relaxed text-slate-400">
+                Log in to your bank in Teller&apos;s secure popup. Each bank
+                login is one connection; repeat for every bank.
+              </p>
+            </div>
+          </div>
+
+          {!statusQuery.data?.teller_configured ? (
+            <div className="space-y-2 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3.5 text-xs leading-relaxed text-slate-300">
+              <div className="flex items-center gap-2 font-semibold text-amber-300">
+                <AlertTriangle className="h-4 w-4" />
+                Teller is not configured on this server
+              </div>
+              <p>
+                Create an application at teller.io, download its certificate
+                and private key, then set these environment variables and
+                restart:
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {[
+                  'TELLER_APPLICATION_ID',
+                  'TELLER_ENVIRONMENT',
+                  'TELLER_CERT_PATH',
+                  'TELLER_KEY_PATH',
+                ].map((v) => (
+                  <code
+                    key={v}
+                    className="rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-amber-300"
+                  >
+                    {v}
+                  </code>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <>
+              <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-slate-800 bg-slate-950/60 p-3 text-xs leading-relaxed text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={tellerConsentChecked}
+                  onChange={(e) => setTellerConsentChecked(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-600 bg-slate-900 accent-violet-500"
+                />
+                <span>
+                  I understand imported transactions may reveal sensitive
+                  personal information (e.g. healthcare, union or donation
+                  payments) and I consent to this instance storing and
+                  processing them. I can withdraw by disconnecting and
+                  deleting imported transactions.
+                </span>
+              </label>
+
+              {tellerError && (
+                <div className="flex items-start gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 p-2.5 text-xs text-rose-200">
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" />
+                  <span>{tellerError}</span>
+                </div>
+              )}
+
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => void openTellerConnect()}
+                  disabled={
+                    !tellerConsentChecked ||
+                    tellerOpening ||
+                    tellerMutation.isPending
+                  }
+                  className="inline-flex items-center justify-center gap-2 rounded-lg bg-violet-500 px-4 py-2 text-sm font-semibold text-white transition hover:bg-violet-400 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {tellerOpening || tellerMutation.isPending ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Plus className="h-4 w-4" />
+                  )}
+                  <span>
+                    {tellerMutation.isPending
+                      ? 'Importing accounts…'
+                      : 'Connect with Teller'}
+                  </span>
+                </button>
+              </div>
+            </>
+          )}
+        </section>
+      )}
+
+      {/* SimpleFIN (US / Canada) */}
+      {isOwner && bankProvider === 'simplefin' && (
+        <section
+          id="simplefin-connect"
+          className="space-y-4 rounded-xl border border-slate-800 bg-slate-900/70 p-5"
+        >
+          <div className="flex items-start gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-sky-500/30 bg-sky-500/10 text-sky-400">
+              <Landmark className="h-5 w-5" />
+            </div>
+            <div>
+              <h2 className="text-base font-semibold text-slate-100">
+                {sfReconnect
+                  ? `Reconnect ${sfReconnect.aspsp_name}`
+                  : 'Connect US / Canadian Banks (SimpleFIN)'}
+              </h2>
+              <p className="mt-1 text-xs leading-relaxed text-slate-400">
+                Link your banks at{' '}
+                <a
+                  href="https://beta-bridge.simplefin.org/"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-sky-300 underline decoration-sky-500/40 underline-offset-2 hover:text-sky-200"
+                >
+                  SimpleFIN Bridge
+                </a>
+                , then create a <strong className="text-slate-200">Setup Token</strong>{' '}
+                there and paste it below. One token covers every bank linked to
+                your SimpleFIN account; new accounts appear on the next sync.
+                Tokens work once — create a new one if a connect attempt fails.
+              </p>
+            </div>
+          </div>
+
+          <form onSubmit={handleSimplefinSubmit} className="space-y-3">
+            <div>
+              <label
+                htmlFor="simplefin-token"
+                className="mb-1.5 block text-xs font-medium text-slate-300"
+              >
+                SimpleFIN Setup Token
+              </label>
+              <textarea
+                id="simplefin-token"
+                rows={3}
+                value={sfToken}
+                onChange={(e) => setSfToken(e.target.value)}
+                placeholder="aHR0cHM6Ly9iZXRhLWJyaWRnZS5zaW1wbGVmaW4ub3JnL3NpbXBsZWZpbi9jbGFpbS8uLi4="
+                autoComplete="off"
+                spellCheck={false}
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 placeholder-slate-600 focus:border-sky-500 focus:outline-none"
+              />
+            </div>
+
+            <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-slate-800 bg-slate-950/60 p-3 text-xs leading-relaxed text-slate-300">
+              <input
+                type="checkbox"
+                checked={sfConsentChecked}
+                onChange={(e) => setSfConsentChecked(e.target.checked)}
+                className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-600 bg-slate-900 accent-sky-500"
+              />
+              <span>
+                I understand imported transactions may reveal sensitive personal
+                information (e.g. healthcare, union or donation payments) and I
+                consent to this instance storing and processing them. I can
+                withdraw by disconnecting and deleting imported transactions.
+              </span>
+            </label>
+
+            {simplefinMutation.isError && (
+              <div className="flex items-start gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 p-2.5 text-xs text-rose-200">
+                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" />
+                <span>{getErrorMessage(simplefinMutation.error)}</span>
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2">
+              {sfReconnect && (
+                <button
+                  type="button"
+                  onClick={() => setSfReconnect(null)}
+                  disabled={simplefinMutation.isPending}
+                  className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-medium text-slate-300 transition hover:bg-slate-800"
+                >
+                  Cancel Reconnect
+                </button>
+              )}
+              <button
+                type="submit"
+                disabled={
+                  simplefinMutation.isPending ||
+                  !sfToken.trim() ||
+                  !sfConsentChecked
+                }
+                className="inline-flex items-center justify-center gap-2 rounded-lg bg-sky-500 px-4 py-2 text-sm font-semibold text-slate-950 transition hover:bg-sky-400 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {simplefinMutation.isPending ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : sfReconnect ? (
+                  <RotateCcw className="h-4 w-4" />
+                ) : (
+                  <Plus className="h-4 w-4" />
+                )}
+                <span>
+                  {simplefinMutation.isPending
+                    ? 'Connecting & syncing…'
+                    : sfReconnect
+                      ? 'Reconnect'
+                      : 'Connect SimpleFIN'}
+                </span>
+              </button>
+            </div>
+          </form>
+        </section>
+      )}
+
       {/* Enable Banking Status Banner */}
+      {isOwner && bankProvider === 'enable_banking' && (
       <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-5">
         {statusQuery.isLoading ? (
           <div className="flex items-center gap-2 text-sm text-slate-400">
@@ -868,9 +1353,10 @@ export function BankingTab({
           </div>
         ) : null}
       </section>
+      )}
 
       {/* Connect Bank Section (owner only, when configured) */}
-      {isOwner && isConfigured && (
+      {isOwner && isConfigured && bankProvider === 'enable_banking' && (
         <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
           <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
             <div>
@@ -1216,11 +1702,9 @@ export function BankingTab({
               No bank connections yet
             </p>
             <p className="mt-1 text-xs text-slate-500">
-              {isConfigured
-                ? isOwner
-                  ? 'Choose a country and bank above to connect your first account.'
-                  : 'Ask the workspace owner to connect a bank.'
-                : 'Configure Enable Banking credentials above to connect a bank.'}
+              {isOwner
+                ? 'Pick a provider above: SimpleFIN or Teller for US banks, Enable Banking for European banks.'
+                : 'Ask the workspace owner to connect a bank.'}
             </p>
           </div>
         ) : (
@@ -1302,7 +1786,15 @@ export function BankingTab({
                         <button
                           type="button"
                           onClick={() => handleReconnect(conn)}
-                          disabled={!isConfigured || authorizeMutation.isPending}
+                          disabled={
+                            conn.provider === 'simplefin'
+                              ? simplefinMutation.isPending
+                              : conn.provider === 'teller'
+                                ? !statusQuery.data?.teller_configured ||
+                                  tellerOpening ||
+                                  tellerMutation.isPending
+                                : !isConfigured || authorizeMutation.isPending
+                          }
                           className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-800 disabled:opacity-50"
                         >
                           {isReconnecting ? (

@@ -3,7 +3,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use chrono::{DateTime, Duration, NaiveDate, Utc};
+use chrono::{DateTime, Duration, NaiveDate, NaiveTime, Utc};
 use serde::Serialize;
 use sqlx::PgPool;
 use utoipa::ToSchema;
@@ -21,6 +21,8 @@ use crate::{
         categorization::release_transfer_partners,
         fx::{convert_minor_amount, get_fx_rate, refresh_fx_rates},
     },
+    simplefin,
+    teller::{self, TellerClient, TellerError},
 };
 
 #[derive(Debug, Clone, Serialize, ToSchema, sqlx::FromRow)]
@@ -61,6 +63,7 @@ struct PendingCandidateRow {
 #[derive(sqlx::FromRow)]
 struct ConnectionRow {
     id: Uuid,
+    provider: String,
     session_id_encrypted: Option<String>,
     status: String,
     consent_valid_until: Option<DateTime<Utc>>,
@@ -502,10 +505,6 @@ pub async fn sync_connection(
     trigger: &str,
     psu: Option<PsuHeaders>,
 ) -> Result<SyncRunSummary, AppError> {
-    let client = state.enable_banking.as_ref().ok_or_else(|| {
-        AppError::ServiceUnavailable("Enable Banking is not configured on this server.".to_string())
-    })?;
-
     let Some(_guard) = SyncGuard::acquire(state.syncing_connections.clone(), connection_id) else {
         return Err(AppError::Conflict(
             "A sync is already in progress for this bank connection.".to_string(),
@@ -514,7 +513,7 @@ pub async fn sync_connection(
 
     let conn = sqlx::query_as::<_, ConnectionRow>(
         r#"
-        SELECT id, session_id_encrypted, status, consent_valid_until
+        SELECT id, provider, session_id_encrypted, status, consent_valid_until
         FROM bank_connections
         WHERE id = $1 AND user_id = $2
         "#,
@@ -524,6 +523,21 @@ pub async fn sync_connection(
     .fetch_optional(&state.db)
     .await?
     .ok_or_else(|| AppError::NotFound("Bank connection not found.".to_string()))?;
+
+    enum Provider<'a> {
+        EnableBanking(&'a EnableBankingClient),
+        Simplefin,
+        Teller(&'a TellerClient),
+    }
+    let provider = match conn.provider.as_str() {
+        simplefin::PROVIDER => Provider::Simplefin,
+        teller::PROVIDER => Provider::Teller(state.teller.as_deref().ok_or_else(|| {
+            AppError::ServiceUnavailable("Teller is not configured on this server.".to_string())
+        })?),
+        _ => Provider::EnableBanking(state.enable_banking.as_deref().ok_or_else(|| {
+            AppError::ServiceUnavailable("Enable Banking is not configured on this server.".to_string())
+        })?),
+    };
 
     let user_base_currency: String = sqlx::query_scalar(
         "SELECT TRIM(base_currency) FROM users WHERE id = $1",
@@ -546,16 +560,27 @@ pub async fn sync_connection(
     .await?;
 
     let mut totals = SyncTotals::default();
-    let result = execute_sync_inner(
-        state,
-        client,
-        &conn,
-        user_id,
-        &user_base_currency,
-        psu.as_ref(),
-        &mut totals,
-    )
-    .await;
+    let result = match provider {
+        Provider::EnableBanking(client) => execute_sync_inner(
+            state,
+            client,
+            &conn,
+            user_id,
+            &user_base_currency,
+            psu.as_ref(),
+            &mut totals,
+        )
+        .await
+        .map(|()| Vec::new()),
+        Provider::Simplefin => {
+            execute_simplefin_sync(state, &conn, user_id, &user_base_currency, &mut totals).await
+        }
+        Provider::Teller(client) => {
+            execute_teller_sync(state, client, &conn, user_id, &user_base_currency, &mut totals)
+                .await
+                .map(|()| Vec::new())
+        }
+    };
 
     // Accounts that synced before another one failed still have new transactions
     if (totals.inserted > 0 || totals.updated > 0)
@@ -571,17 +596,20 @@ pub async fn sync_connection(
     }
 
     match result {
-        Ok(()) => {
+        Ok(provider_warnings) => {
             let now = Utc::now();
             let new_status = compute_connection_status("active", conn.consent_valid_until, now);
+            let warning_message = (!provider_warnings.is_empty())
+                .then(|| provider_warnings.join(" · ").chars().take(1000).collect::<String>());
+            let warning_code = warning_message.as_ref().map(|_| "PROVIDER_WARNING");
 
             sqlx::query(
                 r#"
                 UPDATE bank_connections
                 SET last_synced_at = $1,
                     status = $2,
-                    last_error_code = NULL,
-                    last_error_message = NULL,
+                    last_error_code = $5,
+                    last_error_message = $6,
                     updated_at = now()
                 WHERE id = $3 AND user_id = $4
                 "#,
@@ -590,6 +618,8 @@ pub async fn sync_connection(
             .bind(new_status)
             .bind(connection_id)
             .bind(user_id)
+            .bind(warning_code)
+            .bind(warning_message)
             .execute(&state.db)
             .await?;
 
@@ -852,10 +882,6 @@ async fn sync_account(
 ) -> Result<(), SyncError> {
     let sync_started_at = Utc::now();
     let today = sync_started_at.date_naive();
-    let earliest_date_from = today - Duration::days(90);
-    let date_from = account.last_synced_at.map_or(earliest_date_from, |ts| {
-        (ts - Duration::days(7)).date_naive().max(earliest_date_from)
-    });
 
     // 1. Fetch & update balances
     let balances_resp = client.get_balances(external_uid, psu).await.map_err(|e| {
@@ -886,18 +912,15 @@ async fn sync_account(
         .map_err(|e| (Some("DB_ERROR".to_string()), AppError::Database(e)))?;
     }
 
-    // 2. Fetch & normalize transactions, reaching back to the oldest pending one so that a
-    // pending transaction missing from the response is known to be gone
-    let oldest_pending: Option<NaiveDate> = sqlx::query_scalar(
-        "SELECT MIN(booking_date) FROM transactions WHERE account_id = $1 AND status = 'pending'",
+    // 2. Fetch & normalize transactions
+    let account_date_from = account_date_from(
+        &state.db,
+        account.id,
+        account.last_synced_at,
+        Duration::days(7),
+        today - Duration::days(90),
     )
-    .bind(account.id)
-    .fetch_one(&state.db)
-    .await
-    .map_err(|e| (Some("DB_ERROR".to_string()), AppError::Database(e)))?;
-    let account_date_from = oldest_pending.map_or(date_from, |oldest| {
-        oldest.max(earliest_date_from).min(date_from)
-    });
+    .await?;
 
     let fetched = fetch_all_transactions(client, external_uid, Some(account_date_from), Some(today), psu)
         .await
@@ -911,29 +934,461 @@ async fn sync_account(
         })?;
 
     let normalized = normalize_transactions(account.id, &account.currency, fetched.items);
-    totals.fetched += normalized.len() as i32;
+    store_account_transactions(
+        state,
+        user_id,
+        account.id,
+        user_base_currency,
+        normalized,
+        fetched.is_complete,
+        today,
+        totals,
+    )
+    .await?;
+    record_account_synced(state, user_id, account.id, sync_started_at).await
+}
 
+/// The first date to fetch: a little before the last sync, or `earliest` for an account that has
+/// never synced. Reaches back to the oldest pending transaction, so that a pending transaction
+/// missing from the response is known to be gone.
+async fn account_date_from(
+    db: &PgPool,
+    account_id: Uuid,
+    last_synced_at: Option<DateTime<Utc>>,
+    overlap: Duration,
+    earliest: NaiveDate,
+) -> Result<NaiveDate, SyncError> {
+    let date_from =
+        last_synced_at.map_or(earliest, |ts| (ts - overlap).date_naive().max(earliest));
+    let oldest_pending: Option<NaiveDate> = sqlx::query_scalar(
+        "SELECT MIN(booking_date) FROM transactions WHERE account_id = $1 AND status = 'pending'",
+    )
+    .bind(account_id)
+    .fetch_one(db)
+    .await
+    .map_err(db_err)?;
+    Ok(oldest_pending.map_or(date_from, |oldest| oldest.max(earliest).min(date_from)))
+}
+
+/// Stores one account's fetched transactions. `is_complete` tells whether the provider returned
+/// everything in the period; only then are missing pending transactions known to be gone.
+#[allow(clippy::too_many_arguments)]
+async fn store_account_transactions(
+    state: &AppState,
+    user_id: Uuid,
+    account_id: Uuid,
+    user_base_currency: &str,
+    normalized: Vec<NormalizedTransaction>,
+    is_complete: bool,
+    fetched_until: NaiveDate,
+    totals: &mut SyncTotals,
+) -> Result<(), SyncError> {
+    totals.fetched += normalized.len() as i32;
     let stored =
-        store_transactions(&state.db, user_id, account.id, user_base_currency, normalized)
-            .await?;
+        store_transactions(&state.db, user_id, account_id, user_base_currency, normalized).await?;
     totals.inserted += stored.inserted;
     totals.updated += stored.updated;
 
-    if fetched.is_complete {
-        remove_stale_pending(&state.db, user_id, account.id, today, &stored.ids)
+    if is_complete {
+        remove_stale_pending(&state.db, user_id, account_id, fetched_until, &stored.ids)
             .await
             .map_err(|e| (Some("DB_ERROR".to_string()), e))?;
     }
+    Ok(())
+}
 
+async fn record_account_synced(
+    state: &AppState,
+    user_id: Uuid,
+    account_id: Uuid,
+    sync_started_at: DateTime<Utc>,
+) -> Result<(), SyncError> {
     sqlx::query("UPDATE accounts SET last_synced_at = $1 WHERE id = $2 AND user_id = $3")
         .bind(sync_started_at)
-        .bind(account.id)
+        .bind(account_id)
         .bind(user_id)
         .execute(&state.db)
         .await
-        .map_err(|e| (Some("DB_ERROR".to_string()), AppError::Database(e)))?;
-
+        .map_err(db_err)?;
     Ok(())
+}
+
+fn db_err(e: sqlx::Error) -> SyncError {
+    (Some("DB_ERROR".to_string()), AppError::Database(e))
+}
+
+/// SimpleFIN: one `GET /accounts` call returns every account (across institutions) with
+/// balances and transactions. Accounts are created/updated from the response on each sync,
+/// so accounts added at SimpleFIN later appear automatically. Returns the provider's warnings.
+async fn execute_simplefin_sync(
+    state: &AppState,
+    conn: &ConnectionRow,
+    user_id: Uuid,
+    user_base_currency: &str,
+    totals: &mut SyncTotals,
+) -> Result<Vec<String>, SyncError> {
+    let encrypted = conn.session_id_encrypted.as_deref().ok_or_else(|| {
+        (
+            Some("NO_SESSION".to_string()),
+            AppError::BadRequest("SimpleFIN connection has no access token. Please reconnect.".to_string()),
+        )
+    })?;
+    let access_url = decrypt_secret(&state.config.encryption_key, SecretPurpose::BankSession, user_id, encrypted)
+        .map_err(|e| (Some("DECRYPT_ERROR".to_string()), e))?;
+
+    if conn.status == "expired" {
+        return Err((
+            Some("EXPIRED_SESSION".to_string()),
+            AppError::BadGateway("SimpleFIN access was revoked. Reconnect with a new setup token.".to_string()),
+        ));
+    }
+
+    let sync_started_at = Utc::now();
+    let today = sync_started_at.date_naive();
+    let earliest = today - Duration::days(89);
+    let overlap = Duration::days(7);
+
+    let known_accounts: Vec<(Uuid, Option<DateTime<Utc>>)> = sqlx::query_as(
+        "SELECT id, last_synced_at FROM accounts WHERE connection_id = $1 AND user_id = $2 AND is_archived = false",
+    )
+    .bind(conn.id)
+    .bind(user_id)
+    .fetch_all(&state.db)
+    .await
+    .map_err(db_err)?;
+    let mut start = if known_accounts.is_empty() { earliest } else { today };
+    for (account_id, last_synced_at) in known_accounts {
+        start = start
+            .min(account_date_from(&state.db, account_id, last_synced_at, overlap, earliest).await?);
+    }
+
+    let fetch = async |from: NaiveDate| {
+        simplefin::fetch_accounts(&access_url, from.and_time(NaiveTime::MIN).and_utc())
+            .await
+            .map_err(|e| (Some(e.code().to_string()), AppError::from(e)))
+    };
+    let mut set = fetch(start).await?;
+
+    // Accounts that are new to this connection may need older history than the others
+    let mut needed_start = start;
+    for sf in &set.accounts {
+        if let Some(account) = upsert_simplefin_account(state, conn.id, user_id, sf).await? {
+            let account_start = account_date_from(
+                &state.db,
+                account.id,
+                account.last_synced_at,
+                overlap,
+                earliest,
+            )
+            .await?;
+            needed_start = needed_start.min(account_start);
+        }
+    }
+    if needed_start < start {
+        set = fetch(needed_start).await?;
+    }
+
+    // With errors, some institutions may be missing data. Their accounts keep their old sync time
+    // so that the next sync covers the same period again.
+    let is_complete = set.errors.is_empty();
+    for sf in &set.accounts {
+        let Some(account) = upsert_simplefin_account(state, conn.id, user_id, sf).await? else {
+            continue;
+        };
+        let currency = simplefin::normalize_currency(sf.currency.as_deref());
+
+        if let Some(booked) = simplefin::balance_minor(sf.balance.as_deref(), &currency) {
+            let available =
+                simplefin::balance_minor(sf.available_balance.as_deref(), &currency).unwrap_or(booked);
+            set_account_balances(state, user_id, account.id, booked, available).await?;
+        }
+
+        let normalized = simplefin::normalize_transactions(account.id, &currency, &sf.transactions);
+        store_account_transactions(
+            state,
+            user_id,
+            account.id,
+            user_base_currency,
+            normalized,
+            is_complete,
+            today,
+            totals,
+        )
+        .await?;
+        if is_complete {
+            record_account_synced(state, user_id, account.id, sync_started_at).await?;
+        }
+    }
+
+    // Keep the connection label in step with the institutions behind the token.
+    let mut orgs: Vec<String> = set
+        .accounts
+        .iter()
+        .filter_map(|a| a.org.as_ref().and_then(|o| o.name.clone().or_else(|| o.domain.clone())))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    orgs.sort();
+    orgs.dedup();
+    if !orgs.is_empty() {
+        let mut label = format!("SimpleFIN: {}", orgs.join(", "));
+        if label.chars().count() > 200 {
+            label = label.chars().take(197).collect::<String>() + "...";
+        }
+        let _ = sqlx::query("UPDATE bank_connections SET aspsp_name = $1 WHERE id = $2 AND user_id = $3")
+            .bind(label)
+            .bind(conn.id)
+            .bind(user_id)
+            .execute(&state.db)
+            .await;
+    }
+
+    Ok(set.errors)
+}
+
+async fn upsert_simplefin_account(
+    state: &AppState,
+    connection_id: Uuid,
+    user_id: Uuid,
+    sf: &simplefin::SfAccount,
+) -> Result<Option<ProviderAccount>, SyncError> {
+    let name = simplefin::account_display_name(sf);
+    upsert_provider_account(
+        state,
+        connection_id,
+        user_id,
+        &sf.id,
+        &name,
+        simplefin::guess_account_type(&name),
+        &simplefin::normalize_currency(sf.currency.as_deref()),
+    )
+    .await
+}
+
+struct ProviderAccount {
+    id: Uuid,
+    last_synced_at: Option<DateTime<Utc>>,
+}
+
+/// Finds the account for a provider account id on this connection (or a disconnected,
+/// kept account with the same id) and refreshes it, or creates it. Returns None for
+/// archived accounts, which are not synced.
+async fn upsert_provider_account(
+    state: &AppState,
+    connection_id: Uuid,
+    user_id: Uuid,
+    external_uid: &str,
+    name: &str,
+    account_type: &str,
+    currency: &str,
+) -> Result<Option<ProviderAccount>, SyncError> {
+    let existing: Option<(Uuid, bool, Option<DateTime<Utc>>)> = sqlx::query_as(
+        r#"
+        SELECT id, is_archived, last_synced_at FROM accounts
+        WHERE user_id = $1 AND external_uid = $2
+          AND (connection_id = $3 OR connection_id IS NULL)
+        ORDER BY (connection_id IS NOT DISTINCT FROM $3) DESC
+        LIMIT 1
+        "#,
+    )
+    .bind(user_id)
+    .bind(external_uid)
+    .bind(connection_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(db_err)?;
+
+    match existing {
+        Some((id, archived, last_synced_at)) => {
+            sqlx::query(
+                "UPDATE accounts SET connection_id = $1, name = $2, currency = $3, updated_at = now() WHERE id = $4 AND user_id = $5",
+            )
+            .bind(connection_id)
+            .bind(name)
+            .bind(currency)
+            .bind(id)
+            .bind(user_id)
+            .execute(&state.db)
+            .await
+            .map_err(db_err)?;
+            Ok((!archived).then_some(ProviderAccount { id, last_synced_at }))
+        }
+        None => sqlx::query_scalar::<_, Uuid>(
+            r#"
+            INSERT INTO accounts (user_id, connection_id, external_uid, name, account_type, currency)
+            VALUES ($1, $2, $3, $4, $5, $6)
+            RETURNING id
+            "#,
+        )
+        .bind(user_id)
+        .bind(connection_id)
+        .bind(external_uid)
+        .bind(name)
+        .bind(account_type)
+        .bind(currency)
+        .fetch_one(&state.db)
+        .await
+        .map(|id| Some(ProviderAccount { id, last_synced_at: None }))
+        .map_err(db_err),
+    }
+}
+
+async fn set_account_balances(
+    state: &AppState,
+    user_id: Uuid,
+    account_id: Uuid,
+    booked: i64,
+    available: i64,
+) -> Result<(), SyncError> {
+    sqlx::query(
+        "UPDATE accounts SET booked_balance_minor = $1, available_balance_minor = $2, updated_at = now() WHERE id = $3 AND user_id = $4",
+    )
+    .bind(booked)
+    .bind(available)
+    .bind(account_id)
+    .bind(user_id)
+    .execute(&state.db)
+    .await
+    .map_err(db_err)?;
+    Ok(())
+}
+
+/// Teller: list the enrollment's accounts, then balances and transactions per account.
+async fn execute_teller_sync(
+    state: &AppState,
+    client: &TellerClient,
+    conn: &ConnectionRow,
+    user_id: Uuid,
+    user_base_currency: &str,
+    totals: &mut SyncTotals,
+) -> Result<(), SyncError> {
+    let encrypted = conn.session_id_encrypted.as_deref().ok_or_else(|| {
+        (
+            Some("NO_SESSION".to_string()),
+            AppError::BadRequest("Teller connection has no access token. Please reconnect.".to_string()),
+        )
+    })?;
+    let token = decrypt_secret(&state.config.encryption_key, SecretPurpose::BankSession, user_id, encrypted)
+        .map_err(|e| (Some("DECRYPT_ERROR".to_string()), e))?;
+
+    if conn.status == "expired" {
+        return Err((
+            Some("EXPIRED_SESSION".to_string()),
+            AppError::BadGateway("Teller connection is disconnected. Click Reconnect.".to_string()),
+        ));
+    }
+
+    let accounts = client.list_accounts(&token).await.map_err(teller_err)?;
+
+    // Label the connection with its institution.
+    if let Some(inst) = accounts
+        .iter()
+        .find_map(|a| a.institution.as_ref().and_then(|i| i.name.clone()))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        let _ = sqlx::query("UPDATE bank_connections SET aspsp_name = $1 WHERE id = $2 AND user_id = $3")
+            .bind(inst.chars().take(200).collect::<String>())
+            .bind(conn.id)
+            .bind(user_id)
+            .execute(&state.db)
+            .await;
+    }
+
+    // One failing account must not keep the others from syncing
+    let mut first_error: Option<SyncError> = None;
+    for acc in accounts.iter().filter(|a| a.is_open()) {
+        let result =
+            sync_teller_account(state, client, &token, conn.id, acc, user_id, user_base_currency, totals)
+                .await;
+        if let Err(err) = result {
+            tracing::warn!(connection_id = %conn.id, error = %err.1, "Teller account sync failed");
+            if err.0.as_deref() == Some("EXPIRED_SESSION") {
+                return Err(err);
+            }
+            first_error.get_or_insert(err);
+        }
+    }
+
+    first_error.map_or(Ok(()), Err)
+}
+
+fn teller_err(e: TellerError) -> SyncError {
+    (Some(e.code().to_string()), AppError::from(e))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn sync_teller_account(
+    state: &AppState,
+    client: &TellerClient,
+    token: &str,
+    connection_id: Uuid,
+    acc: &teller::TellerAccount,
+    user_id: Uuid,
+    user_base_currency: &str,
+    totals: &mut SyncTotals,
+) -> Result<(), SyncError> {
+    let sync_started_at = Utc::now();
+    let today = sync_started_at.date_naive();
+    let currency = teller::normalize_currency(acc.currency.as_deref());
+    let Some(account) = upsert_provider_account(
+        state,
+        connection_id,
+        user_id,
+        &acc.id,
+        &teller::account_display_name(acc),
+        teller::account_type(acc),
+        &currency,
+    )
+    .await?
+    else {
+        return Ok(());
+    };
+
+    if acc.has_link("balances") {
+        match client.get_balances(token, &acc.id).await {
+            Ok(bal) => {
+                if let Some((booked, available)) = teller::balances_minor(&bal, &currency, acc.is_credit()) {
+                    set_account_balances(state, user_id, account.id, booked, available).await?;
+                }
+            }
+            Err(TellerError::AccountClosed) => return Ok(()),
+            Err(e) => return Err(teller_err(e)),
+        }
+    }
+
+    if !acc.has_link("transactions") {
+        return Ok(());
+    }
+    // Teller recommends re-reading 7-10 days, since pending items can change date on posting
+    let start = account_date_from(
+        &state.db,
+        account.id,
+        account.last_synced_at,
+        Duration::days(10),
+        today - Duration::days(90),
+    )
+    .await?;
+    let fetched = match client.list_transactions(token, &acc.id, start, today).await {
+        Ok(fetched) => fetched,
+        Err(TellerError::AccountClosed) => return Ok(()),
+        Err(e) => return Err(teller_err(e)),
+    };
+
+    let normalized =
+        teller::normalize_transactions(account.id, &currency, acc.is_credit(), &fetched.items);
+    store_account_transactions(
+        state,
+        user_id,
+        account.id,
+        user_base_currency,
+        normalized,
+        fetched.is_complete,
+        today,
+        totals,
+    )
+    .await?;
+    record_account_synced(state, user_id, account.id, sync_started_at).await
 }
 
 struct StoredTransactions {
