@@ -49,6 +49,7 @@ import {
   formatMinorAmount,
   formatRuleConditionChips,
   getErrorMessage,
+  getTransactionTitle,
   minorToMajorString,
   parseMajorAmountToMinor,
 } from '../lib/format';
@@ -178,19 +179,10 @@ function getKindBadgeClass(kind: string): string {
   }
 }
 
-function getTransactionTitle(tx: TransactionItem): string {
-  return (
-    tx.merchant_normalized ||
-    tx.merchant_raw ||
-    tx.remittance_info ||
-    'Untitled transaction'
-  );
-}
-
 function getTransactionSubtitle(tx: TransactionItem): string | null {
   const title = getTransactionTitle(tx);
   const candidates = [tx.merchant_raw, tx.remittance_info].filter(
-    (v): v is string => Boolean(v && v.trim() && v.trim() !== title.trim()),
+    (v): v is string => Boolean(v && v.trim() && v.trim().toLowerCase() !== title.trim().toLowerCase()),
   );
   return candidates[0] ?? null;
 }

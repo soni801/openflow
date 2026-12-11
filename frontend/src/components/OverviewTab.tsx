@@ -18,7 +18,6 @@ import {
   type AuthUserResponse,
   type BankAccount,
   type RecurringItemResponse,
-  type TransactionItem,
   api,
 } from '../lib/api';
 import {
@@ -26,6 +25,7 @@ import {
   formatDate,
   formatMinorAmount,
   getErrorMessage,
+  getTransactionTitle,
 } from '../lib/format';
 import { BalanceHistoryChart } from './BalanceHistoryChart';
 import { BudgetArcChart } from './BudgetArcChart';
@@ -160,15 +160,6 @@ function getRecurringKindLabel(kind: string): string {
     default:
       return kind.replace(/_/g, ' ');
   }
-}
-
-function getTransactionTitle(tx: TransactionItem): string {
-  return (
-    tx.merchant_normalized ||
-    tx.merchant_raw ||
-    tx.remittance_info ||
-    'Untitled transaction'
-  );
 }
 
 function sortUpcomingBills(

@@ -177,3 +177,23 @@ export function formatRuleConditionChips(
 
   return chips;
 }
+
+/**
+ * Normalized merchant names are stored in lowercase so they can be matched;
+ * capitalize each word for display ("rema 1000" -> "Rema 1000").
+ */
+export function formatMerchantName(name: string): string {
+  return name.replace(
+    /(^|[\s\-.&/])(\p{L})/gu,
+    (_, sep: string, letter: string) => sep + letter.toLocaleUpperCase(),
+  );
+}
+
+export function getTransactionTitle(tx: {
+  merchant_normalized: string | null;
+  merchant_raw: string | null;
+  remittance_info: string | null;
+}): string {
+  if (tx.merchant_normalized) return formatMerchantName(tx.merchant_normalized);
+  return tx.merchant_raw || tx.remittance_info || 'Untitled transaction';
+}

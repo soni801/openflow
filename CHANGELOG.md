@@ -11,6 +11,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **No Built-In Backup Tool**: The bundled database backup script has been removed; back up your data with your own tools instead.
 - **Simpler Privacy Policy and Terms**: Statements about database backup retention have been removed, along with the setting that controlled them.
 
+### Fixed
+- **Capitalized Merchant Names**: Transactions now show merchant names with capital letters, such as "Rema 1000" instead of "rema 1000".
+
 ## [0.4.1] - 2026-12-10
 
 ### Fixed
