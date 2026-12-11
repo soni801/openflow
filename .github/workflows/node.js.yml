@@ -14,17 +14,14 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@v4
+      - uses: pnpm/setup@ab48ae04e3ab426a6ee9c1e34c4063ddc5db3405 # v3.2.0
         with:
-          node-version: 22
-
-      - name: Install pnpm
-        run: corepack enable && corepack prepare pnpm@10.13.1 --activate
-
-      - name: Install dependencies
-        run: pnpm --dir frontend install --frozen-lockfile
+          runtime: node@26
+          working-directory: frontend
+          cache: true
+          require-lockfile: true
 
       - name: Build
         run: pnpm --dir frontend run build

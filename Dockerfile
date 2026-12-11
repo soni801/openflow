@@ -1,17 +1,20 @@
 # Stage 1: Build React + Vite frontend
-FROM node:22-alpine AS frontend-builder
+FROM node:26-alpine AS frontend-builder
+COPY --from=ghcr.io/pnpm/pnpm:12.29.0-alpine /opt/pnpm /opt/pnpm
+RUN for bin in pnpm pn pnpx pnx; do ln -s "/opt/pnpm/$bin" "/usr/local/bin/$bin"; done
 WORKDIR /app/frontend
-RUN corepack enable && corepack prepare pnpm@10.13.1 --activate
-COPY frontend/package.json frontend/pnpm-lock.yaml ./
-RUN pnpm install --frozen-lockfile
+COPY frontend/pnpm-lock.yaml frontend/pnpm-workspace.yaml ./
+RUN pnpm fetch
+COPY frontend/package.json ./
+RUN pnpm install --offline --frozen-lockfile
 COPY frontend/index.html frontend/vite.config.ts frontend/tsconfig*.json ./
 COPY frontend/public ./public
 COPY frontend/src ./src
 RUN pnpm build
 
 # Stage 2: Build Rust backend (cargo-chef)
-FROM rust:1-bookworm AS chef
-RUN cargo install cargo-chef --locked
+FROM rust:1-trixie AS chef
+RUN cargo install cargo-chef --version 0.1.78 --locked
 WORKDIR /app/backend
 
 FROM chef AS planner
@@ -30,7 +33,7 @@ COPY CHANGELOG.md /app/CHANGELOG.md
 RUN cargo build --release --bin openflow
 
 # Stage 3: Minimal runtime image
-FROM debian:bookworm-slim AS runtime
+FROM debian:trixie-slim AS runtime
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/* \
