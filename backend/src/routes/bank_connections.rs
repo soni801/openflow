@@ -27,6 +27,14 @@ pub struct BankIntegrationStatusResponse {
     pub callback_url: String,
     pub sync_interval_hours: u64,
     pub consent_valid_days: i64,
+    /// SimpleFIN (US/Canada) needs no server configuration and is always available.
+    pub simplefin_available: bool,
+    /// Teller (US) is configured on this server.
+    pub teller_configured: bool,
+    /// Public Teller application id for Teller Connect (None when not configured).
+    pub teller_application_id: Option<String>,
+    /// Teller environment: sandbox, development or production.
+    pub teller_environment: String,
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -38,6 +46,8 @@ pub struct AspspsQuery {
 pub struct BankConnectionResponse {
     pub id: Uuid,
     pub provider: String,
+    /// Provider reference, e.g. the Teller enrollment id (used for reconnecting).
+    pub provider_ref: Option<String>,
     pub aspsp_name: String,
     pub aspsp_country: String,
     pub status: String,
@@ -54,6 +64,7 @@ pub struct BankConnectionResponse {
 struct BankConnectionRow {
     id: Uuid,
     provider: String,
+    provider_ref: Option<String>,
     aspsp_name: String,
     aspsp_country: String,
     status: String,
@@ -77,6 +88,7 @@ impl From<BankConnectionRow> for BankConnectionResponse {
         Self {
             id: row.id,
             provider: row.provider,
+            provider_ref: row.provider_ref,
             aspsp_name: row.aspsp_name,
             aspsp_country: row.aspsp_country,
             status: effective_status,
@@ -160,7 +172,7 @@ async fn fetch_connection_response(
     let row = sqlx::query_as::<_, BankConnectionRow>(
         r#"
         SELECT
-            c.id, c.provider, c.aspsp_name, TRIM(c.aspsp_country) AS aspsp_country,
+            c.id, c.provider, c.provider_ref, c.aspsp_name, TRIM(c.aspsp_country) AS aspsp_country,
             c.status, c.consent_valid_until, c.last_synced_at,
             c.last_error_code, c.last_error_message, c.created_at,
             (SELECT COUNT(*) FROM accounts a WHERE a.connection_id = c.id AND a.is_archived = false) AS accounts_count
@@ -199,6 +211,10 @@ pub async fn get_status(
         callback_url: state.config.enable_banking_callback_url(),
         sync_interval_hours: state.config.sync_interval_hours,
         consent_valid_days: state.config.consent_valid_days,
+        simplefin_available: true,
+        teller_configured: state.teller.is_some(),
+        teller_application_id: state.teller.as_ref().map(|t| t.application_id.clone()),
+        teller_environment: state.config.teller_environment.clone(),
     }))
 }
 
@@ -249,7 +265,7 @@ pub async fn list_connections(
     let rows = sqlx::query_as::<_, BankConnectionRow>(
         r#"
         SELECT
-            c.id, c.provider, c.aspsp_name, TRIM(c.aspsp_country) AS aspsp_country,
+            c.id, c.provider, c.provider_ref, c.aspsp_name, TRIM(c.aspsp_country) AS aspsp_country,
             c.status, c.consent_valid_until, c.last_synced_at,
             c.last_error_code, c.last_error_message, c.created_at,
             (SELECT COUNT(*) FROM accounts a WHERE a.connection_id = c.id AND a.is_archived = false) AS accounts_count
@@ -616,6 +632,305 @@ pub async fn complete_manual(
     if let Err(err) = sync_connection(&state, auth.user_id, connection_id, "manual", Some(psu)).await
     {
         tracing::warn!(%connection_id, error = %err, "Initial sync after manual completion failed");
+    }
+
+    let conn = fetch_connection_response(&state, auth.user_id, connection_id).await?;
+    Ok(Json(conn))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct ConnectSimplefinRequest {
+    /// One-time setup token from SimpleFIN Bridge (base64).
+    pub setup_token: String,
+    /// Replace the access token of an existing SimpleFIN connection instead of creating one.
+    pub reconnect_connection_id: Option<Uuid>,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/bank-connections/simplefin",
+    tag = "Banking",
+    security(("cookie_auth" = [])),
+    request_body = ConnectSimplefinRequest,
+    responses(
+        (status = 200, description = "SimpleFIN connection created and synced", body = BankConnectionResponse),
+        (status = 400, description = "Invalid or already-used setup token", body = crate::error::ProblemDetails),
+        (status = 401, description = "Unauthorized", body = crate::error::ProblemDetails),
+        (status = 502, description = "SimpleFIN unreachable", body = crate::error::ProblemDetails)
+    )
+)]
+pub async fn connect_simplefin(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Json(req): Json<ConnectSimplefinRequest>,
+) -> Result<Json<BankConnectionResponse>, AppError> {
+    auth.require_owner_session()?;
+
+    if let Some(reconnect_id) = req.reconnect_connection_id {
+        let provider: Option<String> = sqlx::query_scalar(
+            "SELECT provider FROM bank_connections WHERE id = $1 AND user_id = $2",
+        )
+        .bind(reconnect_id)
+        .bind(auth.user_id)
+        .fetch_optional(&state.db)
+        .await?;
+        match provider.as_deref() {
+            None => {
+                return Err(AppError::NotFound("Bank connection to reconnect was not found.".to_string()));
+            }
+            Some(p) if p != crate::simplefin::PROVIDER => {
+                return Err(AppError::BadRequest("That connection is not a SimpleFIN connection.".to_string()));
+            }
+            _ => {}
+        }
+    }
+
+    // Claim first: a setup token is single-use, so nothing is written unless this succeeds.
+    let access_url = crate::simplefin::claim_setup_token(&req.setup_token).await?;
+    let encrypted = crate::crypto::encrypt_secret(
+        &state.config.encryption_key,
+        crate::crypto::SecretPurpose::BankSession,
+        auth.user_id,
+        &access_url,
+    )?;
+
+    let mut tx = state.db.begin().await?;
+    let connection_id: Uuid = if let Some(existing) = req.reconnect_connection_id {
+        sqlx::query_scalar(
+            r#"
+            UPDATE bank_connections
+            SET session_id_encrypted = $1, status = 'active', consent_valid_until = NULL,
+                last_error_code = NULL, last_error_message = NULL, updated_at = now()
+            WHERE id = $2 AND user_id = $3
+            RETURNING id
+            "#,
+        )
+        .bind(&encrypted)
+        .bind(existing)
+        .bind(auth.user_id)
+        .fetch_one(&mut *tx)
+        .await?
+    } else {
+        sqlx::query_scalar(
+            r#"
+            INSERT INTO bank_connections (
+                user_id, provider, aspsp_name, aspsp_country,
+                session_id_encrypted, status, consent_valid_until, updated_at
+            )
+            VALUES ($1, $2, 'SimpleFIN', 'US', $3, 'active', NULL, now())
+            RETURNING id
+            "#,
+        )
+        .bind(auth.user_id)
+        .bind(crate::simplefin::PROVIDER)
+        .bind(&encrypted)
+        .fetch_one(&mut *tx)
+        .await?
+    };
+
+    sqlx::query(
+        r#"
+        INSERT INTO consent_logs (
+            user_id, bank_connection_id, consent_type, legal_basis,
+            policy_version, aspsp_name, aspsp_country, metadata
+        )
+        VALUES ($1, $2, 'bank_art9_explicit_consent', 'GDPR Art. 9(2)(a)', $3, 'SimpleFIN', 'US', $4)
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(connection_id)
+    .bind(&state.config.privacy_policy_version)
+    .bind(serde_json::json!({
+        "provider": crate::simplefin::PROVIDER,
+        "reconnect": req.reconnect_connection_id.is_some(),
+    }))
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO audit_logs (user_id, actor_type, actor_id, action, entity_type, entity_id, diff)
+        VALUES ($1, 'user', $1, 'bank_connection.connected', 'bank_connection', $2, $3)
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(connection_id)
+    .bind(serde_json::json!({
+        "provider": crate::simplefin::PROVIDER,
+        "reconnect": req.reconnect_connection_id.is_some(),
+    }))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    if let Err(err) = sync_connection(&state, auth.user_id, connection_id, "manual", None).await {
+        tracing::warn!(%connection_id, error = %err, "Initial SimpleFIN sync failed");
+    }
+
+    let conn = fetch_connection_response(&state, auth.user_id, connection_id).await?;
+    Ok(Json(conn))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct ConnectTellerRequest {
+    /// Access token from Teller Connect's onSuccess enrollment object.
+    pub access_token: String,
+    /// Enrollment id from Teller Connect (enrollment.enrollment.id).
+    pub enrollment_id: Option<String>,
+    /// Update an existing Teller connection (after reconnecting in Teller Connect).
+    pub reconnect_connection_id: Option<Uuid>,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/bank-connections/teller",
+    tag = "Banking",
+    security(("cookie_auth" = [])),
+    request_body = ConnectTellerRequest,
+    responses(
+        (status = 200, description = "Teller connection created and synced", body = BankConnectionResponse),
+        (status = 400, description = "Invalid access token", body = crate::error::ProblemDetails),
+        (status = 401, description = "Unauthorized", body = crate::error::ProblemDetails),
+        (status = 503, description = "Teller not configured", body = crate::error::ProblemDetails)
+    )
+)]
+pub async fn connect_teller(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Json(req): Json<ConnectTellerRequest>,
+) -> Result<Json<BankConnectionResponse>, AppError> {
+    auth.require_owner_session()?;
+
+    let client = state.teller.as_ref().ok_or_else(|| {
+        AppError::ServiceUnavailable("Teller is not configured on this server.".to_string())
+    })?;
+
+    let token = req.access_token.trim();
+    if token.is_empty() || token.len() > 512 || token.chars().any(char::is_whitespace) {
+        return Err(AppError::BadRequest("A valid Teller access token is required.".to_string()));
+    }
+    let enrollment_id = req
+        .enrollment_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 128)
+        .map(ToString::to_string);
+
+    if let Some(reconnect_id) = req.reconnect_connection_id {
+        let provider: Option<String> = sqlx::query_scalar(
+            "SELECT provider FROM bank_connections WHERE id = $1 AND user_id = $2",
+        )
+        .bind(reconnect_id)
+        .bind(auth.user_id)
+        .fetch_optional(&state.db)
+        .await?;
+        match provider.as_deref() {
+            None => return Err(AppError::NotFound("Bank connection to reconnect was not found.".to_string())),
+            Some(p) if p != crate::teller::PROVIDER => {
+                return Err(AppError::BadRequest("That connection is not a Teller connection.".to_string()));
+            }
+            _ => {}
+        }
+    }
+
+    // Proves the token is live and belongs to this application (it only works with our cert).
+    let accounts = client.list_accounts(token).await.map_err(|e| match e {
+        crate::teller::TellerError::Disconnected(_) => {
+            AppError::BadRequest("Teller did not accept that access token.".to_string())
+        }
+        other => AppError::from(other),
+    })?;
+    let institution = accounts
+        .iter()
+        .find_map(|a| a.institution.as_ref().and_then(|i| i.name.clone()))
+        .unwrap_or_else(|| "Teller".to_string());
+    let enrollment_id = enrollment_id.or_else(|| accounts.iter().find_map(|a| a.enrollment_id.clone()));
+
+    let encrypted = crate::crypto::encrypt_secret(
+        &state.config.encryption_key,
+        crate::crypto::SecretPurpose::BankSession,
+        auth.user_id,
+        token,
+    )?;
+
+    let mut tx = state.db.begin().await?;
+    let connection_id: Uuid = if let Some(existing) = req.reconnect_connection_id {
+        sqlx::query_scalar(
+            r#"
+            UPDATE bank_connections
+            SET session_id_encrypted = $1, provider_ref = COALESCE($2, provider_ref),
+                status = 'active', consent_valid_until = NULL,
+                last_error_code = NULL, last_error_message = NULL, updated_at = now()
+            WHERE id = $3 AND user_id = $4
+            RETURNING id
+            "#,
+        )
+        .bind(&encrypted)
+        .bind(&enrollment_id)
+        .bind(existing)
+        .bind(auth.user_id)
+        .fetch_one(&mut *tx)
+        .await?
+    } else {
+        sqlx::query_scalar(
+            r#"
+            INSERT INTO bank_connections (
+                user_id, provider, provider_ref, aspsp_name, aspsp_country,
+                session_id_encrypted, status, consent_valid_until, updated_at
+            )
+            VALUES ($1, $2, $3, $4, 'US', $5, 'active', NULL, now())
+            RETURNING id
+            "#,
+        )
+        .bind(auth.user_id)
+        .bind(crate::teller::PROVIDER)
+        .bind(&enrollment_id)
+        .bind(institution.chars().take(200).collect::<String>())
+        .bind(&encrypted)
+        .fetch_one(&mut *tx)
+        .await?
+    };
+
+    sqlx::query(
+        r#"
+        INSERT INTO consent_logs (
+            user_id, bank_connection_id, consent_type, legal_basis,
+            policy_version, aspsp_name, aspsp_country, metadata
+        )
+        VALUES ($1, $2, 'bank_art9_explicit_consent', 'GDPR Art. 9(2)(a)', $3, $4, 'US', $5)
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(connection_id)
+    .bind(&state.config.privacy_policy_version)
+    .bind(&institution)
+    .bind(serde_json::json!({
+        "provider": crate::teller::PROVIDER,
+        "reconnect": req.reconnect_connection_id.is_some(),
+    }))
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO audit_logs (user_id, actor_type, actor_id, action, entity_type, entity_id, diff)
+        VALUES ($1, 'user', $1, 'bank_connection.connected', 'bank_connection', $2, $3)
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(connection_id)
+    .bind(serde_json::json!({
+        "provider": crate::teller::PROVIDER,
+        "institution": institution,
+        "accounts_count": accounts.len(),
+        "reconnect": req.reconnect_connection_id.is_some(),
+    }))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    if let Err(err) = sync_connection(&state, auth.user_id, connection_id, "manual", None).await {
+        tracing::warn!(%connection_id, error = %err, "Initial Teller sync failed");
     }
 
     let conn = fetch_connection_response(&state, auth.user_id, connection_id).await?;

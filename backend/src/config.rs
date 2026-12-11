@@ -61,6 +61,11 @@ pub struct Config {
     pub enable_banking_private_key_path: Option<PathBuf>,
     pub enable_banking_api_url: String,
     pub enable_banking_sandbox: bool,
+    /// Teller (US): application id (public), environment, and mTLS client certificate/key.
+    pub teller_application_id: Option<String>,
+    pub teller_environment: String,
+    pub teller_cert_path: Option<PathBuf>,
+    pub teller_key_path: Option<PathBuf>,
     pub sync_interval_hours: u64,
     pub consent_valid_days: i64,
     pub cors_allowed_origins: Vec<String>,
@@ -179,6 +184,18 @@ impl Config {
         let enable_banking_sandbox = env::var("ENABLE_BANKING_SANDBOX")
             .map(|v| v.eq_ignore_ascii_case("true") || v == "1")
             .unwrap_or(false);
+
+        let teller_application_id = optional_non_empty_env("TELLER_APPLICATION_ID");
+        let teller_environment = optional_non_empty_env("TELLER_ENVIRONMENT")
+            .unwrap_or_else(|| "development".to_string())
+            .to_ascii_lowercase();
+        if !matches!(teller_environment.as_str(), "sandbox" | "development" | "production") {
+            return Err(format!(
+                "TELLER_ENVIRONMENT must be sandbox, development or production (got '{teller_environment}')"
+            ));
+        }
+        let teller_cert_path = optional_non_empty_env("TELLER_CERT_PATH").map(PathBuf::from);
+        let teller_key_path = optional_non_empty_env("TELLER_KEY_PATH").map(PathBuf::from);
 
         let sync_interval_hours = match optional_non_empty_env("SYNC_INTERVAL_HOURS") {
             Some(raw) => raw
@@ -391,6 +408,10 @@ impl Config {
             enable_banking_private_key_path,
             enable_banking_api_url,
             enable_banking_sandbox,
+            teller_application_id,
+            teller_environment,
+            teller_cert_path,
+            teller_key_path,
             sync_interval_hours,
             consent_valid_days,
             cors_allowed_origins,
@@ -654,6 +675,10 @@ impl fmt::Debug for Config {
             )
             .field("enable_banking_api_url", &self.enable_banking_api_url)
             .field("enable_banking_sandbox", &self.enable_banking_sandbox)
+            .field("teller_application_id", &self.teller_application_id)
+            .field("teller_environment", &self.teller_environment)
+            .field("teller_cert_path", &self.teller_cert_path)
+            .field("teller_key_path", &self.teller_key_path)
             .field("sync_interval_hours", &self.sync_interval_hours)
             .field("consent_valid_days", &self.consent_valid_days)
             .field("cors_allowed_origins", &self.cors_allowed_origins)
@@ -723,6 +748,10 @@ mod tests {
             enable_banking_private_key_path: None,
             enable_banking_api_url: "https://api.enablebanking.com".to_string(),
             enable_banking_sandbox: false,
+            teller_application_id: None,
+            teller_environment: "development".to_string(),
+            teller_cert_path: None,
+            teller_key_path: None,
             sync_interval_hours: 8,
             consent_valid_days: 90,
             cors_allowed_origins: vec![],

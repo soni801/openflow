@@ -119,22 +119,36 @@ async fn run_scheduler_tick(state: &AppState) {
     .execute(&state.db)
     .await;
 
-    if state.enable_banking.is_none() {
-        return;
-    }
+    let enable_banking_configured = state.enable_banking.is_some();
 
     let cutoff = Utc::now() - chrono::Duration::hours(state.config.sync_interval_hours as i64);
     let due_connections = sqlx::query_as::<_, DueConnectionRow>(
         r#"
-        SELECT id, user_id
-        FROM bank_connections
-        WHERE status IN ('active', 'expiring_soon')
-          AND session_id_encrypted IS NOT NULL
-          AND (last_synced_at IS NULL OR last_synced_at < $1)
-        ORDER BY last_synced_at ASC NULLS FIRST
+        SELECT c.id, c.user_id
+        FROM bank_connections c
+        WHERE c.status IN ('active', 'expiring_soon')
+          AND c.session_id_encrypted IS NOT NULL
+          AND (c.last_synced_at IS NULL OR c.last_synced_at < $1)
+          AND CASE c.provider
+                WHEN 'simplefin' THEN true
+                WHEN 'teller' THEN $3
+                ELSE $2
+              END
+          -- SimpleFIN Bridge allows ~24 requests/day per token: back off 2h after any attempt
+          -- so a failing connection is not retried on every 15-minute tick.
+          AND NOT (
+              c.provider = 'simplefin'
+              AND EXISTS (
+                  SELECT 1 FROM sync_runs r
+                  WHERE r.connection_id = c.id AND r.started_at > now() - interval '2 hours'
+              )
+          )
+        ORDER BY c.last_synced_at ASC NULLS FIRST
         "#,
     )
     .bind(cutoff)
+    .bind(enable_banking_configured)
+    .bind(state.teller.is_some())
     .fetch_all(&state.db)
     .await;
 

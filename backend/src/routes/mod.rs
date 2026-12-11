@@ -125,6 +125,8 @@ pub fn build_router(state: AppState) -> Router {
         .routes(routes!(bank_connections::start_authorize))
         .routes(routes!(bank_connections::oauth_callback))
         .routes(routes!(bank_connections::complete_manual))
+        .routes(routes!(bank_connections::connect_simplefin))
+        .routes(routes!(bank_connections::connect_teller))
         .routes(routes!(bank_connections::trigger_sync))
         .routes(routes!(bank_connections::list_sync_runs))
         .routes(routes!(bank_connections::delete_connection))

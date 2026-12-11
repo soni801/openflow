@@ -56,6 +56,7 @@ struct PendingCandidateRow {
 #[derive(sqlx::FromRow)]
 struct ConnectionRow {
     id: Uuid,
+    provider: String,
     session_id_encrypted: Option<String>,
     status: String,
     consent_valid_until: Option<DateTime<Utc>>,
@@ -478,10 +479,6 @@ pub async fn sync_connection(
     trigger: &str,
     psu: Option<PsuHeaders>,
 ) -> Result<SyncRunSummary, AppError> {
-    let client = state.enable_banking.as_ref().ok_or_else(|| {
-        AppError::ServiceUnavailable("Enable Banking is not configured on this server.".to_string())
-    })?;
-
     let Some(_guard) = SyncGuard::acquire(state.syncing_connections.clone(), connection_id) else {
         return Err(AppError::Conflict(
             "A sync is already in progress for this bank connection.".to_string(),
@@ -490,7 +487,7 @@ pub async fn sync_connection(
 
     let conn = sqlx::query_as::<_, ConnectionRow>(
         r#"
-        SELECT id, session_id_encrypted, status, consent_valid_until, last_synced_at
+        SELECT id, provider, session_id_encrypted, status, consent_valid_until, last_synced_at
         FROM bank_connections
         WHERE id = $1 AND user_id = $2
         "#,
@@ -500,6 +497,21 @@ pub async fn sync_connection(
     .fetch_optional(&state.db)
     .await?
     .ok_or_else(|| AppError::NotFound("Bank connection not found.".to_string()))?;
+
+    enum Provider<'a> {
+        EnableBanking(&'a crate::enable_banking::EnableBankingClient),
+        Simplefin,
+        Teller(&'a crate::teller::TellerClient),
+    }
+    let provider = match conn.provider.as_str() {
+        crate::simplefin::PROVIDER => Provider::Simplefin,
+        crate::teller::PROVIDER => Provider::Teller(state.teller.as_deref().ok_or_else(|| {
+            AppError::ServiceUnavailable("Teller is not configured on this server.".to_string())
+        })?),
+        _ => Provider::EnableBanking(state.enable_banking.as_deref().ok_or_else(|| {
+            AppError::ServiceUnavailable("Enable Banking is not configured on this server.".to_string())
+        })?),
+    };
 
     let user_base_currency: String = sqlx::query_scalar(
         "SELECT TRIM(base_currency) FROM users WHERE id = $1",
@@ -521,18 +533,25 @@ pub async fn sync_connection(
     .fetch_one(&state.db)
     .await?;
 
-    let result = execute_sync_inner(
-        state,
-        client,
-        &conn,
-        user_id,
-        &user_base_currency,
-        psu.as_ref(),
-    )
-    .await;
+    let result = match provider {
+        Provider::EnableBanking(client) => execute_sync_inner(
+            state,
+            client,
+            &conn,
+            user_id,
+            &user_base_currency,
+            psu.as_ref(),
+        )
+        .await
+        .map(|(f, i, u)| (f, i, u, Vec::new())),
+        Provider::Simplefin => execute_simplefin_sync(state, &conn, user_id, &user_base_currency).await,
+        Provider::Teller(client) => {
+            execute_teller_sync(state, client, &conn, user_id, &user_base_currency).await
+        }
+    };
 
     match result {
-        Ok((fetched_count, inserted_count, updated_count)) => {
+        Ok((fetched_count, inserted_count, updated_count, provider_warnings)) => {
             if (inserted_count > 0 || updated_count > 0)
                 && let Err(err) = crate::services::categorization::run_categorization_for_user(
                     &state.db, user_id,
@@ -549,14 +568,23 @@ pub async fn sync_connection(
 
             let now = Utc::now();
             let new_status = compute_connection_status("active", conn.consent_valid_until, now);
+            let (warn_code, warn_msg) = if provider_warnings.is_empty() {
+                (None, None)
+            } else {
+                let mut msg = provider_warnings.join(" · ");
+                if msg.len() > 1000 {
+                    msg = msg.chars().take(1000).collect();
+                }
+                (Some("PROVIDER_WARNING"), Some(msg))
+            };
 
             sqlx::query(
                 r#"
                 UPDATE bank_connections
                 SET last_synced_at = $1,
                     status = $2,
-                    last_error_code = NULL,
-                    last_error_message = NULL,
+                    last_error_code = $5,
+                    last_error_message = $6,
                     updated_at = now()
                 WHERE id = $3 AND user_id = $4
                 "#,
@@ -565,6 +593,8 @@ pub async fn sync_connection(
             .bind(new_status)
             .bind(connection_id)
             .bind(user_id)
+            .bind(warn_code)
+            .bind(warn_msg)
             .execute(&state.db)
             .await?;
 
@@ -835,231 +865,453 @@ async fn execute_sync_inner(
         let normalized = normalize_transactions(account.id, &account.currency, raw_txs);
         total_fetched += normalized.len() as i32;
 
-        let mut reconciled_pending_ids: HashSet<Uuid> = HashSet::new();
+        let (inserted, updated) =
+            upsert_normalized_transactions(state, user_id, account.id, user_base_currency, normalized)
+                .await?;
+        total_inserted += inserted;
+        total_updated += updated;
+    }
 
-        for tx_item in normalized {
-            let fx = crate::services::fx::get_fx_rate(
-                &state.db,
-                tx_item.booking_date,
-                &tx_item.currency,
-                user_base_currency,
+    Ok((total_fetched, total_inserted, total_updated))
+}
+
+type SyncOutcome = (i32, i32, i32, Vec<String>);
+
+fn db_err(e: sqlx::Error) -> (Option<String>, AppError) {
+    (Some("DB_ERROR".to_string()), AppError::Database(e))
+}
+
+/// SimpleFIN: one `GET /accounts` call returns every account (across institutions) with
+/// balances and transactions. Accounts are created/updated from the response on each sync,
+/// so accounts added at SimpleFIN later appear automatically.
+async fn execute_simplefin_sync(
+    state: &AppState,
+    conn: &ConnectionRow,
+    user_id: Uuid,
+    user_base_currency: &str,
+) -> Result<SyncOutcome, (Option<String>, AppError)> {
+    use crate::simplefin;
+
+    let encrypted = conn.session_id_encrypted.as_deref().ok_or_else(|| {
+        (
+            Some("NO_SESSION".to_string()),
+            AppError::BadRequest("SimpleFIN connection has no access token. Please reconnect.".to_string()),
+        )
+    })?;
+    let access_url = decrypt_secret(&state.config.encryption_key, SecretPurpose::BankSession, user_id, encrypted)
+        .map_err(|e| (Some("DECRYPT_ERROR".to_string()), e))?;
+
+    if conn.status == "expired" {
+        return Err((
+            Some("EXPIRED_SESSION".to_string()),
+            AppError::BadGateway("SimpleFIN access was revoked. Reconnect with a new setup token.".to_string()),
+        ));
+    }
+
+    let now = Utc::now();
+    let earliest = now - Duration::days(89);
+    let start = conn
+        .last_synced_at
+        .map(|ts| ts - Duration::days(7))
+        .unwrap_or(earliest)
+        .max(earliest);
+
+    let set = simplefin::fetch_accounts(&access_url, start)
+        .await
+        .map_err(|e| (Some(e.code().to_string()), AppError::from(e)))?;
+
+    let mut total_fetched = 0_i32;
+    let mut total_inserted = 0_i32;
+    let mut total_updated = 0_i32;
+
+    for sf in &set.accounts {
+        let currency = simplefin::normalize_currency(sf.currency.as_deref());
+        let name = simplefin::account_display_name(sf);
+
+        let Some(account_id) = upsert_provider_account(
+            state,
+            conn.id,
+            user_id,
+            &sf.id,
+            &name,
+            simplefin::guess_account_type(&name),
+            &currency,
+        )
+        .await?
+        else {
+            continue;
+        };
+
+        if let Some(booked) = simplefin::balance_minor(sf.balance.as_deref(), &currency) {
+            let available =
+                simplefin::balance_minor(sf.available_balance.as_deref(), &currency).unwrap_or(booked);
+            set_account_balances(state, user_id, account_id, booked, available).await?;
+        }
+
+        let normalized = simplefin::normalize_transactions(account_id, &currency, &sf.transactions);
+        total_fetched += normalized.len() as i32;
+        let seen_ids: Vec<String> = normalized
+            .iter()
+            .filter_map(|t| t.external_transaction_id.clone())
+            .collect();
+
+        let (inserted, updated) =
+            upsert_normalized_transactions(state, user_id, account_id, user_base_currency, normalized)
+                .await?;
+        total_inserted += inserted;
+        total_updated += updated;
+
+        if set.errors.is_empty() {
+            prune_vanished_pending(state, user_id, account_id, start.date_naive(), &seen_ids).await?;
+        }
+    }
+
+    // Keep the connection label in step with the institutions behind the token.
+    let mut orgs: Vec<String> = set
+        .accounts
+        .iter()
+        .filter_map(|a| a.org.as_ref().and_then(|o| o.name.clone().or_else(|| o.domain.clone())))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    orgs.sort();
+    orgs.dedup();
+    if !orgs.is_empty() {
+        let mut label = format!("SimpleFIN: {}", orgs.join(", "));
+        if label.chars().count() > 200 {
+            label = label.chars().take(197).collect::<String>() + "...";
+        }
+        let _ = sqlx::query("UPDATE bank_connections SET aspsp_name = $1 WHERE id = $2 AND user_id = $3")
+            .bind(label)
+            .bind(conn.id)
+            .bind(user_id)
+            .execute(&state.db)
+            .await;
+    }
+
+    Ok((total_fetched, total_inserted, total_updated, set.errors.clone()))
+}
+
+/// Finds the account for a provider account id on this connection (or a disconnected,
+/// kept account with the same id) and refreshes it, or creates it. Returns None for
+/// archived accounts, which are not synced.
+async fn upsert_provider_account(
+    state: &AppState,
+    connection_id: Uuid,
+    user_id: Uuid,
+    external_uid: &str,
+    name: &str,
+    account_type: &str,
+    currency: &str,
+) -> Result<Option<Uuid>, (Option<String>, AppError)> {
+    let existing: Option<(Uuid, bool)> = sqlx::query_as(
+        r#"
+        SELECT id, is_archived FROM accounts
+        WHERE user_id = $1 AND external_uid = $2
+          AND (connection_id = $3 OR connection_id IS NULL)
+        ORDER BY (connection_id IS NOT DISTINCT FROM $3) DESC
+        LIMIT 1
+        "#,
+    )
+    .bind(user_id)
+    .bind(external_uid)
+    .bind(connection_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(db_err)?;
+
+    match existing {
+        Some((id, archived)) => {
+            sqlx::query(
+                "UPDATE accounts SET connection_id = $1, name = $2, currency = $3, updated_at = now() WHERE id = $4 AND user_id = $5",
             )
+            .bind(connection_id)
+            .bind(name)
+            .bind(currency)
+            .bind(id)
+            .bind(user_id)
+            .execute(&state.db)
             .await
-            .map_err(|e| (Some("FX_ERROR".to_string()), e))?;
-            let fx_rate = fx.rate;
+            .map_err(db_err)?;
+            Ok(if archived { None } else { Some(id) })
+        }
+        None => sqlx::query_scalar::<_, Uuid>(
+            r#"
+            INSERT INTO accounts (user_id, connection_id, external_uid, name, account_type, currency)
+            VALUES ($1, $2, $3, $4, $5, $6)
+            RETURNING id
+            "#,
+        )
+        .bind(user_id)
+        .bind(connection_id)
+        .bind(external_uid)
+        .bind(name)
+        .bind(account_type)
+        .bind(currency)
+        .fetch_one(&state.db)
+        .await
+        .map(Some)
+        .map_err(db_err),
+    }
+}
 
-            let base_amount_minor = crate::services::fx::convert_minor_amount(
-                tx_item.amount_minor,
-                &tx_item.currency,
-                user_base_currency,
-                fx_rate,
-            );
+async fn set_account_balances(
+    state: &AppState,
+    user_id: Uuid,
+    account_id: Uuid,
+    booked: i64,
+    available: i64,
+) -> Result<(), (Option<String>, AppError)> {
+    sqlx::query(
+        "UPDATE accounts SET booked_balance_minor = $1, available_balance_minor = $2, updated_at = now() WHERE id = $3 AND user_id = $4",
+    )
+    .bind(booked)
+    .bind(available)
+    .bind(account_id)
+    .bind(user_id)
+    .execute(&state.db)
+    .await
+    .map_err(db_err)?;
+    Ok(())
+}
 
-            // Stage 1: Exact deduplication (entry_reference -> external_transaction_id -> fingerprint_hash)
-            let mut existing_id: Option<Uuid> = None;
-            if let Some(ref er) = tx_item.entry_reference {
-                existing_id = sqlx::query_scalar(
-                    "SELECT id FROM transactions WHERE account_id = $1 AND entry_reference = $2 LIMIT 1",
-                )
-                .bind(account.id)
-                .bind(er)
-                .fetch_optional(&state.db)
-                .await
-                .map_err(|e| (Some("DB_ERROR".to_string()), AppError::Database(e)))?;
+/// Pending items that vanished from the provider feed (cancelled holds, or posted under a
+/// new id and already reconciled) are dropped, unless the user annotated them.
+async fn prune_vanished_pending(
+    state: &AppState,
+    user_id: Uuid,
+    account_id: Uuid,
+    since: NaiveDate,
+    seen_ids: &[String],
+) -> Result<(), (Option<String>, AppError)> {
+    sqlx::query(
+        r#"
+        DELETE FROM transactions
+        WHERE account_id = $1 AND user_id = $2
+          AND status = 'pending'
+          AND booking_date >= $3
+          AND external_transaction_id IS NOT NULL
+          AND NOT (external_transaction_id = ANY($4))
+          AND is_category_locked = false
+          AND notes IS NULL
+        "#,
+    )
+    .bind(account_id)
+    .bind(user_id)
+    .bind(since)
+    .bind(seen_ids)
+    .execute(&state.db)
+    .await
+    .map_err(db_err)?;
+    Ok(())
+}
+
+/// Teller: list the enrollment's accounts, then balances and transactions per account.
+async fn execute_teller_sync(
+    state: &AppState,
+    client: &crate::teller::TellerClient,
+    conn: &ConnectionRow,
+    user_id: Uuid,
+    user_base_currency: &str,
+) -> Result<SyncOutcome, (Option<String>, AppError)> {
+    use crate::teller;
+
+    let encrypted = conn.session_id_encrypted.as_deref().ok_or_else(|| {
+        (
+            Some("NO_SESSION".to_string()),
+            AppError::BadRequest("Teller connection has no access token. Please reconnect.".to_string()),
+        )
+    })?;
+    let token = decrypt_secret(&state.config.encryption_key, SecretPurpose::BankSession, user_id, encrypted)
+        .map_err(|e| (Some("DECRYPT_ERROR".to_string()), e))?;
+
+    if conn.status == "expired" {
+        return Err((
+            Some("EXPIRED_SESSION".to_string()),
+            AppError::BadGateway("Teller connection is disconnected. Click Reconnect.".to_string()),
+        ));
+    }
+
+    let terr = |e: teller::TellerError| (Some(e.code().to_string()), AppError::from(e));
+
+    let today = Utc::now().date_naive();
+    // Teller recommends re-reading 7-10 days, since pending items can change date on posting.
+    let start = match conn.last_synced_at {
+        Some(ts) => (ts - Duration::days(10)).date_naive(),
+        None => today - Duration::days(90),
+    };
+
+    let accounts = client.list_accounts(&token).await.map_err(terr)?;
+    let mut warnings = Vec::new();
+    let mut total_fetched = 0_i32;
+    let mut total_inserted = 0_i32;
+    let mut total_updated = 0_i32;
+
+    for acc in accounts.iter().filter(|a| a.is_open()) {
+        let currency = teller::normalize_currency(acc.currency.as_deref());
+        let name = teller::account_display_name(acc);
+        let Some(account_id) = upsert_provider_account(
+            state,
+            conn.id,
+            user_id,
+            &acc.id,
+            &name,
+            teller::account_type(acc),
+            &currency,
+        )
+        .await?
+        else {
+            continue;
+        };
+
+        if acc.has_link("balances") {
+            match client.get_balances(&token, &acc.id).await {
+                Ok(bal) => {
+                    if let Some((booked, available)) = teller::balances_minor(&bal, &currency, acc.is_credit()) {
+                        set_account_balances(state, user_id, account_id, booked, available).await?;
+                    }
+                }
+                Err(teller::TellerError::AccountClosed) => continue,
+                Err(e) => return Err(terr(e)),
             }
-            if existing_id.is_none()
-                && let Some(ref ext) = tx_item.external_transaction_id
-            {
-                existing_id = sqlx::query_scalar(
-                    "SELECT id FROM transactions WHERE account_id = $1 AND external_transaction_id = $2 LIMIT 1",
-                )
-                .bind(account.id)
-                .bind(ext)
-                .fetch_optional(&state.db)
-                .await
-                .map_err(|e| (Some("DB_ERROR".to_string()), AppError::Database(e)))?;
-            }
-            if existing_id.is_none() {
-                existing_id = sqlx::query_scalar(
-                    "SELECT id FROM transactions WHERE account_id = $1 AND fingerprint_hash = $2 LIMIT 1",
-                )
-                .bind(account.id)
-                .bind(&tx_item.fingerprint_hash)
-                .fetch_optional(&state.db)
-                .await
-                .map_err(|e| (Some("DB_ERROR".to_string()), AppError::Database(e)))?;
-            }
+        }
 
-            if let Some(tx_id) = existing_id {
-                // Update bank metadata ONLY; preserve category_id, categorization_*, is_category_locked, notes, kind, transfer_pair_id
-                sqlx::query(
-                    r#"
-                    UPDATE transactions
-                    SET status = $1,
-                        booking_date = $2,
-                        value_date = $3,
-                        amount_minor = $4,
-                        currency = $5,
-                        original_amount_minor = $6,
-                        original_currency = $7,
-                        base_amount_minor = $8,
-                        fx_rate_used = $9::DOUBLE PRECISION::NUMERIC(18,8),
-                        merchant_raw = COALESCE($10, merchant_raw),
-                        merchant_normalized = COALESCE($11, merchant_normalized),
-                        counterparty_iban = COALESCE($12, counterparty_iban),
-                        remittance_info = COALESCE($13, remittance_info),
-                        mcc = COALESCE($14, mcc),
-                        raw_payload = $15,
-                        entry_reference = COALESCE($16, entry_reference),
-                        external_transaction_id = COALESCE($17, external_transaction_id),
-                        updated_at = now()
-                    WHERE id = $18 AND user_id = $19
-                    "#,
-                )
-                .bind(tx_item.status)
-                .bind(tx_item.booking_date)
-                .bind(tx_item.value_date)
-                .bind(tx_item.amount_minor)
-                .bind(&tx_item.currency)
-                .bind(tx_item.original_amount_minor)
-                .bind(&tx_item.original_currency)
-                .bind(base_amount_minor)
-                .bind(fx_rate)
-                .bind(&tx_item.merchant_raw)
-                .bind(&tx_item.merchant_normalized)
-                .bind(&tx_item.counterparty_iban)
-                .bind(&tx_item.remittance_info)
-                .bind(&tx_item.mcc)
-                .bind(&tx_item.raw_payload)
-                .bind(&tx_item.entry_reference)
-                .bind(&tx_item.external_transaction_id)
-                .bind(tx_id)
-                .bind(user_id)
-                .execute(&state.db)
-                .await
-                .map_err(|e| (Some("DB_ERROR".to_string()), AppError::Database(e)))?;
-
-                total_updated += 1;
+        if !acc.has_link("transactions") {
+            continue;
+        }
+        let raw = match client.list_transactions(&token, &acc.id, start, today).await {
+            Ok(r) => r,
+            Err(teller::TellerError::AccountClosed) => continue,
+            Err(e @ teller::TellerError::RateLimited(_)) => {
+                // Keep what we have; the next scheduled sync continues.
+                warnings.push(format!("{name}: {}", AppError::from(e)));
                 continue;
             }
+            Err(e) => return Err(terr(e)),
+        };
 
-            // Stage 2: In-place PDNG -> BOOK reconciliation
-            if tx_item.status == "booked" {
-                let min_date = tx_item.booking_date - Duration::days(5);
-                let max_date = tx_item.booking_date + Duration::days(5);
+        let normalized = teller::normalize_transactions(account_id, &currency, acc.is_credit(), &raw);
+        total_fetched += normalized.len() as i32;
+        let seen_ids: Vec<String> = normalized.iter().filter_map(|t| t.external_transaction_id.clone()).collect();
 
-                let pending_rows = sqlx::query_as::<_, PendingCandidateRow>(
-                    r#"
-                    SELECT id, booking_date, amount_minor, TRIM(currency) AS currency,
-                           merchant_normalized, remittance_info
-                    FROM transactions
-                    WHERE account_id = $1
-                      AND user_id = $2
-                      AND status = 'pending'
-                      AND amount_minor = $3
-                      AND booking_date BETWEEN $4 AND $5
-                    "#,
-                )
-                .bind(account.id)
-                .bind(user_id)
-                .bind(tx_item.amount_minor)
-                .bind(min_date)
-                .bind(max_date)
-                .fetch_all(&state.db)
-                .await
-                .map_err(|e| (Some("DB_ERROR".to_string()), AppError::Database(e)))?;
+        let (inserted, updated) =
+            upsert_normalized_transactions(state, user_id, account_id, user_base_currency, normalized).await?;
+        total_inserted += inserted;
+        total_updated += updated;
 
-                let candidates: Vec<PendingCandidate> = pending_rows
-                    .into_iter()
-                    .filter(|r| !reconciled_pending_ids.contains(&r.id))
-                    .map(|r| PendingCandidate {
-                        id: r.id,
-                        booking_date: r.booking_date,
-                        amount_minor: r.amount_minor,
-                        currency: r.currency,
-                        merchant_normalized: r.merchant_normalized,
-                        remittance_info: r.remittance_info,
-                    })
-                    .collect();
+        prune_vanished_pending(state, user_id, account_id, start, &seen_ids).await?;
+    }
 
-                if let Some(matched_pending_id) =
-                    find_matching_pending_candidate(&tx_item, &candidates)
-                {
-                    reconciled_pending_ids.insert(matched_pending_id);
+    // Label the connection with its institution.
+    if let Some(inst) = accounts
+        .iter()
+        .find_map(|a| a.institution.as_ref().and_then(|i| i.name.clone()))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        let _ = sqlx::query("UPDATE bank_connections SET aspsp_name = $1 WHERE id = $2 AND user_id = $3")
+            .bind(inst.chars().take(200).collect::<String>())
+            .bind(conn.id)
+            .bind(user_id)
+            .execute(&state.db)
+            .await;
+    }
 
-                    sqlx::query(
-                        r#"
-                        UPDATE transactions
-                        SET status = 'booked',
-                            entry_reference = COALESCE($1, entry_reference),
-                            external_transaction_id = COALESCE($2, external_transaction_id),
-                            fingerprint_hash = $3,
-                            booking_date = $4,
-                            value_date = $5,
-                            original_amount_minor = COALESCE($6, original_amount_minor),
-                            original_currency = COALESCE($7, original_currency),
-                            base_amount_minor = $8,
-                            fx_rate_used = $9::DOUBLE PRECISION::NUMERIC(18,8),
-                            merchant_raw = COALESCE($10, merchant_raw),
-                            merchant_normalized = COALESCE($11, merchant_normalized),
-                            counterparty_iban = COALESCE($12, counterparty_iban),
-                            remittance_info = COALESCE($13, remittance_info),
-                            mcc = COALESCE($14, mcc),
-                            raw_payload = $15,
-                            updated_at = now()
-                        WHERE id = $16 AND user_id = $17
-                        "#,
-                    )
-                    .bind(&tx_item.entry_reference)
-                    .bind(&tx_item.external_transaction_id)
-                    .bind(&tx_item.fingerprint_hash)
-                    .bind(tx_item.booking_date)
-                    .bind(tx_item.value_date)
-                    .bind(tx_item.original_amount_minor)
-                    .bind(&tx_item.original_currency)
-                    .bind(base_amount_minor)
-                    .bind(fx_rate)
-                    .bind(&tx_item.merchant_raw)
-                    .bind(&tx_item.merchant_normalized)
-                    .bind(&tx_item.counterparty_iban)
-                    .bind(&tx_item.remittance_info)
-                    .bind(&tx_item.mcc)
-                    .bind(&tx_item.raw_payload)
-                    .bind(matched_pending_id)
-                    .bind(user_id)
-                    .execute(&state.db)
-                    .await
-                    .map_err(|e| (Some("DB_ERROR".to_string()), AppError::Database(e)))?;
+    Ok((total_fetched, total_inserted, total_updated, warnings))
+}
 
-                    total_updated += 1;
-                    continue;
-                }
-            }
+/// Upserts normalized transactions for one account: exact dedup, pending->booked
+/// reconciliation, then insert. Shared by all bank providers.
+async fn upsert_normalized_transactions(
+    state: &AppState,
+    user_id: Uuid,
+    account_id: Uuid,
+    user_base_currency: &str,
+    normalized: Vec<NormalizedTransaction>,
+) -> Result<(i32, i32), (Option<String>, AppError)> {
+    let mut total_inserted = 0_i32;
+    let mut total_updated = 0_i32;
+    let mut reconciled_pending_ids: HashSet<Uuid> = HashSet::new();
 
-            // Stage 3: Insert new transaction
+    for tx_item in normalized {
+        let fx = crate::services::fx::get_fx_rate(
+            &state.db,
+            tx_item.booking_date,
+            &tx_item.currency,
+            user_base_currency,
+        )
+        .await
+        .map_err(|e| (Some("FX_ERROR".to_string()), e))?;
+        let fx_rate = fx.rate;
+
+        let base_amount_minor = crate::services::fx::convert_minor_amount(
+            tx_item.amount_minor,
+            &tx_item.currency,
+            user_base_currency,
+            fx_rate,
+        );
+
+        // Stage 1: Exact deduplication (entry_reference -> external_transaction_id -> fingerprint_hash)
+        let mut existing_id: Option<Uuid> = None;
+        if let Some(ref er) = tx_item.entry_reference {
+            existing_id = sqlx::query_scalar(
+                "SELECT id FROM transactions WHERE account_id = $1 AND entry_reference = $2 LIMIT 1",
+            )
+            .bind(account_id)
+            .bind(er)
+            .fetch_optional(&state.db)
+            .await
+            .map_err(|e| (Some("DB_ERROR".to_string()), AppError::Database(e)))?;
+        }
+        if existing_id.is_none()
+            && let Some(ref ext) = tx_item.external_transaction_id
+        {
+            existing_id = sqlx::query_scalar(
+                "SELECT id FROM transactions WHERE account_id = $1 AND external_transaction_id = $2 LIMIT 1",
+            )
+            .bind(account_id)
+            .bind(ext)
+            .fetch_optional(&state.db)
+            .await
+            .map_err(|e| (Some("DB_ERROR".to_string()), AppError::Database(e)))?;
+        }
+        if existing_id.is_none() {
+            existing_id = sqlx::query_scalar(
+                "SELECT id FROM transactions WHERE account_id = $1 AND fingerprint_hash = $2 LIMIT 1",
+            )
+            .bind(account_id)
+            .bind(&tx_item.fingerprint_hash)
+            .fetch_optional(&state.db)
+            .await
+            .map_err(|e| (Some("DB_ERROR".to_string()), AppError::Database(e)))?;
+        }
+
+        if let Some(tx_id) = existing_id {
+            // Update bank metadata ONLY; preserve category_id, categorization_*, is_category_locked, notes, kind, transfer_pair_id
             sqlx::query(
                 r#"
-                INSERT INTO transactions (
-                    user_id, account_id, external_transaction_id, entry_reference, fingerprint_hash,
-                    status, booking_date, value_date, amount_minor, currency,
-                    original_amount_minor, original_currency, base_amount_minor, fx_rate_used,
-                    merchant_raw, merchant_normalized, counterparty_iban, remittance_info, mcc,
-                    raw_payload, kind
-                )
-                VALUES (
-                    $1, $2, $3, $4, $5,
-                    $6, $7, $8, $9, $10,
-                    $11, $12, $13, $14::DOUBLE PRECISION::NUMERIC(18,8),
-                    $15, $16, $17, $18, $19,
-                    $20, $21
-                )
+                UPDATE transactions
+                SET status = $1,
+                    booking_date = $2,
+                    value_date = $3,
+                    amount_minor = $4,
+                    currency = $5,
+                    original_amount_minor = $6,
+                    original_currency = $7,
+                    base_amount_minor = $8,
+                    fx_rate_used = $9::DOUBLE PRECISION::NUMERIC(18,8),
+                    merchant_raw = COALESCE($10, merchant_raw),
+                    merchant_normalized = COALESCE($11, merchant_normalized),
+                    counterparty_iban = COALESCE($12, counterparty_iban),
+                    remittance_info = COALESCE($13, remittance_info),
+                    mcc = COALESCE($14, mcc),
+                    raw_payload = $15,
+                    entry_reference = COALESCE($16, entry_reference),
+                    external_transaction_id = COALESCE($17, external_transaction_id),
+                    updated_at = now()
+                WHERE id = $18 AND user_id = $19
                 "#,
             )
-            .bind(user_id)
-            .bind(account.id)
-            .bind(&tx_item.external_transaction_id)
-            .bind(&tx_item.entry_reference)
-            .bind(&tx_item.fingerprint_hash)
             .bind(tx_item.status)
             .bind(tx_item.booking_date)
             .bind(tx_item.value_date)
@@ -1075,16 +1327,159 @@ async fn execute_sync_inner(
             .bind(&tx_item.remittance_info)
             .bind(&tx_item.mcc)
             .bind(&tx_item.raw_payload)
-            .bind(tx_item.kind)
+            .bind(&tx_item.entry_reference)
+            .bind(&tx_item.external_transaction_id)
+            .bind(tx_id)
+            .bind(user_id)
             .execute(&state.db)
             .await
             .map_err(|e| (Some("DB_ERROR".to_string()), AppError::Database(e)))?;
 
-            total_inserted += 1;
+            total_updated += 1;
+            continue;
         }
+
+        // Stage 2: In-place PDNG -> BOOK reconciliation
+        if tx_item.status == "booked" {
+            let min_date = tx_item.booking_date - Duration::days(5);
+            let max_date = tx_item.booking_date + Duration::days(5);
+
+            let pending_rows = sqlx::query_as::<_, PendingCandidateRow>(
+                r#"
+                SELECT id, booking_date, amount_minor, TRIM(currency) AS currency,
+                       merchant_normalized, remittance_info
+                FROM transactions
+                WHERE account_id = $1
+                  AND user_id = $2
+                  AND status = 'pending'
+                  AND amount_minor = $3
+                  AND booking_date BETWEEN $4 AND $5
+                "#,
+            )
+            .bind(account_id)
+            .bind(user_id)
+            .bind(tx_item.amount_minor)
+            .bind(min_date)
+            .bind(max_date)
+            .fetch_all(&state.db)
+            .await
+            .map_err(|e| (Some("DB_ERROR".to_string()), AppError::Database(e)))?;
+
+            let candidates: Vec<PendingCandidate> = pending_rows
+                .into_iter()
+                .filter(|r| !reconciled_pending_ids.contains(&r.id))
+                .map(|r| PendingCandidate {
+                    id: r.id,
+                    booking_date: r.booking_date,
+                    amount_minor: r.amount_minor,
+                    currency: r.currency,
+                    merchant_normalized: r.merchant_normalized,
+                    remittance_info: r.remittance_info,
+                })
+                .collect();
+
+            if let Some(matched_pending_id) =
+                find_matching_pending_candidate(&tx_item, &candidates)
+            {
+                reconciled_pending_ids.insert(matched_pending_id);
+
+                sqlx::query(
+                    r#"
+                    UPDATE transactions
+                    SET status = 'booked',
+                        entry_reference = COALESCE($1, entry_reference),
+                        external_transaction_id = COALESCE($2, external_transaction_id),
+                        fingerprint_hash = $3,
+                        booking_date = $4,
+                        value_date = $5,
+                        original_amount_minor = COALESCE($6, original_amount_minor),
+                        original_currency = COALESCE($7, original_currency),
+                        base_amount_minor = $8,
+                        fx_rate_used = $9::DOUBLE PRECISION::NUMERIC(18,8),
+                        merchant_raw = COALESCE($10, merchant_raw),
+                        merchant_normalized = COALESCE($11, merchant_normalized),
+                        counterparty_iban = COALESCE($12, counterparty_iban),
+                        remittance_info = COALESCE($13, remittance_info),
+                        mcc = COALESCE($14, mcc),
+                        raw_payload = $15,
+                        updated_at = now()
+                    WHERE id = $16 AND user_id = $17
+                    "#,
+                )
+                .bind(&tx_item.entry_reference)
+                .bind(&tx_item.external_transaction_id)
+                .bind(&tx_item.fingerprint_hash)
+                .bind(tx_item.booking_date)
+                .bind(tx_item.value_date)
+                .bind(tx_item.original_amount_minor)
+                .bind(&tx_item.original_currency)
+                .bind(base_amount_minor)
+                .bind(fx_rate)
+                .bind(&tx_item.merchant_raw)
+                .bind(&tx_item.merchant_normalized)
+                .bind(&tx_item.counterparty_iban)
+                .bind(&tx_item.remittance_info)
+                .bind(&tx_item.mcc)
+                .bind(&tx_item.raw_payload)
+                .bind(matched_pending_id)
+                .bind(user_id)
+                .execute(&state.db)
+                .await
+                .map_err(|e| (Some("DB_ERROR".to_string()), AppError::Database(e)))?;
+
+                total_updated += 1;
+                continue;
+            }
+        }
+
+        // Stage 3: Insert new transaction
+        sqlx::query(
+            r#"
+            INSERT INTO transactions (
+                user_id, account_id, external_transaction_id, entry_reference, fingerprint_hash,
+                status, booking_date, value_date, amount_minor, currency,
+                original_amount_minor, original_currency, base_amount_minor, fx_rate_used,
+                merchant_raw, merchant_normalized, counterparty_iban, remittance_info, mcc,
+                raw_payload, kind
+            )
+            VALUES (
+                $1, $2, $3, $4, $5,
+                $6, $7, $8, $9, $10,
+                $11, $12, $13, $14::DOUBLE PRECISION::NUMERIC(18,8),
+                $15, $16, $17, $18, $19,
+                $20, $21
+            )
+            "#,
+        )
+        .bind(user_id)
+        .bind(account_id)
+        .bind(&tx_item.external_transaction_id)
+        .bind(&tx_item.entry_reference)
+        .bind(&tx_item.fingerprint_hash)
+        .bind(tx_item.status)
+        .bind(tx_item.booking_date)
+        .bind(tx_item.value_date)
+        .bind(tx_item.amount_minor)
+        .bind(&tx_item.currency)
+        .bind(tx_item.original_amount_minor)
+        .bind(&tx_item.original_currency)
+        .bind(base_amount_minor)
+        .bind(fx_rate)
+        .bind(&tx_item.merchant_raw)
+        .bind(&tx_item.merchant_normalized)
+        .bind(&tx_item.counterparty_iban)
+        .bind(&tx_item.remittance_info)
+        .bind(&tx_item.mcc)
+        .bind(&tx_item.raw_payload)
+        .bind(tx_item.kind)
+        .execute(&state.db)
+        .await
+        .map_err(|e| (Some("DB_ERROR".to_string()), AppError::Database(e)))?;
+
+        total_inserted += 1;
     }
 
-    Ok((total_fetched, total_inserted, total_updated))
+    Ok((total_inserted, total_updated))
 }
 
 #[cfg(test)]
