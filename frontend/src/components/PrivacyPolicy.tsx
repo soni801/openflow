@@ -82,7 +82,6 @@ export function PrivacyPolicyPage({ onBack }: PrivacyPolicyPageProps) {
     config?.privacy_operator_org_number?.trim() || null;
   const contactEmail = config?.privacy_contact_email?.trim() || null;
   const visibility = config?.privacy_operator_details_visibility ?? 'public';
-  const backupRetentionDays = config?.privacy_backup_retention_days ?? null;
   const auditRetentionDays = config?.audit_log_retention_days ?? 365;
   const processors = config?.privacy_processors ?? [];
   const thirdCountryTransfers =
@@ -689,16 +688,6 @@ export function PrivacyPolicyPage({ onBack }: PrivacyPolicyPageProps) {
                       removes your user record, accounts, transactions, budgets,
                       rules, bank connections, tokens, shares, and webhooks from
                       the live database.
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="px-3.5 py-3 font-medium text-slate-100">
-                      Database backups
-                    </td>
-                    <td className="px-3.5 py-3">
-                      {backupRetentionDays !== null
-                        ? `Backups are retained for ${backupRetentionDays} days before being overwritten.`
-                        : 'Backup retention period is not configured.'}
                     </td>
                   </tr>
                   <tr>

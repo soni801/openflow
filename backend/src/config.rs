@@ -75,7 +75,6 @@ pub struct Config {
     pub privacy_operator_org_number: Option<String>,
     pub privacy_contact_email: Option<String>,
     pub privacy_operator_details_visibility: String,
-    pub privacy_backup_retention_days: Option<u32>,
     pub audit_log_retention_days: u32,
     pub privacy_shutdown_notice_days: u32,
     pub privacy_processors: Vec<PrivacyProcessorConfig>,
@@ -293,14 +292,6 @@ impl Config {
                 ));
             }
         };
-        let privacy_backup_retention_days = match optional_non_empty_env("PRIVACY_BACKUP_RETENTION_DAYS") {
-            Some(raw) => Some(
-                raw.parse::<u32>()
-                    .map_err(|e| format!("Invalid PRIVACY_BACKUP_RETENTION_DAYS: {e}"))?
-                    .max(1),
-            ),
-            None => None,
-        };
         let audit_log_retention_days = match optional_non_empty_env("AUDIT_LOG_RETENTION_DAYS") {
             Some(raw) => raw
                 .parse::<u32>()
@@ -405,7 +396,6 @@ impl Config {
             privacy_operator_org_number,
             privacy_contact_email,
             privacy_operator_details_visibility,
-            privacy_backup_retention_days,
             audit_log_retention_days,
             privacy_shutdown_notice_days,
             privacy_processors,
@@ -601,10 +591,6 @@ impl Config {
                 );
             }
         }
-
-        if !has_custom_privacy && self.privacy_backup_retention_days.is_none() {
-            warnings.push("PRIVACY_BACKUP_RETENTION_DAYS is not configured.".to_string());
-        }
         warnings
     }
 
@@ -671,7 +657,6 @@ impl fmt::Debug for Config {
             .field("privacy_operator_org_number", &self.privacy_operator_org_number)
             .field("privacy_contact_email", &self.privacy_contact_email)
             .field("privacy_operator_details_visibility", &self.privacy_operator_details_visibility)
-            .field("privacy_backup_retention_days", &self.privacy_backup_retention_days)
             .field("audit_log_retention_days", &self.audit_log_retention_days)
             .field("privacy_shutdown_notice_days", &self.privacy_shutdown_notice_days)
             .field("privacy_processors", &self.privacy_processors)
@@ -737,7 +722,6 @@ mod tests {
             privacy_operator_org_number: None,
             privacy_contact_email: None,
             privacy_operator_details_visibility: "public".to_string(),
-            privacy_backup_retention_days: None,
             audit_log_retention_days: 365,
             privacy_shutdown_notice_days: 30,
             privacy_processors: Vec::new(),
@@ -827,7 +811,7 @@ mod tests {
     #[test]
     fn privacy_configuration_warnings_flags_missing_and_placeholder_values() {
         let mut cfg = sample_config();
-        assert_eq!(cfg.privacy_configuration_warnings().len(), 3);
+        assert_eq!(cfg.privacy_configuration_warnings().len(), 2);
 
         cfg.privacy_operator_name = Some("OpenFlow Demo Operator".to_string());
         cfg.privacy_operator_address = Some("Eksempelgata 12".to_string());
@@ -840,7 +824,7 @@ mod tests {
             country: "Norway".to_string(),
             transfer_safeguard: None,
         }];
-        assert_eq!(cfg.privacy_configuration_warnings().len(), 6);
+        assert_eq!(cfg.privacy_configuration_warnings().len(), 5);
 
         cfg.app_env = "production".to_string();
         assert!(cfg.validate_security().is_err());
@@ -850,7 +834,6 @@ mod tests {
         cfg.privacy_operator_org_number = None;
         cfg.privacy_contact_email = Some("ola@nordmann.no".to_string());
         cfg.privacy_processors.clear();
-        cfg.privacy_backup_retention_days = Some(30);
         assert!(cfg.privacy_configuration_warnings().is_empty());
         assert!(cfg.validate_security().is_ok());
     }

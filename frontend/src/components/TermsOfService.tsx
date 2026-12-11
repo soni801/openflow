@@ -44,7 +44,6 @@ export function TermsOfServicePage({ onBack }: TermsOfServicePageProps) {
   const visibility = config?.privacy_operator_details_visibility ?? 'public';
   const shutdownNoticeDays = config?.privacy_shutdown_notice_days ?? 30;
   const terminationNoticeDays = config?.terms_termination_notice_days ?? 14;
-  const backupRetentionDays = config?.privacy_backup_retention_days ?? null;
   const termsVersion = config?.terms_version?.trim() || null;
   const termsUpdatedAt = config?.terms_updated_at?.trim() || null;
   const externalPrivacyUrl = config?.privacy_policy_url?.trim() || null;
@@ -293,10 +292,7 @@ export function TermsOfServicePage({ onBack }: TermsOfServicePageProps) {
               <p>
                 If the operator shuts down the instance, users will receive at
                 least <strong>{shutdownNoticeDays} days</strong>&apos; advance
-                notice with an export window before live data is deleted.{' '}
-                {backupRetentionDays !== null
-                  ? `Backups rotate out after ${backupRetentionDays} days.`
-                  : 'Backups rotate out according to the server’s backup cycle.'}
+                notice with an export window before live data is deleted.
               </p>
             </div>
           </section>

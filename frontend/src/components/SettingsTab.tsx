@@ -952,8 +952,7 @@ function ProfileSection({
             </h2>
             <p className="mt-1 text-xs leading-relaxed text-slate-400">
               Permanently delete your account, bank connections, transactions,
-              budgets, rules, webhooks, tokens, and activity logs. Database
-              backups expire according to the server&apos;s backup schedule.
+              budgets, rules, webhooks, tokens, and activity logs.
             </p>
           </div>
           <button

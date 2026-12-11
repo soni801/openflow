@@ -13,7 +13,6 @@ backend/target
 **/.env.*
 **/*.pem
 secrets
-backups
 
 # OS files
 **/.DS_Store

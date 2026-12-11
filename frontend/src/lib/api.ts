@@ -230,7 +230,6 @@ export interface AuthConfigResponse {
   privacy_operator_org_number?: string | null;
   privacy_contact_email?: string | null;
   privacy_operator_details_visibility?: 'public' | 'authenticated' | string;
-  privacy_backup_retention_days?: number | null;
   audit_log_retention_days?: number;
   privacy_shutdown_notice_days?: number;
   privacy_processors?: PrivacyProcessorConfig[];

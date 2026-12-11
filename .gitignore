@@ -5,4 +5,3 @@
 *.pem
 .DS_Store
 secrets/
-backups/

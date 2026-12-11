@@ -74,14 +74,12 @@ See [SPEC.md](SPEC.md) for the full architecture and domain specification.
 
 OpenFlow is published as a prebuilt image on the GitHub Container Registry: [`ghcr.io/soni801/openflow`](https://github.com/soni801/openflow/pkgs/container/openflow) (`linux/amd64`). The bundled `docker-compose.yml` runs it together with PostgreSQL 17, so there is nothing to compile.
 
-1. Download the Compose file, environment template and backup script into a new folder:
+1. Download the Compose file and environment template into a new folder:
 
    ```bash
    mkdir openflow && cd openflow
    curl -fsSLO https://raw.githubusercontent.com/soni801/openflow/main/docker-compose.yml
    curl -fsSLO https://raw.githubusercontent.com/soni801/openflow/main/.env.example
-   curl -fsSL --create-dirs -o scripts/backup.sh https://raw.githubusercontent.com/soni801/openflow/main/scripts/backup.sh
-   chmod +x scripts/backup.sh
    ```
 
 2. Create your environment file and generate a 32-byte encryption key:
@@ -256,7 +254,6 @@ You can override the built-in templates without rebuilding the Docker image in t
 | `PRIVACY_OPERATOR_ORG_NUMBER` | *(empty)* | Optional organization/registration number (omitted when empty). |
 | `PRIVACY_CONTACT_EMAIL` | *(empty)* | Privacy contact email shown in `/privacy` and `/terms`. |
 | `PRIVACY_OPERATOR_DETAILS_VISIBILITY` | `public` | `public` or `authenticated` (hides full operator name/address on public `/privacy` & `/terms`, showing them only when signed in and in invitations; requires `ALLOW_REGISTRATION=false`). |
-| `PRIVACY_BACKUP_RETENTION_DAYS` | *(empty)* | Number of days host database backups are retained before rotation. |
 | `AUDIT_LOG_RETENTION_DAYS` | `365` | Days before old audit & access logs are automatically pruned (`min 7`). |
 | `PRIVACY_SHUTDOWN_NOTICE_DAYS` | `30` | Minimum advance notice days before shutting down the instance, stated in `/terms`. |
 | `PRIVACY_POLICY_VERSION` | `1.0` | Optional Privacy Policy version label shown on `/privacy`. |
@@ -348,15 +345,14 @@ OpenFlow exposes a Streamable HTTP MCP server at `/mcp`, authenticated with the 
 
 ### Upgrading
 
-Read the [release notes](https://github.com/soni801/openflow/releases) first, and apply any changes they list to your `docker-compose.yml` or `.env`. Then back up and pull the newest image:
+Read the [release notes](https://github.com/soni801/openflow/releases) first, and apply any changes they list to your `docker-compose.yml` or `.env`. Then pull the newest image:
 
 ```bash
-./scripts/backup.sh
 docker compose pull
 docker compose up -d
 ```
 
-New database migrations are applied automatically when the `openflow` container starts. To stay on a specific release, or to roll back, replace `latest` in `docker-compose.yml` with that release (for example `ghcr.io/soni801/openflow:0.4.1`), run `docker compose up -d`, and when rolling back restore the backup taken before the upgrade.
+New database migrations are applied automatically when the `openflow` container starts, so taking a database backup first is recommended (see [Backups](#backups)). To stay on a specific release, or to roll back, replace `latest` in `docker-compose.yml` with that release (for example `ghcr.io/soni801/openflow:0.4.1`), run `docker compose up -d`, and when rolling back restore a backup taken before the upgrade.
 
 ### Image Tags & Verification
 
@@ -376,27 +372,20 @@ cosign verify ghcr.io/soni801/openflow:0.4.1 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-### Automated Backups & Restore
+### Backups
 
-Run `./scripts/backup.sh` to create a compressed PostgreSQL custom-format dump in `./backups/` (gitignored, 30-day default retention):
-
-```bash
-./scripts/backup.sh
-```
-
-Example daily cron job (`03:15`):
-
-```cron
-15 3 * * * /path/to/openflow/scripts/backup.sh >> /var/log/openflow-backup.log 2>&1
-```
-
-Restore from a dump file:
+OpenFlow does not back up its database. All data lives in the `openflow_pgdata` Docker volume, so include it in your own backups (volume or host snapshots). To take a one-off dump manually, for example before an upgrade:
 
 ```bash
-docker compose exec -T postgres pg_restore \
-  -U "${POSTGRES_USER:-openflow}" \
-  -d "${POSTGRES_DB:-openflow}" \
-  --clean --if-exists --no-owner --no-privileges < backups/openflow_openflow_YYYYMMDDTHHMMSSZ.dump
+docker compose exec -T postgres pg_dump -U "${POSTGRES_USER:-openflow}" -d "${POSTGRES_DB:-openflow}" \
+  --format=custom --no-owner --no-privileges > openflow.dump
+```
+
+Restore it with:
+
+```bash
+docker compose exec -T postgres pg_restore -U "${POSTGRES_USER:-openflow}" -d "${POSTGRES_DB:-openflow}" \
+  --clean --if-exists --no-owner --no-privileges < openflow.dump
 ```
 
 ---

@@ -4,6 +4,13 @@ All notable changes to OpenFlow are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.4.2] - 2026-12-11
+
+### Changed
+- **Ready-Made Docker Image**: The default setup now runs the published OpenFlow image, so installing or upgrading no longer needs a build.
+- **No Built-In Backup Tool**: The bundled database backup script has been removed; back up your data with your own tools instead.
+- **Simpler Privacy Policy and Terms**: Statements about database backup retention have been removed, along with the setting that controlled them.
+
 ## [0.4.1] - 2026-12-10
 
 ### Fixed

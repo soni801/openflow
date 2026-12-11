@@ -182,7 +182,7 @@ Mounted as a Streamable HTTP service via `rmcp` using the exact same PAT authent
 | **3. Categorization** | Norwegian merchant normalizer, rule engine, transfer/credit-card pairing, local statistical matcher, manual override lock, rule suggestion & backfill UI. | Transactions auto-categorize cleanly; manual overrides lock and generate reusable rules. |
 | **4. Budget & Safe-to-Spend** | 50/30/20 `budget_buckets`, configurable cycles/income basis, `recurring_items`, multi-currency FX conversion, Safe-to-Spend engine & responsive dashboard UI. | Dashboard shows accurate income, expenses, bucket progress, and inspectable Safe-to-Spend. |
 | **5. API & MCP** | Complete `/api/v1/*` endpoints, `rmcp` Streamable HTTP `/mcp` server (tools, resources, prompts), PAT management UI, and `audit_logs` viewer. | External MCP client can query budget/Safe-to-Spend and categorize transactions with scoped PATs. |
-| **6. Polish & Apple Path** | PWA offline read caching, CSV/JSON export, automated DB backup script, and optional Tauri 2 or SwiftUI client setup. | Production-ready daily driver on web/mobile with clean native Apple expansion path. |
+| **6. Polish & Apple Path** | PWA offline read caching, CSV/JSON export, and optional Tauri 2 or SwiftUI client setup. | Production-ready daily driver on web/mobile with clean native Apple expansion path. |
 
 ### Testing Strategy
 Keep tests focused strictly on high-value domain invariants and edge cases:
