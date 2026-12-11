@@ -4,7 +4,9 @@ WORKDIR /app/frontend
 RUN corepack enable && corepack prepare pnpm@10.13.1 --activate
 COPY frontend/package.json frontend/pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile
-COPY frontend/ ./
+COPY frontend/index.html frontend/vite.config.ts frontend/tsconfig*.json ./
+COPY frontend/public ./public
+COPY frontend/src ./src
 RUN pnpm build
 
 # Stage 2: Build Rust backend (cargo-chef)
@@ -21,7 +23,9 @@ RUN cargo chef prepare --recipe-path recipe.json
 FROM chef AS builder
 COPY --from=planner /app/backend/recipe.json recipe.json
 RUN cargo chef cook --release --recipe-path recipe.json
-COPY backend/ ./
+COPY backend/Cargo.toml backend/Cargo.lock ./
+COPY backend/src ./src
+COPY backend/migrations ./migrations
 COPY CHANGELOG.md /app/CHANGELOG.md
 RUN cargo build --release --bin openflow
 

@@ -1,0 +1,19 @@
+# VCS, CI and docs
+.git
+.github
+docs
+
+# Dependencies and build output
+**/node_modules
+frontend/dist
+backend/target
+
+# Secrets and local data
+**/.env
+**/.env.*
+**/*.pem
+secrets
+backups
+
+# OS files
+**/.DS_Store
