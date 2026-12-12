@@ -382,16 +382,19 @@ impl AuthRateLimiter {
     }
 }
 
-pub fn csp_for_path(path: &str) -> &'static str {
+/// `teller` widens the app policy for Teller Connect only on servers where Teller is configured.
+pub fn csp_for_path(path: &str, teller: bool) -> &'static str {
     if path.starts_with("/api/docs") {
         "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://validator.swagger.io; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
-    } else {
+    } else if teller {
         // Teller Connect loads its script from cdn.teller.io and renders in a teller.io iframe.
         "default-src 'self'; script-src 'self' https://cdn.teller.io; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.teller.io; font-src 'self' data:; connect-src 'self' https://*.teller.io; frame-src https://teller.io https://*.teller.io; worker-src 'self'; manifest-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+    } else {
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
     }
 }
 
-pub fn apply_security_headers(headers: &mut HeaderMap, path: &str, hsts: bool) {
+pub fn apply_security_headers(headers: &mut HeaderMap, path: &str, hsts: bool, teller: bool) {
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
@@ -407,7 +410,7 @@ pub fn apply_security_headers(headers: &mut HeaderMap, path: &str, hsts: bool) {
     );
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(csp_for_path(path)),
+        HeaderValue::from_static(csp_for_path(path, teller)),
     );
     // Financial API responses must not linger in browser or proxy caches (e.g. shared devices).
     // Routes that set their own Cache-Control (avatars, exports) keep it.
@@ -437,8 +440,9 @@ pub async fn security_headers_middleware(
 ) -> Response {
     let path = req.uri().path().to_string();
     let hsts = state.config.cookie_secure;
+    let teller = state.teller.is_some();
     let mut response = next.run(req).await;
-    apply_security_headers(response.headers_mut(), &path, hsts);
+    apply_security_headers(response.headers_mut(), &path, hsts, teller);
     response
 }
 
@@ -598,7 +602,7 @@ mod tests {
     #[test]
     fn security_headers_applied_to_app_and_swagger_routes() {
         let mut app_headers = HeaderMap::new();
-        apply_security_headers(&mut app_headers, "/api/v1/transactions", false);
+        apply_security_headers(&mut app_headers, "/api/v1/transactions", false, false);
         assert_eq!(app_headers.get(header::X_CONTENT_TYPE_OPTIONS).unwrap(), "nosniff");
         assert_eq!(app_headers.get(header::X_FRAME_OPTIONS).unwrap(), "DENY");
         assert_eq!(app_headers.get(header::REFERRER_POLICY).unwrap(), "no-referrer");
@@ -611,12 +615,23 @@ mod tests {
             .unwrap()
             .to_str()
             .unwrap();
-        assert!(app_csp.contains("script-src 'self' https://cdn.teller.io;"));
+        assert!(app_csp.contains("script-src 'self';"));
+        assert!(!app_csp.contains("teller.io"));
         assert!(!app_csp.contains("script-src 'self' 'unsafe-inline'"));
+
+        let mut teller_headers = HeaderMap::new();
+        apply_security_headers(&mut teller_headers, "/api/v1/transactions", false, true);
+        let teller_csp = teller_headers
+            .get(header::CONTENT_SECURITY_POLICY)
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(teller_csp.contains("script-src 'self' https://cdn.teller.io;"));
+        assert!(!teller_csp.contains("script-src 'self' 'unsafe-inline'"));
         assert!(app_headers.get(header::STRICT_TRANSPORT_SECURITY).is_none());
 
         let mut docs_headers = HeaderMap::new();
-        apply_security_headers(&mut docs_headers, "/api/docs", true);
+        apply_security_headers(&mut docs_headers, "/api/docs", true, false);
         let docs_csp = docs_headers
             .get(header::CONTENT_SECURITY_POLICY)
             .unwrap()
@@ -632,14 +647,14 @@ mod tests {
         assert!(app_headers.get("x-robots-tag").is_none());
 
         let mut privacy_headers = HeaderMap::new();
-        apply_security_headers(&mut privacy_headers, "/privacy", false);
+        apply_security_headers(&mut privacy_headers, "/privacy", false, false);
         assert_eq!(
             privacy_headers.get("x-robots-tag").unwrap(),
             "noindex, nofollow"
         );
 
         let mut terms_headers = HeaderMap::new();
-        apply_security_headers(&mut terms_headers, "/terms", false);
+        apply_security_headers(&mut terms_headers, "/terms", false, false);
         assert_eq!(
             terms_headers.get("x-robots-tag").unwrap(),
             "noindex, nofollow"
