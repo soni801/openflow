@@ -24,6 +24,8 @@ use crate::{
 
 pub const PROVIDER: &str = "simplefin";
 const MAX_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+/// The claim endpoint returns only the access URL as plain text.
+const MAX_CLAIM_RESPONSE_BYTES: usize = 16 * 1024;
 
 #[derive(Debug)]
 pub enum SimplefinError {
@@ -152,16 +154,47 @@ pub async fn claim_setup_token(setup_token: &str) -> Result<String, AppError> {
     if !status.is_success() {
         return Err(AppError::BadGateway(format!("SimpleFIN returned HTTP {} when claiming the setup token.", status.as_u16())));
     }
-    let body = resp
-        .text()
+    let body = read_body_limited(resp, MAX_CLAIM_RESPONSE_BYTES)
         .await
-        .map_err(|e| AppError::BadGateway(format!("Could not read SimpleFIN response: {}", describe(&e))))?;
+        .map_err(|e| AppError::BadGateway(e.message()))?;
+    let body = String::from_utf8(body)
+        .map_err(|_| AppError::BadGateway("SimpleFIN returned an access URL that is not valid text.".to_string()))?;
     let access = body.trim().to_string();
     let parsed = validate_remote_url(&access, "access URL")?;
     if parsed.username().is_empty() {
         return Err(AppError::BadGateway("SimpleFIN returned an access URL without credentials.".to_string()));
     }
     Ok(access)
+}
+
+enum BodyReadError {
+    TooLarge,
+    Read(&'static str),
+}
+
+impl BodyReadError {
+    fn message(&self) -> String {
+        match self {
+            Self::TooLarge => "SimpleFIN response too large.".to_string(),
+            Self::Read(why) => format!("Could not read SimpleFIN response: {why}"),
+        }
+    }
+}
+
+/// Reads a response body chunk by chunk and stops as soon as it exceeds `limit`, so a hostile
+/// or broken server cannot make us buffer an unbounded body in memory.
+async fn read_body_limited(mut resp: reqwest::Response, limit: usize) -> Result<Vec<u8>, BodyReadError> {
+    if resp.content_length().is_some_and(|len| len > limit as u64) {
+        return Err(BodyReadError::TooLarge);
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| BodyReadError::Read(describe(&e)))? {
+        if body.len() + chunk.len() > limit {
+            return Err(BodyReadError::TooLarge);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
 }
 
 fn describe(err: &reqwest::Error) -> &'static str {
@@ -221,13 +254,9 @@ pub async fn fetch_accounts(
         _ => {}
     }
 
-    let bytes = resp
-        .bytes()
+    let bytes = read_body_limited(resp, MAX_RESPONSE_BYTES)
         .await
-        .map_err(|e| SimplefinError::Other(AppError::BadGateway(format!("Could not read SimpleFIN response: {}", describe(&e)))))?;
-    if bytes.len() > MAX_RESPONSE_BYTES {
-        return Err(SimplefinError::Other(AppError::BadGateway("SimpleFIN response too large.".to_string())));
-    }
+        .map_err(|e| SimplefinError::Other(AppError::BadGateway(e.message())))?;
     serde_json::from_slice::<SfAccountSet>(&bytes).map_err(|e| {
         SimplefinError::Other(AppError::BadGateway(format!("Unexpected SimpleFIN response: {e}")))
     })
