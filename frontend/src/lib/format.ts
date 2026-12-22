@@ -32,19 +32,34 @@ export function minorToMajorString(minor: number, currency: string): string {
   return (minor / divisor).toFixed(2);
 }
 
+const GROUPED_AMOUNT_PATTERNS = [
+  { pattern: /^(?:\d+|[1-9]\d{0,2}(?:,\d{3})+)(?:\.\d{0,2})?$/, group: ',' },
+  { pattern: /^(?:\d+|[1-9]\d{0,2}(?:\.\d{3})+)(?:,\d{0,2})?$/, group: '.' },
+];
+
+/**
+ * Parses a typed amount in English ("25,000.00") or Norwegian ("25.000,00" or "25 000,00")
+ * notation. A separator followed by three digits groups thousands, so "25.000" is 25000.
+ */
+export function parseMajorAmount(raw: string): number {
+  const compact = raw.replace(/\s/g, '');
+  if (!compact) {
+    throw new Error('Amount is required.');
+  }
+  const match = GROUPED_AMOUNT_PATTERNS.find(({ pattern }) =>
+    pattern.test(compact),
+  );
+  if (!match) {
+    throw new Error('Enter a valid non-negative amount.');
+  }
+  return Number(compact.replaceAll(match.group, '').replace(',', '.'));
+}
+
 export function parseMajorAmountToMinor(
   raw: string,
   currency: string,
 ): number {
-  const normalized = raw.trim().replace(',', '.');
-  if (!normalized) {
-    throw new Error('Amount is required.');
-  }
-  const value = Number(normalized);
-  if (!Number.isFinite(value) || value < 0) {
-    throw new Error('Enter a valid non-negative amount.');
-  }
-  return Math.round(value * getCurrencyDivisor(currency));
+  return Math.round(parseMajorAmount(raw) * getCurrencyDivisor(currency));
 }
 
 /**

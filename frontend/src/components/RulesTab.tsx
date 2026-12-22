@@ -31,7 +31,11 @@ import {
   CategoryIcon,
   inferCategoryIconKey,
 } from '../lib/categoryIcons';
-import { formatRuleConditionChips, getErrorMessage } from '../lib/format';
+import {
+  formatRuleConditionChips,
+  getErrorMessage,
+  parseMajorAmount,
+} from '../lib/format';
 import { Modal } from './Modal';
 import {
   CategorySelect,
@@ -209,13 +213,8 @@ function ruleToFormState(rule: CategorizationRule): RuleFormState {
 }
 
 function parseMajorToMinor(raw: string): number | null {
-  const trimmed = raw.trim().replace(',', '.');
-  if (!trimmed) return null;
-  const num = Number(trimmed);
-  if (!Number.isFinite(num)) {
-    throw new Error(`Invalid amount "${raw}"`);
-  }
-  return Math.round(num * 100);
+  if (!raw.trim()) return null;
+  return Math.round(parseMajorAmount(raw) * 100);
 }
 
 function buildConditionsFromForm(form: RuleFormState): RuleConditions {
