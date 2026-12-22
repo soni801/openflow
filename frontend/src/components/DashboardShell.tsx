@@ -1,4 +1,9 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  type QueryClient,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import {
   AlertCircle,
   ArrowLeft,
@@ -31,6 +36,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ApiError,
   type AuthUserResponse,
   api,
   getActiveWorkspaceOwnerId,
@@ -85,6 +91,13 @@ const WORKSPACE_QUERY_KEYS = [
   'analytics',
   'audit-logs',
 ] as const;
+
+/** Drops cached data from the previous workspace, so it is never shown under the new one. */
+function resetWorkspaceQueries(queryClient: QueryClient) {
+  for (const key of WORKSPACE_QUERY_KEYS) {
+    void queryClient.resetQueries({ queryKey: [key] });
+  }
+}
 
 // Only fixed messages are shown: the code comes from the URL, so free text would let a
 // crafted link make the app display arbitrary content.
@@ -202,9 +215,7 @@ export function DashboardShell({
     ) {
       setActiveWorkspaceOwnerId(null);
       setWorkspaceOwnerId(null);
-      for (const key of WORKSPACE_QUERY_KEYS) {
-        void queryClient.invalidateQueries({ queryKey: [key] });
-      }
+      resetWorkspaceQueries(queryClient);
     }
   }, [workspaceOwnerId, sharesQuery.isSuccess, sharedWithMe, queryClient]);
 
@@ -240,9 +251,7 @@ export function DashboardShell({
     if (nextOwnerId && (activeTab === 'settings' || activeTab === 'admin')) {
       setActiveTab('overview');
     }
-    for (const key of WORKSPACE_QUERY_KEYS) {
-      void queryClient.invalidateQueries({ queryKey: [key] });
-    }
+    resetWorkspaceQueries(queryClient);
   }
 
   const resendMutation = useMutation({
@@ -302,8 +311,18 @@ export function DashboardShell({
   }, [userMenuOpen, workspaceMenuOpen]);
 
   const logoutMutation = useMutation({
-    mutationFn: api.logout,
-    onSettled: () => {
+    // Fail right away when offline instead of waiting silently for a connection
+    networkMode: 'always',
+    mutationFn: async () => {
+      try {
+        await api.logout();
+      } catch (error) {
+        // The session is already gone, so the user is signed out
+        if (error instanceof ApiError && error.status === 401) return;
+        throw error;
+      }
+    },
+    onSuccess: () => {
       setActiveWorkspaceOwnerId(null);
       if (typeof window !== 'undefined' && 'caches' in window) {
         void window.caches.delete('openflow-api-read-v1');
@@ -717,6 +736,21 @@ export function DashboardShell({
             <span>
               Offline mode: showing cached read-only data. Edits and sync
               require a connection.
+            </span>
+          </div>
+        </div>
+      )}
+
+      {logoutMutation.isError && (
+        <div
+          role="alert"
+          className="border-b border-rose-500/30 bg-rose-500/10 px-5 py-2.5 text-xs text-rose-200 sm:px-8"
+        >
+          <div className="mx-auto flex max-w-7xl items-center gap-2">
+            <AlertCircle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+            <span>
+              Sign out failed and you are still signed in. Check your
+              connection and try again.
             </span>
           </div>
         </div>

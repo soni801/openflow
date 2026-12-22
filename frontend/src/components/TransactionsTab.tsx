@@ -39,6 +39,7 @@ import {
   type UpdateTransactionRequest,
   type UpdateTransactionResponse,
   api,
+  getActiveWorkspaceOwnerId,
 } from '../lib/api';
 import { CategoryIcon } from '../lib/categoryIcons';
 import { Collapsible } from './Collapsible';
@@ -1188,11 +1189,14 @@ export function TransactionsTab({ canWrite = true }: { canWrite?: boolean }) {
     setProposalError(null);
     setIsApprovingAll(true);
     const snapshot = [...pendingProposals];
+    const workspaceOwnerId = getActiveWorkspaceOwnerId();
     let createdCount = 0;
     let totalMatched = 0;
 
     try {
       for (const item of snapshot) {
+        // Requests go to the active workspace, so stop if the user has switched
+        if (getActiveWorkspaceOwnerId() !== workspaceOwnerId) break;
         const response = await api.createRule({
           name: item.proposal.suggested_name,
           conditions: item.proposal.conditions,
