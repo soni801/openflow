@@ -162,6 +162,7 @@ export function SelectDropdown({
     onChange(nextValue);
     setOpen(false);
     setSearch('');
+    triggerRef.current?.focus();
   }
 
   function handleKeyDown(event: ReactKeyboardEvent) {

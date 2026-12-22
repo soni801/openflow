@@ -14,7 +14,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { type FormEvent, useEffect, useMemo, useState } from 'react';
+import { type FormEvent, useMemo, useState } from 'react';
 import {
   type CategorizationRule,
   type CategorizationRunSummary,
@@ -681,17 +681,6 @@ export function RulesTab({ canWrite = true }: { canWrite?: boolean }) {
       payload,
     });
   }
-
-  useEffect(() => {
-    if (!editingCategory) return;
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape') {
-        closeEditCategoryModal();
-      }
-    }
-    document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
-  }, [editingCategory]);
 
   const ruleCategoryOptions = useMemo<CategoryItem[]>(() => {
     if (!editingRuleId) return activeCategories;

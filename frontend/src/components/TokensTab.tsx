@@ -13,7 +13,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { type FormEvent, useEffect, useState } from 'react';
+import { type FormEvent, useState } from 'react';
 import {
   type ApiTokenSummary,
   type CreateApiTokenResponse,
@@ -134,17 +134,6 @@ export function TokensTab() {
       void queryClient.invalidateQueries({ queryKey: ['tokens'] });
     },
   });
-
-  useEffect(() => {
-    if (!isCreateOpen) return;
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape' && !createMutation.isPending) {
-        setIsCreateOpen(false);
-      }
-    }
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isCreateOpen, createMutation.isPending]);
 
   function resetForm() {
     setTokenName('');
