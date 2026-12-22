@@ -298,9 +298,10 @@ export function SecurityTab({
       setPasswordError(null);
       setPasswordSuccess(
         revokeOthersOnPasswordChange
-          ? 'Password updated and other active sessions signed out.'
-          : 'Password updated successfully.',
+          ? 'Password updated, other active sessions signed out, and API tokens revoked.'
+          : 'Password updated and API tokens revoked.',
       );
+      void queryClient.invalidateQueries({ queryKey: ['tokens'] });
       invalidateSecurityQueries();
     },
     onError: (error) => {
@@ -1134,6 +1135,9 @@ export function SecurityTab({
             />
             <span>Sign out all other devices</span>
           </label>
+          <p className="text-xs text-slate-400">
+            Changing your password also revokes all your API tokens.
+          </p>
 
           <button
             type="submit"

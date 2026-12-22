@@ -265,6 +265,15 @@ pub async fn change_password(
         0
     };
 
+    // API tokens may have been created by whoever knew the old password
+    let revoked_tokens = sqlx::query(
+        "UPDATE api_tokens SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL",
+    )
+    .bind(auth.user_id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+
     sqlx::query(
         r#"
         INSERT INTO audit_logs (user_id, actor_type, actor_id, action, entity_type, entity_id, diff)
@@ -272,7 +281,10 @@ pub async fn change_password(
         "#,
     )
     .bind(auth.user_id)
-    .bind(serde_json::json!({ "revoked_other_sessions": revoked_others }))
+    .bind(serde_json::json!({
+        "revoked_other_sessions": revoked_others,
+        "revoked_api_tokens": revoked_tokens,
+    }))
     .execute(&mut *tx)
     .await?;
 
