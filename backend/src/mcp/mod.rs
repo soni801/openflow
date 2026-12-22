@@ -25,6 +25,7 @@ use rmcp::{
         StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
     },
 };
+use url::Url;
 
 use crate::{
     auth::{ActorType, AppState, AuthContext, authenticate_bearer_token},
@@ -156,12 +157,28 @@ async fn mcp_auth_middleware(
     }
 }
 
+/// Hosts accepted by the MCP transport's DNS rebinding check: loopback and the public address.
+fn allowed_hosts(public_base_url: &str) -> Vec<String> {
+    let mut hosts = vec![
+        "localhost".to_string(),
+        "127.0.0.1".to_string(),
+        "::1".to_string(),
+    ];
+    if let Ok(url) = Url::parse(public_base_url.trim())
+        && let Some(host) = url.host_str()
+    {
+        hosts.push(host.to_string());
+    }
+    hosts
+}
+
 pub fn build_mcp_router(state: AppState) -> Router {
     let service_state = state.clone();
     let mcp_service = StreamableHttpService::new(
         move || Ok(OpenFlowMcpServer::new(service_state.clone())),
         Arc::new(LocalSessionManager::default()),
-        StreamableHttpServerConfig::default(),
+        StreamableHttpServerConfig::default()
+            .with_allowed_hosts(allowed_hosts(&state.config.public_base_url)),
     );
 
     Router::new()
@@ -174,7 +191,7 @@ mod tests {
     use rmcp::model::ErrorCode;
     use uuid::Uuid;
 
-    use super::map_app_error;
+    use super::{allowed_hosts, map_app_error};
     use crate::{
         auth::{ActorType, AuthContext, WorkspacePermission},
         error::AppError,
@@ -226,5 +243,12 @@ mod tests {
         let db_err = map_app_error(AppError::Database(sqlx::Error::RowNotFound));
         assert_eq!(db_err.code, ErrorCode::INTERNAL_ERROR);
         assert!(!db_err.message.contains("RowNotFound"));
+    }
+
+    #[test]
+    fn mcp_accepts_loopback_and_the_public_host() {
+        let hosts = allowed_hosts("https://openflow.example.com:8443/");
+        assert!(hosts.contains(&"localhost".to_string()));
+        assert!(hosts.contains(&"openflow.example.com".to_string()));
     }
 }
