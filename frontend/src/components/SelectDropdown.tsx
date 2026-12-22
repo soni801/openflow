@@ -343,6 +343,23 @@ export function SelectDropdown({
   );
 }
 
+/** Leaves out expense categories for income and the other way around, but keeps the current one. */
+export function categoriesForKind(
+  categories: CategoryItem[],
+  transactionKind: string,
+  currentCategoryId: string | null,
+): CategoryItem[] {
+  const excludedKind =
+    transactionKind === 'income'
+      ? 'expense'
+      : transactionKind === 'expense'
+        ? 'income'
+        : null;
+  return categories.filter(
+    (cat) => cat.kind !== excludedKind || cat.id === currentCategoryId,
+  );
+}
+
 interface CategorySelectProps {
   categories: CategoryItem[];
   value: string;

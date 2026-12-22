@@ -55,6 +55,7 @@ import {
   parseMajorAmountToMinor,
 } from '../lib/format';
 import {
+  categoriesForKind,
   CategorySelect,
   SelectDropdown,
   type SelectOption,
@@ -732,7 +733,11 @@ function TransactionDetailModal({
                     </label>
                     <CategorySelect
                       id="tx-detail-category"
-                      categories={categoryOptions}
+                      categories={categoriesForKind(
+                        categoryOptions,
+                        kind,
+                        categoryId,
+                      )}
                       value={categoryId}
                       disabled={!canWrite}
                       onChange={(nextId) => {
@@ -757,6 +762,14 @@ function TransactionDetailModal({
                       disabled={!canWrite}
                       onChange={(nextKind) => {
                         setKind(nextKind);
+                        // Clear a category that does not fit the new kind
+                        if (
+                          !categoriesForKind(categoryOptions, nextKind, null).some(
+                            (cat) => cat.id === categoryId,
+                          )
+                        ) {
+                          setCategoryId('');
+                        }
                         setSaveNotice(null);
                       }}
                       options={EDITABLE_KIND_OPTIONS}
@@ -1386,7 +1399,11 @@ export function TransactionsTab({ canWrite = true }: { canWrite?: boolean }) {
         {canWrite && (
           <div className="flex items-center gap-1.5">
             <CategorySelect
-              categories={rowCategories}
+              categories={categoriesForKind(
+                rowCategories,
+                tx.kind,
+                tx.category_id,
+              )}
               value={tx.category_id ?? ''}
               disabled={isRowUpdating}
               compact

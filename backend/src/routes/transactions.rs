@@ -381,6 +381,14 @@ struct UnlockedPeerRow {
     mcc: Option<String>,
 }
 
+/// Income and expense must not be mixed. Transfers and ignored transactions accept any category.
+fn category_fits_transaction(category_kind: &str, transaction_kind: &str) -> bool {
+    !matches!(
+        (category_kind, transaction_kind),
+        ("income", "expense") | ("expense", "income")
+    )
+}
+
 #[utoipa::path(
     patch,
     path = "/api/v1/transactions/{id}",
@@ -461,20 +469,6 @@ pub async fn apply_transaction_update(
     .await?
     .ok_or_else(|| AppError::NotFound("Transaction not found.".to_string()))?;
 
-    if let Some(cat_id) = req.category_id {
-        let owns_cat: Option<Uuid> =
-            sqlx::query_scalar("SELECT id FROM categories WHERE id = $1 AND user_id = $2")
-                .bind(cat_id)
-                .bind(auth.user_id)
-                .fetch_optional(&mut *db_tx)
-                .await?;
-        if owns_cat.is_none() {
-            return Err(AppError::BadRequest(
-                "Selected category was not found.".to_string(),
-            ));
-        }
-    }
-
     let next_category_id = if req.clear_category {
         None
     } else if req.category_id.is_some() {
@@ -487,6 +481,24 @@ pub async fn apply_transaction_update(
     let category_changed = next_category_id != existing.category_id;
     let kind_changed = next_kind != existing.kind;
     let classification_changed = category_changed || kind_changed || req.clear_category;
+
+    if let Some(category_id) = next_category_id {
+        let category_kind: String =
+            sqlx::query_scalar("SELECT kind FROM categories WHERE id = $1 AND user_id = $2")
+                .bind(category_id)
+                .bind(auth.user_id)
+                .fetch_optional(&mut *db_tx)
+                .await?
+                .ok_or_else(|| {
+                    AppError::BadRequest("Selected category was not found.".to_string())
+                })?;
+        // Transactions that already have a mismatch can still be edited in other ways
+        if classification_changed && !category_fits_transaction(&category_kind, &next_kind) {
+            return Err(AppError::BadRequest(format!(
+                "An {category_kind} category cannot be used on an {next_kind} transaction."
+            )));
+        }
+    }
 
     let next_locked = if let Some(explicit_lock) = req.is_category_locked {
         explicit_lock

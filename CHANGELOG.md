@@ -24,6 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Fairer Averages**: Average income and financial health now only use completed budget cycles with transaction history.
 - **Budget Edits Stay Put**: Unsaved bucket changes are no longer lost, and an income override can no longer be saved to the wrong cycle.
 - **Rules Without a Category**: Rules left behind by a deleted category are now switched off instead of blocking other rules.
+- **Categories Match the Transaction**: Expense categories can no longer be chosen for income, or income categories for expenses.
 - **Thousands Separators**: Amounts typed with thousands separators are now read correctly.
 - **Expired Sessions and Shared Workspaces**: An expired session now returns you to sign-in, and a shared workspace is no longer shown as your own while it loads.
 - **Keyboard Use**: Dialogs keep keyboard focus, and transactions can be opened with Enter.
