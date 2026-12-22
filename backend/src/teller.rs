@@ -403,8 +403,9 @@ pub fn normalize_transactions(
         *n += 1;
 
         out.push(NormalizedTransaction {
+            // Unique within the account, so it identifies the transaction in later fetches
+            entry_reference: Some(id.clone()),
             external_transaction_id: Some(id),
-            entry_reference: None,
             fingerprint_hash,
             status,
             booking_date,
@@ -461,6 +462,7 @@ mod tests {
         let credit = normalize_transactions(Uuid::nil(), "USD", true, &txs);
         assert_eq!(credit[0].amount_minor, -4247);
         assert_eq!(credit[0].kind, "expense");
+        assert_eq!(credit[0].entry_reference.as_deref(), Some("txn_1"));
         assert_eq!(credit[0].merchant_raw.as_deref(), Some("ATM"));
         assert_eq!(credit[1].amount_minor, 10000);
         assert_eq!(credit[1].status, "pending");

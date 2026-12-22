@@ -1727,15 +1727,31 @@ async fn remove_stale_pending(
     Ok(())
 }
 
-/// Closes bank sessions the user no longer needs. Runs in the background: disconnecting must work
+#[derive(sqlx::FromRow)]
+pub struct StoredBankSession {
+    pub provider: String,
+    pub session_id_encrypted: String,
+}
+
+/// Other providers store their own credentials in the same column, and those must never be sent
+/// to Enable Banking.
+fn enable_banking_sessions(sessions: Vec<StoredBankSession>) -> Vec<String> {
+    sessions
+        .into_iter()
+        .filter(|s| s.provider == "enable_banking")
+        .map(|s| s.session_id_encrypted)
+        .collect()
+}
+
+/// Closes Enable Banking sessions the user no longer needs. Runs in the background: disconnecting must work
 /// even when the provider is unavailable, and an unclosed consent still expires on its own.
-pub fn close_bank_sessions(state: &AppState, user_id: Uuid, encrypted_sessions: Vec<String>) {
+pub fn close_bank_sessions(state: &AppState, user_id: Uuid, sessions: Vec<StoredBankSession>) {
     let Some(client) = state.enable_banking.clone() else {
         return;
     };
     let encryption_key = state.config.encryption_key;
     tokio::spawn(async move {
-        for encrypted in encrypted_sessions {
+        for encrypted in enable_banking_sessions(sessions) {
             let result = match decrypt_secret(
                 &encryption_key,
                 SecretPurpose::BankSession,
@@ -1849,6 +1865,17 @@ mod tests {
         ];
 
         assert_eq!(find_matching_pending_candidate(&incoming, &candidates), None);
+    }
+
+    #[test]
+    fn only_enable_banking_sessions_are_closed_at_enable_banking() {
+        let sessions = ["simplefin", "enable_banking", "teller"]
+            .map(|provider| StoredBankSession {
+                provider: provider.to_string(),
+                session_id_encrypted: format!("{provider}-secret"),
+            })
+            .into();
+        assert_eq!(enable_banking_sessions(sessions), ["enable_banking-secret"]);
     }
 
     #[test]

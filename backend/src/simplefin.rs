@@ -379,8 +379,9 @@ pub fn normalize_transactions(account_id: Uuid, currency: &str, raw_items: &[Val
         *n += 1;
 
         out.push(NormalizedTransaction {
+            // Unique within the account, so it identifies the transaction in later fetches
+            entry_reference: Some(id.clone()),
             external_transaction_id: Some(id),
-            entry_reference: None,
             fingerprint_hash,
             status,
             booking_date,
@@ -437,6 +438,7 @@ mod tests {
         assert_eq!(txs.len(), 3);
         assert_eq!(txs[0].amount_minor, -1234);
         assert_eq!(txs[0].status, "booked");
+        assert_eq!(txs[0].entry_reference.as_deref(), Some("T1"));
         assert_eq!(txs[0].merchant_raw.as_deref(), Some("Starbucks"));
         assert_eq!(txs[0].external_transaction_id.as_deref(), Some("T1"));
         assert_eq!(txs[1].status, "pending");
