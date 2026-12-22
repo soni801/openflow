@@ -1874,8 +1874,14 @@ export function TransactionsTab({ canWrite = true }: { canWrite?: boolean }) {
                     return (
                       <tr
                         key={tx.id}
+                        tabIndex={0}
                         onClick={() => setSelectedTxId(tx.id)}
-                        className="cursor-pointer transition hover:bg-slate-800/45"
+                        onKeyDown={(e) => {
+                          if (e.target === e.currentTarget && e.key === 'Enter') {
+                            setSelectedTxId(tx.id);
+                          }
+                        }}
+                        className="cursor-pointer transition hover:bg-slate-800/45 focus-visible:bg-slate-800/45 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-emerald-500/60"
                       >
                         <td className="whitespace-nowrap px-4 py-3 font-mono text-xs text-slate-300">
                           {formatDate(tx.booking_date)}
@@ -1977,6 +1983,7 @@ export function TransactionsTab({ canWrite = true }: { canWrite?: boolean }) {
                     tabIndex={0}
                     onClick={() => setSelectedTxId(tx.id)}
                     onKeyDown={(e) => {
+                      if (e.target !== e.currentTarget) return;
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
                         setSelectedTxId(tx.id);

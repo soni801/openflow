@@ -5,7 +5,12 @@ import { AuthView } from './components/AuthView';
 import { DashboardShell } from './components/DashboardShell';
 import { PrivacyPolicyPage } from './components/PrivacyPolicy';
 import { TermsOfServicePage } from './components/TermsOfService';
-import { ApiError, type AuthUserResponse, api } from './lib/api';
+import {
+  ApiError,
+  type AuthUserResponse,
+  api,
+  setActiveWorkspaceOwnerId,
+} from './lib/api';
 import { getErrorMessage } from './lib/format';
 
 interface InitialEmailTokens {
@@ -108,6 +113,16 @@ export function App() {
   });
 
   const user = meQuery.data;
+
+  // The session can also end without Sign Out, so never leave data behind for the next user
+  const isSignedOut = user === null;
+  useEffect(() => {
+    if (!isSignedOut) return;
+    setActiveWorkspaceOwnerId(null);
+    queryClient.removeQueries({
+      predicate: (query) => query.queryKey[0] !== 'auth',
+    });
+  }, [isSignedOut, queryClient]);
 
   useEffect(() => {
     if (!user || !verifyToken) return;

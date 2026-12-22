@@ -228,8 +228,10 @@ export function DashboardShell({
   const effectiveTab: NavTab =
     activeTab === 'admin' && !user.is_admin ? 'overview' : activeTab;
 
-  const isOwner = !activeShare;
-  const canWrite = isOwner || activeShare.permission === 'write';
+  const isOwner = workspaceOwnerId === null;
+  // Until the share is loaded there is no telling whose data this is or what the user may change
+  const isWorkspaceUnresolved = !isOwner && !activeShare;
+  const canWrite = isOwner || activeShare?.permission === 'write';
   const effectiveUser = useMemo<AuthUserResponse>(
     () =>
       activeShare
@@ -404,7 +406,11 @@ export function DashboardShell({
                     </span>
                   )}
                   <span className="hidden max-w-28 truncate font-medium sm:inline">
-                    {activeShare ? activeShare.owner_display_name : 'My Finances'}
+                    {activeShare
+                      ? activeShare.owner_display_name
+                      : isOwner
+                        ? 'My Finances'
+                        : 'Shared workspace'}
                   </span>
                   <ChevronDown
                     className={`h-3.5 w-3.5 text-slate-400 transition-transform ${
@@ -821,53 +827,88 @@ export function DashboardShell({
       )}
 
       <main className="mx-auto w-full max-w-7xl flex-1 px-5 py-7 sm:px-8 sm:py-10">
-        <div
-          key={`${effectiveTab}:${workspaceOwnerId ?? 'self'}`}
-          className="animate-tab-enter"
-        >
-          {effectiveTab === 'overview' && (
-            <OverviewTab
-              user={effectiveUser}
-              onNavigateToBudget={() => setActiveTab('budget')}
-              onNavigateToTransactions={() => setActiveTab('transactions')}
-              onNavigateToBanking={() => setActiveTab('banking')}
-              onNavigateToHealth={() => setActiveTab('health')}
-            />
-          )}
-          {effectiveTab === 'budget' && <BudgetTab canWrite={canWrite} />}
-          {effectiveTab === 'banking' && (
-            <BankingTab
-              initialBanner={bankingBanner}
-              onDismissInitialBanner={() => setBankingBanner(null)}
-              canWrite={canWrite}
-              isOwner={isOwner}
-            />
-          )}
-          {effectiveTab === 'transactions' && (
-            <TransactionsTab canWrite={canWrite} />
-          )}
-          {effectiveTab === 'rules' && <RulesTab canWrite={canWrite} />}
-          {effectiveTab === 'health' && <HealthTab />}
-          {effectiveTab === 'settings' && (
-            <SettingsTab
-              user={user}
-              onSelectWorkspace={(ownerId) => {
-                switchWorkspace(ownerId);
-                setActiveTab('overview');
-              }}
-              onSignedOut={() => {
-                setActiveWorkspaceOwnerId(null);
-                if (typeof window !== 'undefined' && 'caches' in window) {
-                  void window.caches.delete('openflow-api-read-v1');
-                }
-                onSignedOut();
-              }}
-            />
-          )}
-          {effectiveTab === 'admin' && user.is_admin && (
-            <AdminTab currentUserEmail={user.email} />
-          )}
-        </div>
+        {isWorkspaceUnresolved ? (
+          <div
+            role="status"
+            className="flex flex-col items-center gap-4 py-16 text-center text-sm text-slate-300"
+          >
+            {sharesQuery.isError ? (
+              <>
+                <span>The shared workspace could not be loaded.</span>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void sharesQuery.refetch()}
+                    disabled={sharesQuery.isFetching}
+                    className="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-60"
+                  >
+                    Try again
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => switchWorkspace(null)}
+                    className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-800"
+                  >
+                    Back to my finances
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <Loader2 className="h-5 w-5 animate-spin text-emerald-400" />
+                <span>Loading shared workspace…</span>
+              </>
+            )}
+          </div>
+        ) : (
+          <div
+            key={`${effectiveTab}:${workspaceOwnerId ?? 'self'}`}
+            className="animate-tab-enter"
+          >
+            {effectiveTab === 'overview' && (
+              <OverviewTab
+                user={effectiveUser}
+                onNavigateToBudget={() => setActiveTab('budget')}
+                onNavigateToTransactions={() => setActiveTab('transactions')}
+                onNavigateToBanking={() => setActiveTab('banking')}
+                onNavigateToHealth={() => setActiveTab('health')}
+              />
+            )}
+            {effectiveTab === 'budget' && <BudgetTab canWrite={canWrite} />}
+            {effectiveTab === 'banking' && (
+              <BankingTab
+                initialBanner={bankingBanner}
+                onDismissInitialBanner={() => setBankingBanner(null)}
+                canWrite={canWrite}
+                isOwner={isOwner}
+              />
+            )}
+            {effectiveTab === 'transactions' && (
+              <TransactionsTab canWrite={canWrite} />
+            )}
+            {effectiveTab === 'rules' && <RulesTab canWrite={canWrite} />}
+            {effectiveTab === 'health' && <HealthTab />}
+            {effectiveTab === 'settings' && (
+              <SettingsTab
+                user={user}
+                onSelectWorkspace={(ownerId) => {
+                  switchWorkspace(ownerId);
+                  setActiveTab('overview');
+                }}
+                onSignedOut={() => {
+                  setActiveWorkspaceOwnerId(null);
+                  if (typeof window !== 'undefined' && 'caches' in window) {
+                    void window.caches.delete('openflow-api-read-v1');
+                  }
+                  onSignedOut();
+                }}
+              />
+            )}
+            {effectiveTab === 'admin' && user.is_admin && (
+              <AdminTab currentUserEmail={user.email} />
+            )}
+          </div>
+        )}
       </main>
 
       <footer className="border-t border-slate-900 bg-slate-950/80 px-5 py-5 sm:px-8">

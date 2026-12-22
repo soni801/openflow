@@ -1,4 +1,10 @@
-import { type ReactNode, useEffect, useState } from 'react';
+import {
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import { createPortal } from 'react-dom';
 
 export interface ModalProps {
@@ -13,6 +19,8 @@ export interface ModalProps {
 }
 
 const EXIT_DURATION_MS = 200;
+const FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 function prefersReducedMotion(): boolean {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
@@ -33,6 +41,7 @@ export function Modal({
 }: ModalProps) {
   const [rendered, setRendered] = useState(open);
   const [isClosing, setIsClosing] = useState(false);
+  const panelRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (open) {
@@ -61,13 +70,51 @@ export function Modal({
   useEffect(() => {
     if (!open || closeDisabled) return;
     function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape') {
+      // A control inside the dialog, such as an open dropdown, may already have used the key
+      if (event.key === 'Escape' && !event.defaultPrevented) {
         onClose();
       }
     }
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [open, closeDisabled, onClose]);
+
+  // Move focus into the dialog, and back to where it was when the dialog closes
+  useEffect(() => {
+    const panel = panelRef.current;
+    if (!open || !panel) return;
+    const previouslyFocused = document.activeElement;
+    if (!panel.contains(previouslyFocused)) {
+      panel.focus();
+    }
+    return () => {
+      if (previouslyFocused instanceof HTMLElement) {
+        previouslyFocused.focus();
+      }
+    };
+  }, [open, rendered]);
+
+  function keepFocusInside(event: ReactKeyboardEvent<HTMLDivElement>) {
+    if (event.key !== 'Tab') return;
+    const focusable = Array.from(
+      event.currentTarget.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+    ).filter((element) => element.offsetParent !== null);
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (!first || !last) {
+      event.preventDefault();
+      return;
+    }
+
+    const active = document.activeElement;
+    if (event.shiftKey && (active === first || active === event.currentTarget)) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && active === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
 
   if (!rendered || typeof document === 'undefined') {
     return null;
@@ -89,11 +136,14 @@ export function Modal({
       }}
     >
       <div
+        ref={panelRef}
         role="dialog"
+        tabIndex={-1}
+        onKeyDown={keepFocusInside}
         aria-modal="true"
         aria-labelledby={labelledBy}
         onClick={(e) => e.stopPropagation()}
-        className={`${isClosing ? 'animate-modal-exit' : 'animate-modal-enter'} ${panelClassName}`.trim()}
+        className={`focus:outline-none ${isClosing ? 'animate-modal-exit' : 'animate-modal-enter'} ${panelClassName}`.trim()}
       >
         {children}
       </div>
