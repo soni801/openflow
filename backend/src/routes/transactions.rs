@@ -12,7 +12,7 @@ use crate::{
     auth::{AppState, AuthContext},
     error::AppError,
     services::categorization::{
-        CategorizableTx, RuleProposal, build_rule_proposal, rule_matches,
+        CategorizableTx, RuleProposal, build_rule_proposal, release_transfer_partners, rule_matches,
     },
 };
 
@@ -531,14 +531,8 @@ pub async fn apply_transaction_update(
     }
 
     let clear_transfer_pair = existing.transfer_pair_id.is_some() && next_kind != "transfer";
-    if clear_transfer_pair && let Some(peer_id) = existing.transfer_pair_id {
-        sqlx::query(
-            "UPDATE transactions SET transfer_pair_id = NULL, updated_at = now() WHERE id = $1 AND user_id = $2",
-        )
-        .bind(peer_id)
-        .bind(auth.user_id)
-        .execute(&mut *db_tx)
-        .await?;
+    if clear_transfer_pair {
+        release_transfer_partners(&mut db_tx, auth.user_id, &[id]).await?;
     }
 
     sqlx::query(

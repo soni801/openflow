@@ -6,7 +6,7 @@ use std::{
 use chrono::NaiveDate;
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -566,23 +566,37 @@ fn contains_transfer_hint(merchant_raw: Option<&str>, remittance: Option<&str>) 
     TRANSFER_HINTS.iter().any(|hint| combined.contains(hint))
 }
 
-fn matches_account_identifier(counterparty: Option<&str>, acc: &AccountMeta) -> bool {
-    let Some(cp) = counterparty.map(|s| s.replace(' ', "").to_ascii_uppercase()) else {
-        return false;
-    };
-    if cp.is_empty() {
+/// Compares two account numbers, treating an IBAN and its domestic part (BBAN) as equal.
+fn is_same_account_number(a: &str, b: &str) -> bool {
+    fn domestic_part(number: &str) -> &str {
+        let is_iban = number.len() > 4 && number.bytes().take(2).all(|c| c.is_ascii_alphabetic());
+        if is_iban { number.get(4..).unwrap_or(number) } else { number }
+    }
+
+    let a = a.replace(' ', "").to_ascii_uppercase();
+    let b = b.replace(' ', "").to_ascii_uppercase();
+    if a.is_empty() || b.is_empty() {
         return false;
     }
-    acc.iban
-        .as_deref()
-        .is_some_and(|i| i.replace(' ', "").eq_ignore_ascii_case(&cp))
-        || acc
-            .bban
-            .as_deref()
-            .is_some_and(|b| b.replace(' ', "").eq_ignore_ascii_case(&cp))
+    a == b || domestic_part(&a) == b || a == domestic_part(&b)
+}
+
+/// Whether a transaction's counterparty is `acc`, or `None` when either side is unknown.
+fn counterparty_is_account(counterparty: Option<&str>, acc: &AccountMeta) -> Option<bool> {
+    let counterparty = counterparty.filter(|c| !c.trim().is_empty())?;
+    let mut numbers = [acc.iban.as_deref(), acc.bban.as_deref()]
+        .into_iter()
+        .flatten()
+        .peekable();
+    numbers.peek()?;
+    Some(numbers.any(|number| is_same_account_number(counterparty, number)))
 }
 
 /// Detects internal account transfers and credit card monthly bill payoffs without double-counting.
+///
+/// Matching amounts and dates are not enough, since unrelated payments often share both. A pair
+/// also needs a matching account number, account types that imply a transfer, or a transfer text
+/// that no known counterparty contradicts.
 pub fn detect_transfer_pairs(
     txs: &[TransferCandidate],
     accounts: &HashMap<Uuid, AccountMeta>,
@@ -627,29 +641,42 @@ pub fn detect_transfer_pairs(
                 continue;
             };
 
-            let mut score: i32 = 10 - (days_apart as i32 * 5);
+            let counterparty_matches = [
+                counterparty_is_account(out_tx.counterparty_iban.as_deref(), in_acc),
+                counterparty_is_account(in_tx.counterparty_iban.as_deref(), out_acc),
+            ];
+            let is_confirmed = counterparty_matches.contains(&Some(true));
+            let is_contradicted = !is_confirmed && counterparty_matches.contains(&Some(false));
 
-            if matches_account_identifier(out_tx.counterparty_iban.as_deref(), in_acc)
-                || matches_account_identifier(in_tx.counterparty_iban.as_deref(), out_acc)
-            {
-                score += 100;
-            }
-
-            let is_cc_payoff = (out_acc.account_type != "credit_card"
-                && in_acc.account_type == "credit_card")
-                || (out_acc.account_type == "credit_card"
-                    && in_acc.account_type != "credit_card");
-            if is_cc_payoff {
-                score += 40;
-            }
-
-            if contains_transfer_hint(
+            let is_card_payoff =
+                out_acc.account_type != "credit_card" && in_acc.account_type == "credit_card";
+            let involves_savings =
+                out_acc.account_type == "savings" || in_acc.account_type == "savings";
+            let has_hint = contains_transfer_hint(
                 out_tx.merchant_raw.as_deref(),
                 out_tx.remittance_info.as_deref(),
             ) || contains_transfer_hint(
                 in_tx.merchant_raw.as_deref(),
                 in_tx.remittance_info.as_deref(),
-            ) {
+            );
+
+            // Card payoffs may go through the issuer's collection account, so a different
+            // counterparty does not rule them out.
+            let has_evidence = is_confirmed
+                || is_card_payoff
+                || (!is_contradicted && (involves_savings || has_hint));
+            if !has_evidence {
+                continue;
+            }
+
+            let mut score: i32 = 10 - (days_apart as i32 * 5);
+            if is_confirmed {
+                score += 100;
+            }
+            if is_card_payoff {
+                score += 40;
+            }
+            if has_hint {
                 score += 20;
             }
 
@@ -1146,6 +1173,42 @@ pub async fn apply_rule_to_existing_transactions(
         review_flagged_count: 0,
         uncategorized_count: 0,
     })
+}
+
+/// Detaches the other side of transfers whose counterpart is reclassified or removed. Unlocked
+/// partners go back to being ordinary income or expenses, ready to be categorized again.
+pub async fn release_transfer_partners(
+    conn: &mut PgConnection,
+    user_id: Uuid,
+    transaction_ids: &[Uuid],
+) -> Result<(), AppError> {
+    sqlx::query(
+        r#"
+        UPDATE transactions
+        SET transfer_pair_id = NULL,
+            kind = CASE
+                WHEN is_category_locked THEN kind
+                WHEN amount_minor < 0 THEN 'expense'
+                ELSE 'income'
+            END,
+            category_id = CASE WHEN is_category_locked THEN category_id END,
+            categorization_source = CASE
+                WHEN is_category_locked THEN categorization_source
+                ELSE 'uncategorized'
+            END,
+            categorization_confidence = CASE
+                WHEN is_category_locked THEN categorization_confidence
+            END,
+            updated_at = now()
+        WHERE user_id = $1 AND transfer_pair_id = ANY($2)
+        "#,
+    )
+    .bind(user_id)
+    .bind(transaction_ids)
+    .execute(conn)
+    .await?;
+
+    Ok(())
 }
 
 /// Runs transfer pairing, rule evaluation, and local statistical categorization for a user.
@@ -1688,6 +1751,59 @@ mod tests {
 
         let pairs = detect_transfer_pairs(&candidates, &accounts);
         assert_eq!(pairs, vec![(payoff_out, payoff_in)]);
+    }
+
+    #[test]
+    fn transfer_pairing_requires_more_than_equal_amounts() {
+        let checking_id = Uuid::new_v4();
+        let other_id = Uuid::new_v4();
+        let account = |account_type: &str, iban: &str| AccountMeta {
+            account_type: account_type.to_string(),
+            iban: Some(iban.to_string()),
+            bban: None,
+        };
+        let tx = |account_id, amount_minor, text: &str, counterparty: Option<&str>| {
+            TransferCandidate {
+                id: Uuid::new_v4(),
+                account_id,
+                booking_date: date(2026, 12, 5),
+                amount_minor,
+                base_amount_minor: amount_minor,
+                currency: "NOK".to_string(),
+                merchant_raw: Some(text.to_string()),
+                remittance_info: None,
+                counterparty_iban: counterparty.map(ToString::to_string),
+                kind: if amount_minor < 0 { "expense" } else { "income" }.to_string(),
+                transfer_pair_id: None,
+                is_category_locked: false,
+            }
+        };
+        let pair_count = |other_type: &str, out_tx: TransferCandidate, in_tx: TransferCandidate| {
+            let accounts = HashMap::from([
+                (checking_id, account("checking", "NO9386011117947")),
+                (other_id, account(other_type, "NO1122334455667")),
+            ]);
+            detect_transfer_pairs(&[out_tx, in_tx], &accounts).len()
+        };
+
+        // A card purchase and an unrelated payment from a friend, with and without a transfer text
+        let purchase = || tx(other_id, -50_000, "Elkjøp", None);
+        let friend = Some("NO5566778899001");
+        assert_eq!(pair_count("credit_card", purchase(), tx(checking_id, 50_000, "Ola", None)), 0);
+        assert_eq!(
+            pair_count("credit_card", purchase(), tx(checking_id, 50_000, "Overføring", friend)),
+            0
+        );
+
+        // A transfer to the user's own account, identified by its domestic account number
+        assert_eq!(
+            pair_count(
+                "checking",
+                tx(checking_id, -50_000, "Betaling", Some("22334455667")),
+                tx(other_id, 50_000, "Betaling", None),
+            ),
+            1
+        );
     }
 
     #[test]
