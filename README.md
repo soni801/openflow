@@ -6,7 +6,7 @@
   </p>
 
   <p>
-    <img src="https://img.shields.io/badge/version-v0.4.1-10b981?style=flat-square" alt="Version v0.4.1" />
+    <img src="https://img.shields.io/badge/version-v0.4.2-10b981?style=flat-square" alt="Version v0.4.2" />
     <img src="https://img.shields.io/badge/backend-Rust%20%2F%20Axum-f97316?style=flat-square" alt="Backend Rust / Axum" />
     <img src="https://img.shields.io/badge/frontend-React%20%2F%20TypeScript-38bdf8?style=flat-square" alt="Frontend React / TypeScript" />
     <img src="https://img.shields.io/badge/database-PostgreSQL%2017-6366f1?style=flat-square" alt="PostgreSQL 17" />
@@ -114,7 +114,7 @@ OpenFlow is designed to run behind a TLS-terminating reverse proxy (such as **Pa
 ```bash
 cp .env.example .env
 openssl rand -hex 32   # Use output for APP_ENCRYPTION_KEY
-openssl rand -base64 24 # Use output for POSTGRES_PASSWORD
+openssl rand -hex 24   # Use output for POSTGRES_PASSWORD
 ```
 
 Update `.env` with production values:

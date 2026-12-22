@@ -400,9 +400,14 @@ pub async fn export_transactions(
     .bind(query.category_id)
     .bind(query.uncategorized)
     .bind(query.needs_review)
-    .bind(MAX_EXPORT_TRANSACTIONS)
+    .bind(MAX_EXPORT_TRANSACTIONS + 1)
     .fetch_all(&state.db)
     .await?;
+    if rows.len() as i64 > MAX_EXPORT_TRANSACTIONS {
+        return Err(AppError::BadRequest(format!(
+            "The export is limited to {MAX_EXPORT_TRANSACTIONS} transactions. Choose a shorter date range."
+        )));
+    }
 
     let today = Utc::now().date_naive().format("%Y-%m-%d");
     match format {

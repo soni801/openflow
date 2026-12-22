@@ -340,7 +340,7 @@ pub async fn list_admin_audit_logs(
             al.entity_id,
             CASE
                 WHEN al.entity_type IN (
-                    'user', 'session', 'invitation', 'workspace_share',
+                    'user', 'session', 'user_invitation', 'instance_settings', 'workspace_share',
                     'api_token', 'access', 'webhook', 'bank_connection'
                 )
                 THEN al.diff
