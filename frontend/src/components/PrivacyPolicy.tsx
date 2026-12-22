@@ -88,7 +88,6 @@ export function PrivacyPolicyPage({ onBack }: PrivacyPolicyPageProps) {
     config?.privacy_third_country_transfers?.trim() || null;
   const enableBankingRole = config?.enable_banking_gdpr_role ?? 'controller';
   const emailEnabled = Boolean(config?.email_enabled);
-  const enableBankingConfigured = Boolean(config?.enable_banking_configured);
   const policyVersion = config?.privacy_policy_version?.trim() || null;
   const policyUpdatedAt = config?.privacy_policy_updated_at?.trim() || null;
   const externalPrivacyUrl = config?.privacy_policy_url?.trim() || null;
@@ -572,45 +571,30 @@ export function PrivacyPolicyPage({ onBack }: PrivacyPolicyPageProps) {
                         </td>
                       </tr>
                     )}
-                    {enableBankingConfigured && (
-                      <tr>
-                        <td className="px-3.5 py-3 font-medium text-slate-100">
-                          Enable Banking Oy
-                        </td>
-                        <td className="px-3.5 py-3">
-                          {enableBankingRole === 'processor'
-                            ? 'Data processor (operator’s own authorized account information service provider license)'
-                            : 'Independent data controller (authorized account information service provider regulated by the Finnish Financial Supervisory Authority (FIN-FSA))'}
-                        </td>
-                        <td className="px-3.5 py-3">Finland (EEA)</td>
-                        <td className="px-3.5 py-3">
-                          PSD2 retrieval of bank accounts and transactions. You
-                          accept Enable Banking&apos;s terms and{' '}
-                          <a
-                            href="https://auth.enablebanking.com/privacy"
-                            target="_blank"
-                            rel="noreferrer"
-                            className="text-emerald-300 underline decoration-emerald-500/40 underline-offset-2 hover:text-emerald-200"
-                          >
-                            privacy notice
-                          </a>{' '}
-                          before bank login.
-                        </td>
-                      </tr>
-                    )}
-                    {processors.length === 0 &&
-                      !enableBankingConfigured &&
-                      !emailEnabled && (
-                        <tr>
-                          <td
-                            colSpan={4}
-                            className="px-3.5 py-3 text-slate-400"
-                          >
-                            No external data processors are listed in this
-                            instance configuration.
-                          </td>
-                        </tr>
-                      )}
+                    <tr>
+                      <td className="px-3.5 py-3 font-medium text-slate-100">
+                        Enable Banking Oy
+                      </td>
+                      <td className="px-3.5 py-3">
+                        {enableBankingRole === 'processor'
+                          ? 'Data processor (operator’s own authorized account information service provider license)'
+                          : 'Independent data controller (authorized account information service provider regulated by the Finnish Financial Supervisory Authority (FIN-FSA))'}
+                      </td>
+                      <td className="px-3.5 py-3">Finland (EEA)</td>
+                      <td className="px-3.5 py-3">
+                        PSD2 retrieval of bank accounts and transactions. You
+                        accept Enable Banking&apos;s terms and{' '}
+                        <a
+                          href="https://auth.enablebanking.com/privacy"
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-emerald-300 underline decoration-emerald-500/40 underline-offset-2 hover:text-emerald-200"
+                        >
+                          privacy notice
+                        </a>{' '}
+                        before bank login.
+                      </td>
+                    </tr>
                   </tbody>
                 </table>
               </div>

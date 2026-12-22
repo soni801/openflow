@@ -57,10 +57,7 @@ pub struct Config {
     pub allow_registration: bool,
     pub public_base_url: String,
     pub static_dir: PathBuf,
-    pub enable_banking_app_id: Option<String>,
-    pub enable_banking_private_key_path: Option<PathBuf>,
     pub enable_banking_api_url: String,
-    pub enable_banking_sandbox: bool,
     /// Teller (US): application id (public), environment, and mTLS client certificate/key.
     pub teller_application_id: Option<String>,
     pub teller_environment: String,
@@ -173,17 +170,10 @@ impl Config {
             env::var("STATIC_DIR").unwrap_or_else(|_| "./static".to_string()),
         );
 
-        let enable_banking_app_id = optional_non_empty_env("ENABLE_BANKING_APP_ID");
-        let enable_banking_private_key_path =
-            optional_non_empty_env("ENABLE_BANKING_PRIVATE_KEY_PATH").map(PathBuf::from);
         let enable_banking_api_url = optional_non_empty_env("ENABLE_BANKING_API_URL")
             .unwrap_or_else(|| "https://api.enablebanking.com".to_string())
             .trim_end_matches('/')
             .to_string();
-        let enable_banking_sandbox = env::var("ENABLE_BANKING_SANDBOX")
-            .map(|v| v.eq_ignore_ascii_case("true") || v == "1")
-            .unwrap_or(false);
-
         let teller_application_id = optional_non_empty_env("TELLER_APPLICATION_ID");
         let teller_environment = optional_non_empty_env("TELLER_ENVIRONMENT")
             .unwrap_or_else(|| "development".to_string())
@@ -395,10 +385,7 @@ impl Config {
             allow_registration,
             public_base_url,
             static_dir,
-            enable_banking_app_id,
-            enable_banking_private_key_path,
             enable_banking_api_url,
-            enable_banking_sandbox,
             teller_application_id,
             teller_environment,
             teller_cert_path,
@@ -654,13 +641,7 @@ impl fmt::Debug for Config {
             .field("allow_registration", &self.allow_registration)
             .field("public_base_url", &self.public_base_url)
             .field("static_dir", &self.static_dir)
-            .field("enable_banking_app_id", &self.enable_banking_app_id)
-            .field(
-                "enable_banking_private_key_path",
-                &self.enable_banking_private_key_path,
-            )
             .field("enable_banking_api_url", &self.enable_banking_api_url)
-            .field("enable_banking_sandbox", &self.enable_banking_sandbox)
             .field("teller_application_id", &self.teller_application_id)
             .field("teller_environment", &self.teller_environment)
             .field("teller_cert_path", &self.teller_cert_path)
@@ -729,10 +710,7 @@ mod tests {
             allow_registration: true,
             public_base_url: "http://localhost:8080".to_string(),
             static_dir: PathBuf::from("./static"),
-            enable_banking_app_id: None,
-            enable_banking_private_key_path: None,
             enable_banking_api_url: "https://api.enablebanking.com".to_string(),
-            enable_banking_sandbox: false,
             teller_application_id: None,
             teller_environment: "development".to_string(),
             teller_cert_path: None,

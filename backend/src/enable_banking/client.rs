@@ -1,4 +1,4 @@
-use std::{collections::HashSet, fs, future::Future, time::Duration};
+use std::{collections::HashSet, future::Future, time::Duration};
 
 use chrono::{NaiveDate, Utc};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
@@ -6,10 +6,10 @@ use reqwest::{Client, Method, StatusCode};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use crate::config::Config;
+use crate::error::AppError;
 
 use super::types::{
-    AspspInfo, AspspsResponse, AuthRequest, AuthResponse, BalancesResponse, CreateSessionRequest,
+    ApplicationInfo, AspspInfo, AspspsResponse, AuthRequest, AuthResponse, BalancesResponse, CreateSessionRequest,
     EnableBankingError, PsuHeaders, SessionResponse, TransactionsPage,
 };
 
@@ -106,38 +106,20 @@ pub struct EnableBankingClient {
 }
 
 impl EnableBankingClient {
-    pub fn from_config(config: &Config) -> Result<Option<Self>, String> {
-        let (Some(app_id), Some(key_path)) = (
-            config.enable_banking_app_id.as_ref(),
-            config.enable_banking_private_key_path.as_ref(),
-        ) else {
-            return Ok(None);
-        };
-
-        let pem_bytes = fs::read(key_path).map_err(|e| {
-            format!(
-                "Failed to read Enable Banking private key at '{}': {e}",
-                key_path.display()
-            )
-        })?;
-        let encoding_key = EncodingKey::from_rsa_pem(&pem_bytes).map_err(|e| {
-            format!(
-                "Failed to parse RSA private key PEM at '{}': {e}",
-                key_path.display()
-            )
-        })?;
-
+    pub fn new(base_url: &str, app_id: &str, private_key_pem: &[u8]) -> Result<Self, AppError> {
+        let encoding_key = EncodingKey::from_rsa_pem(private_key_pem)
+            .map_err(|e| AppError::Internal(format!("Invalid Enable Banking private key: {e}")))?;
         let http = Client::builder()
             .timeout(Duration::from_secs(30))
             .build()
-            .map_err(|e| format!("Failed to initialize HTTP client: {e}"))?;
+            .map_err(|e| AppError::Internal(format!("Failed to initialize HTTP client: {e}")))?;
 
-        Ok(Some(Self {
+        Ok(Self {
             http,
-            base_url: config.enable_banking_api_url.clone(),
-            app_id: app_id.clone(),
+            base_url: base_url.to_string(),
+            app_id: app_id.to_string(),
             encoding_key,
-        }))
+        })
     }
 
     pub fn sign_jwt(&self) -> Result<String, EnableBankingError> {
@@ -246,6 +228,12 @@ impl EnableBankingClient {
             retry_after_secs: None,
             message: "Rate limit retries exhausted".to_string(),
         })
+    }
+
+    /// The application that the app ID and private key belong to.
+    pub async fn get_application(&self) -> Result<ApplicationInfo, EnableBankingError> {
+        let url = self.build_url("/application")?;
+        self.send_json::<_, ()>(Method::GET, url, None, None).await
     }
 
     /// Closes a session, which also closes the consent at the bank where the bank supports it.

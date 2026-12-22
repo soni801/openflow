@@ -3,6 +3,7 @@ pub mod analytics;
 pub mod audit_logs;
 pub mod auth;
 pub mod bank_connections;
+pub mod enable_banking_app;
 pub mod budget;
 pub mod categories;
 pub mod export;
@@ -125,6 +126,7 @@ pub fn build_router(state: AppState) -> Router {
         .routes(routes!(bank_connections::start_authorize))
         .routes(routes!(bank_connections::oauth_callback))
         .routes(routes!(bank_connections::complete_manual))
+        .routes(routes!(enable_banking_app::save, enable_banking_app::remove))
         .routes(routes!(bank_connections::connect_simplefin))
         .routes(routes!(bank_connections::connect_teller))
         .routes(routes!(bank_connections::trigger_sync))

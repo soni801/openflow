@@ -19,6 +19,7 @@ use crate::{
     error::AppError,
     services::{
         categorization::release_transfer_partners,
+        enable_banking_app::require_client,
         fx::{convert_minor_amount, get_fx_rate, refresh_fx_rates},
     },
     simplefin,
@@ -286,9 +287,7 @@ pub async fn complete_bank_session(
     consent_valid_until: DateTime<Utc>,
     auth_state: Option<&str>,
 ) -> Result<Uuid, AppError> {
-    let client = state.enable_banking.as_ref().ok_or_else(|| {
-        AppError::ServiceUnavailable("Enable Banking is not configured on this server.".to_string())
-    })?;
+    let client = require_client(state, user_id).await?;
 
     let session = client.create_session(code).await?;
     let encrypted_session = encrypt_secret(&state.config.encryption_key, SecretPurpose::BankSession, user_id, &session.session_id)?;
@@ -525,7 +524,7 @@ pub async fn sync_connection(
     .ok_or_else(|| AppError::NotFound("Bank connection not found.".to_string()))?;
 
     enum Provider<'a> {
-        EnableBanking(&'a EnableBankingClient),
+        EnableBanking(Box<EnableBankingClient>),
         Simplefin,
         Teller(&'a TellerClient),
     }
@@ -534,9 +533,7 @@ pub async fn sync_connection(
         teller::PROVIDER => Provider::Teller(state.teller.as_deref().ok_or_else(|| {
             AppError::ServiceUnavailable("Teller is not configured on this server.".to_string())
         })?),
-        _ => Provider::EnableBanking(state.enable_banking.as_deref().ok_or_else(|| {
-            AppError::ServiceUnavailable("Enable Banking is not configured on this server.".to_string())
-        })?),
+        _ => Provider::EnableBanking(Box::new(require_client(state, user_id).await?)),
     };
 
     let user_base_currency: String = sqlx::query_scalar(
@@ -563,7 +560,7 @@ pub async fn sync_connection(
     let result = match provider {
         Provider::EnableBanking(client) => execute_sync_inner(
             state,
-            client,
+            &client,
             &conn,
             user_id,
             &user_base_currency,
@@ -1745,11 +1742,15 @@ fn enable_banking_sessions(sessions: Vec<StoredBankSession>) -> Vec<String> {
 
 /// Closes Enable Banking sessions the user no longer needs. Runs in the background: disconnecting must work
 /// even when the provider is unavailable, and an unclosed consent still expires on its own.
-pub fn close_bank_sessions(state: &AppState, user_id: Uuid, sessions: Vec<StoredBankSession>) {
-    let Some(client) = state.enable_banking.clone() else {
+pub fn close_bank_sessions(
+    client: Option<EnableBankingClient>,
+    encryption_key: [u8; 32],
+    user_id: Uuid,
+    sessions: Vec<StoredBankSession>,
+) {
+    let Some(client) = client else {
         return;
     };
-    let encryption_key = state.config.encryption_key;
     tokio::spawn(async move {
         for encrypted in enable_banking_sessions(sessions) {
             let result = match decrypt_secret(

@@ -235,10 +235,7 @@ You can override the built-in templates without rebuilding the Docker image in t
 | `WEBHOOK_ALLOW_PRIVATE_IPS` | `false` | Set `true` to allow outbound webhooks to target private/LAN/loopback hosts (e.g., Home Assistant or n8n). |
 | `CORS_ALLOWED_ORIGINS` | *(empty)* | Optional comma-separated extra origins (e.g., `tauri://localhost,http://tauri.localhost`). |
 | `RUST_LOG` | `openflow=info,tower_http=info` | Tracing log filter. |
-| `ENABLE_BANKING_APP_ID` | *(empty)* | Enable Banking application ID (optional at boot; required for bank sync). |
-| `ENABLE_BANKING_PRIVATE_KEY_PATH` | *(empty)* | Path inside container to Enable Banking RSA private key (e.g., `/run/secrets/enable_banking.pem`). |
 | `ENABLE_BANKING_API_URL` | `https://api.enablebanking.com` | Enable Banking API base URL. |
-| `ENABLE_BANKING_SANDBOX` | `false` | Set `true` when using Enable Banking Sandbox ASPSPs. |
 | `TELLER_APPLICATION_ID` | *(empty)* | Teller application ID (optional; enables Teller for US banks). |
 | `TELLER_ENVIRONMENT` | `development` | `sandbox`, `development`, or `production`. |
 | `TELLER_CERT_PATH` | *(empty)* | Path inside container to the Teller client certificate (required outside `sandbox`). |
@@ -306,25 +303,13 @@ docker compose exec postgres psql -U "${POSTGRES_USER:-openflow}" -d "${POSTGRES
 
 ## Enable Banking Setup
 
-OpenFlow supports both Enable Banking **Sandbox** and **Restricted Mode** (free personal production access to Norwegian and European banks).
+Each user connects European banks with their own Enable Banking application. A free application in **Restricted Mode** only gives access to the bank accounts linked to it, so it cannot be shared between users.
 
-1. Place your Enable Banking RSA private key at `./secrets/enable_banking.pem` next to `docker-compose.yml` and uncomment the read-only volume mount in `docker-compose.yml`:
+1. Create an application in the [Enable Banking control panel](https://enablebanking.com/cp/applications) and add `${PUBLIC_BASE_URL}/api/v1/bank-connections/callback` as a redirect URL.
+2. Link your own bank accounts to the application.
+3. Open the **Banking** tab, choose **Enable Banking**, and add the application ID and private key. OpenFlow checks them with Enable Banking and stores the key encrypted.
 
-   ```yaml
-   volumes:
-     - ./secrets/enable_banking.pem:/run/secrets/enable_banking.pem:ro
-   ```
-
-2. Configure `.env`:
-
-   ```env
-   ENABLE_BANKING_APP_ID=your-application-id
-   ENABLE_BANKING_PRIVATE_KEY_PATH=/run/secrets/enable_banking.pem
-   ENABLE_BANKING_SANDBOX=false
-   PUBLIC_BASE_URL=https://your-openflow-host
-   ```
-
-3. Register `${PUBLIC_BASE_URL}/api/v1/bank-connections/callback` as a redirect URL in the Enable Banking dashboard. If you run without HTTPS/callback reachability, you can also paste the callback URL or authorization code manually in the **Banking** tab.
+If you run without HTTPS/callback reachability, you can also paste the callback URL or authorization code manually in the **Banking** tab.
 
 ## US and Canadian Banks
 

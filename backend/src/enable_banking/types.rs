@@ -60,6 +60,18 @@ impl UnauthorizedHelper for AppError {
     }
 }
 
+#[derive(Debug, Deserialize)]
+pub struct ApplicationInfo {
+    pub environment: String,
+    pub redirect_urls: Vec<String>,
+}
+
+impl ApplicationInfo {
+    pub fn is_sandbox(&self) -> bool {
+        self.environment.eq_ignore_ascii_case("sandbox")
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct AspspInfo {
     pub name: String,

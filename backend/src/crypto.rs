@@ -84,6 +84,7 @@ pub enum SecretPurpose {
     TotpSecret,
     WebhookSigningSecret,
     BankSession,
+    EnableBankingKey,
 }
 
 impl SecretPurpose {
@@ -92,6 +93,7 @@ impl SecretPurpose {
             Self::TotpSecret => "totp_secret",
             Self::WebhookSigningSecret => "webhook_signing_secret",
             Self::BankSession => "bank_session",
+            Self::EnableBankingKey => "enable_banking_key",
         }
     }
 }

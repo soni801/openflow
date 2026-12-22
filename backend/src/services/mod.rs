@@ -2,6 +2,7 @@ pub mod analytics;
 pub mod budget;
 pub mod categorization;
 pub mod email;
+pub mod enable_banking_app;
 pub mod fx;
 pub mod scheduler;
 pub mod sync;

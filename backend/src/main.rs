@@ -21,7 +21,7 @@ use std::{
 use tokio::{signal, sync::watch};
 use tracing_subscriber::{EnvFilter, fmt};
 
-use crate::{auth::AppState, config::Config, enable_banking::EnableBankingClient};
+use crate::{auth::AppState, config::Config};
 
 #[tokio::main]
 async fn main() {
@@ -38,27 +38,6 @@ async fn main() {
         tracing::error!(error = %err, "Configuration error");
         std::process::exit(1);
     });
-
-    let enable_banking = match EnableBankingClient::from_config(&config) {
-        Ok(Some(client)) => {
-            tracing::info!(
-                api_url = %config.enable_banking_api_url,
-                sandbox = config.enable_banking_sandbox,
-                "Enable Banking client initialized"
-            );
-            Some(Arc::new(client))
-        }
-        Ok(None) => {
-            tracing::warn!(
-                "Enable Banking is not configured (set ENABLE_BANKING_APP_ID and ENABLE_BANKING_PRIVATE_KEY_PATH to enable bank connections)"
-            );
-            None
-        }
-        Err(err) => {
-            tracing::error!(error = %err, "Failed to initialize Enable Banking client");
-            std::process::exit(1);
-        }
-    };
 
     let mailer = match &config.smtp {
         Some(smtp_cfg) => match services::email::Mailer::from_config(smtp_cfg, &config.public_base_url) {
@@ -112,7 +91,6 @@ async fn main() {
     let state = AppState {
         db: pool,
         config,
-        enable_banking,
         teller,
         mailer,
         syncing_connections: Arc::new(Mutex::new(HashSet::new())),

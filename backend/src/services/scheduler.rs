@@ -143,14 +143,13 @@ async fn run_scheduler_tick(state: &AppState) {
           )
           AND CASE c.provider
                 WHEN 'simplefin' THEN true
-                WHEN 'teller' THEN $3
-                ELSE $2
+                WHEN 'teller' THEN $2
+                ELSE EXISTS (SELECT 1 FROM enable_banking_apps e WHERE e.user_id = c.user_id)
               END
         ORDER BY c.last_synced_at ASC NULLS FIRST
         "#,
     )
     .bind(cutoff)
-    .bind(state.enable_banking.is_some())
     .bind(state.teller.is_some())
     .fetch_all(&state.db)
     .await;

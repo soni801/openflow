@@ -17,13 +17,19 @@ use crate::{
     enable_banking::{AspspInfo, AuthAccess, AuthAspsp, AuthRequest, BankProvider, PsuHeaders},
     error::AppError,
     security::ClientIp,
-    services::sync::{StoredBankSession, SyncRunSummary, close_bank_sessions, complete_bank_session, compute_connection_status, sync_connection},
+    services::{
+        enable_banking_app::{find_app, find_client, require_client},
+        sync::{StoredBankSession, SyncRunSummary, close_bank_sessions, complete_bank_session, compute_connection_status, sync_connection},
+    },
 };
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct BankIntegrationStatusResponse {
+    /// The user has added their own Enable Banking application.
     pub configured: bool,
     pub sandbox: bool,
+    /// The user's Enable Banking application ID (only shown to the workspace owner).
+    pub enable_banking_app_id: Option<String>,
     pub callback_url: String,
     pub sync_interval_hours: u64,
     pub consent_valid_days: i64,
@@ -205,9 +211,13 @@ pub async fn get_status(
 ) -> Result<Json<BankIntegrationStatusResponse>, AppError> {
     auth.require_scope("read:accounts")?;
 
+    let app = find_app(&state, auth.user_id).await?;
     Ok(Json(BankIntegrationStatusResponse {
-        configured: state.enable_banking.is_some(),
-        sandbox: state.config.enable_banking_sandbox,
+        configured: app.is_some(),
+        sandbox: app.as_ref().is_some_and(|a| a.is_sandbox),
+        enable_banking_app_id: app
+            .filter(|_| auth.require_owner_session().is_ok())
+            .map(|a| a.app_id),
         callback_url: state.config.enable_banking_callback_url(),
         sync_interval_hours: state.config.sync_interval_hours,
         consent_valid_days: state.config.consent_valid_days,
@@ -227,7 +237,7 @@ pub async fn get_status(
     responses(
         (status = 200, description = "List supported banks (ASPSPs)", body = Vec<AspspInfo>),
         (status = 401, description = "Unauthorized", body = crate::error::ProblemDetails),
-        (status = 503, description = "Enable Banking not configured", body = crate::error::ProblemDetails)
+        (status = 409, description = "No Enable Banking application added", body = crate::error::ProblemDetails)
     )
 )]
 pub async fn list_aspsps(
@@ -237,9 +247,7 @@ pub async fn list_aspsps(
 ) -> Result<Json<Vec<AspspInfo>>, AppError> {
     auth.require_scope("read:accounts")?;
 
-    let client = state.enable_banking.as_ref().ok_or_else(|| {
-        AppError::ServiceUnavailable("Enable Banking is not configured on this server.".to_string())
-    })?;
+    let client = require_client(&state, auth.user_id).await?;
 
     let country = query.country.as_deref().unwrap_or("NO");
     let aspsps = client.list_aspsps(Some(country), Some("personal")).await?;
@@ -291,7 +299,7 @@ pub async fn list_connections(
         (status = 200, description = "Bank authorization redirect URL", body = AuthorizeBankResponse),
         (status = 400, description = "Invalid request", body = crate::error::ProblemDetails),
         (status = 401, description = "Unauthorized", body = crate::error::ProblemDetails),
-        (status = 503, description = "Enable Banking not configured", body = crate::error::ProblemDetails)
+        (status = 409, description = "No Enable Banking application added", body = crate::error::ProblemDetails)
     )
 )]
 pub async fn start_authorize(
@@ -301,9 +309,7 @@ pub async fn start_authorize(
 ) -> Result<Json<AuthorizeBankResponse>, AppError> {
     auth.require_owner_session()?;
 
-    let client = state.enable_banking.as_ref().ok_or_else(|| {
-        AppError::ServiceUnavailable("Enable Banking is not configured on this server.".to_string())
-    })?;
+    let client = require_client(&state, auth.user_id).await?;
 
     let aspsp_name = req.aspsp_name.trim().to_string();
     if aspsp_name.is_empty() {
@@ -1196,6 +1202,15 @@ pub async fn delete_connection(
         provider,
         session_id_encrypted,
     });
-    close_bank_sessions(&state, auth.user_id, session.into_iter().collect());
+    let client = find_client(&state, auth.user_id).await.unwrap_or_else(|err| {
+        tracing::warn!(user_id = %auth.user_id, error = %err, "Could not load Enable Banking application");
+        None
+    });
+    close_bank_sessions(
+        client,
+        state.config.encryption_key,
+        auth.user_id,
+        session.into_iter().collect(),
+    );
     Ok(StatusCode::NO_CONTENT)
 }

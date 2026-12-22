@@ -246,7 +246,6 @@ export interface AuthConfigResponse {
   has_custom_terms?: boolean;
   terms_termination_notice_days?: number;
   consent_valid_days?: number;
-  enable_banking_configured?: boolean;
   password_policy?: PasswordPolicy;
 }
 
@@ -411,6 +410,7 @@ export interface CreateApiTokenResponse {
 export interface BankIntegrationStatus {
   configured: boolean;
   sandbox: boolean;
+  enable_banking_app_id: string | null;
   callback_url: string;
   sync_interval_hours: number;
   consent_valid_days: number;
@@ -418,6 +418,11 @@ export interface BankIntegrationStatus {
   teller_configured?: boolean;
   teller_application_id?: string | null;
   teller_environment?: string;
+}
+
+export interface SaveEnableBankingAppRequest {
+  app_id: string;
+  private_key: string;
 }
 
 export interface ConnectTellerRequest {
@@ -1400,6 +1405,17 @@ export const api = {
 
   getBankStatus: (): Promise<BankIntegrationStatus> =>
     request<BankIntegrationStatus>('/api/v1/bank-connections/status'),
+
+  saveEnableBankingApp: (payload: SaveEnableBankingAppRequest): Promise<void> =>
+    request<void>('/api/v1/bank-connections/enable-banking-app', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  removeEnableBankingApp: (): Promise<void> =>
+    request<void>('/api/v1/bank-connections/enable-banking-app', {
+      method: 'DELETE',
+    }),
 
   listAspsps: (country: string): Promise<AspspInfo[]> =>
     request<AspspInfo[]>(

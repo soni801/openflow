@@ -32,10 +32,7 @@ services:
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-false}
       RUST_LOG: ${RUST_LOG:-openflow=info,tower_http=info}
-      ENABLE_BANKING_APP_ID: ${ENABLE_BANKING_APP_ID:-}
-      ENABLE_BANKING_PRIVATE_KEY_PATH: ${ENABLE_BANKING_PRIVATE_KEY_PATH:-}
       ENABLE_BANKING_API_URL: ${ENABLE_BANKING_API_URL:-https://api.enablebanking.com}
-      ENABLE_BANKING_SANDBOX: ${ENABLE_BANKING_SANDBOX:-false}
       SYNC_INTERVAL_HOURS: ${SYNC_INTERVAL_HOURS:-8}
       ENABLE_BANKING_CONSENT_DAYS: ${ENABLE_BANKING_CONSENT_DAYS:-90}
       TELLER_APPLICATION_ID: ${TELLER_APPLICATION_ID:-}
@@ -73,10 +70,8 @@ services:
       PRIVACY_POLICY_URL: ${PRIVACY_POLICY_URL:-}
       TERMS_FILE: ${TERMS_FILE:-}
       TERMS_URL: ${TERMS_URL:-}
-    # Mount your Enable Banking RSA private key, Teller certificate and key (and optional custom
-    # legal Markdown files) read-only:
+    # Mount your Teller certificate and key (and optional custom legal Markdown files) read-only:
     # volumes:
-    #   - ./secrets/enable_banking.pem:/run/secrets/enable_banking.pem:ro
     #   - ./secrets/teller_certificate.pem:/run/secrets/teller_certificate.pem:ro
     #   - ./secrets/teller_private_key.pem:/run/secrets/teller_private_key.pem:ro
     #   - ./legal/privacy.md:/run/legal/privacy.md:ro

@@ -3,12 +3,10 @@ import {
   AlertCircle,
   AlertTriangle,
   Building2,
-  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Clock,
-  Copy,
   CreditCard,
   Eye,
   History,
@@ -39,6 +37,7 @@ import {
   maskAccountIdentifier,
 } from '../lib/format';
 import { BalanceHistoryChart } from './BalanceHistoryChart';
+import { EnableBankingAppCard } from './EnableBankingAppCard';
 import { Modal } from './Modal';
 
 export interface BankingBanner {
@@ -110,14 +109,14 @@ function loadTellerConnect(): Promise<void> {
   return tellerScriptPromise;
 }
 
-function readStoredProvider(): BankProviderChoice | null {
+function readStoredProvider(): BankProviderChoice {
   try {
     const v = window.localStorage.getItem(PROVIDER_STORAGE_KEY);
     if (v === 'simplefin' || v === 'teller' || v === 'enable_banking') return v;
   } catch {
     // storage unavailable
   }
-  return null;
+  return 'enable_banking';
 }
 
 const ACCOUNT_TYPES = [
@@ -532,7 +531,6 @@ export function BankingTab({
   const queryClient = useQueryClient();
 
   const [actionBanner, setActionBanner] = useState<BankingBanner | null>(null);
-  const [copiedCallback, setCopiedCallback] = useState(false);
 
   const [country, setCountry] = useState<string>('NO');
   const [aspspSearch, setAspspSearch] = useState('');
@@ -574,10 +572,10 @@ export function BankingTab({
     },
   });
 
-  const [chosenProvider, setChosenProvider] =
-    useState<BankProviderChoice | null>(readStoredProvider);
+  const [bankProvider, setBankProviderState] =
+    useState<BankProviderChoice>(readStoredProvider);
   function setBankProvider(next: BankProviderChoice) {
-    setChosenProvider(next);
+    setBankProviderState(next);
     try {
       window.localStorage.setItem(PROVIDER_STORAGE_KEY, next);
     } catch {
@@ -671,9 +669,6 @@ export function BankingTab({
   });
 
   const isConfigured = statusQuery.data?.configured === true;
-  const bankProvider: BankProviderChoice =
-    chosenProvider ??
-    (statusQuery.data?.configured === false ? 'simplefin' : 'enable_banking');
 
   const aspspsQuery = useQuery({
     queryKey: ['aspsps', country],
@@ -785,16 +780,6 @@ export function BankingTab({
         (item.bic?.toLowerCase().includes(needle) ?? false),
     );
   }, [aspspsQuery.data, aspspSearch]);
-
-  async function handleCopyCallbackUrl(url: string) {
-    try {
-      await navigator.clipboard.writeText(url);
-      setCopiedCallback(true);
-      setTimeout(() => setCopiedCallback(false), 2000);
-    } catch {
-      setCopiedCallback(false);
-    }
-  }
 
   function handleCountryChange(nextCountry: string) {
     setCountry(nextCountry);
@@ -944,21 +929,23 @@ export function BankingTab({
                   title: 'SimpleFIN',
                   region: 'US & Canada',
                   note: 'Paid (~$15/yr) · paste a setup token',
-                  ready: true,
+                  setup: null,
                 },
                 {
                   id: 'teller',
                   title: 'Teller',
                   region: 'United States',
                   note: 'Free dev plan (100 logins) · bank login popup',
-                  ready: statusQuery.data?.teller_configured === true,
+                  setup: statusQuery.data?.teller_configured
+                    ? null
+                    : 'Needs server setup',
                 },
                 {
                   id: 'enable_banking',
                   title: 'Enable Banking',
                   region: 'Europe (EU/EEA)',
                   note: 'Free restricted mode · bank redirect',
-                  ready: isConfigured,
+                  setup: isConfigured ? null : 'Needs your application',
                 },
               ] as const
             ).map((opt) => {
@@ -990,9 +977,9 @@ export function BankingTab({
                   <div className="mt-1 text-[11px] text-slate-500">
                     {opt.note}
                   </div>
-                  {!opt.ready && (
+                  {opt.setup && (
                     <div className="mt-1.5 inline-block rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
-                      Needs server setup
+                      {opt.setup}
                     </div>
                   )}
                 </button>
@@ -1229,7 +1216,7 @@ export function BankingTab({
         </section>
       )}
 
-      {/* Enable Banking Status Banner */}
+      {/* Enable Banking application */}
       {isOwner && bankProvider === 'enable_banking' && (
       <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-5">
         {statusQuery.isLoading ? (
@@ -1245,115 +1232,8 @@ export function BankingTab({
               {getErrorMessage(statusQuery.error)}
             </span>
           </div>
-        ) : statusQuery.data && !statusQuery.data.configured ? (
-          <div className="space-y-4">
-            <div className="flex items-start gap-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-400">
-                <AlertTriangle className="h-5 w-5" />
-              </div>
-              <div>
-                <h2 className="text-base font-semibold text-slate-100">
-                  Enable Banking Not Configured
-                </h2>
-                <p className="mt-1 text-xs leading-relaxed text-slate-300">
-                  Set the following environment variables on the backend server
-                  and restart to enable Open Banking authorization and sync:
-                </p>
-                <div className="mt-2.5 flex flex-wrap gap-2">
-                  <code className="rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-xs text-amber-300">
-                    ENABLE_BANKING_APP_ID
-                  </code>
-                  <code className="rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-xs text-amber-300">
-                    ENABLE_BANKING_PRIVATE_KEY_PATH
-                  </code>
-                </div>
-              </div>
-            </div>
-
-            <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3.5">
-              <div className="text-xs font-medium text-slate-400">
-                Redirect / Callback URL (register this in Enable Banking Control
-                Panel)
-              </div>
-              <div className="mt-2 flex items-center gap-2">
-                <code className="min-w-0 flex-1 overflow-x-auto rounded border border-slate-800 bg-slate-900 px-3 py-1.5 font-mono text-xs text-slate-200">
-                  {statusQuery.data.callback_url}
-                </code>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void handleCopyCallbackUrl(statusQuery.data.callback_url)
-                  }
-                  className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-700"
-                >
-                  {copiedCallback ? (
-                    <>
-                      <Check className="h-3.5 w-3.5 text-emerald-400" />
-                      <span>Copied</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="h-3.5 w-3.5" />
-                      <span>Copy</span>
-                    </>
-                  )}
-                </button>
-              </div>
-            </div>
-          </div>
         ) : statusQuery.data ? (
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-emerald-400">
-                <Landmark className="h-5 w-5" />
-              </div>
-              <div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="text-sm font-semibold text-slate-100">
-                    Enable Banking Connected
-                  </h2>
-                  <span
-                    className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${
-                      statusQuery.data.sandbox
-                        ? 'border-amber-500/30 bg-amber-500/10 text-amber-300'
-                        : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                    }`}
-                  >
-                    {statusQuery.data.sandbox ? 'Sandbox Mode' : 'Production'}
-                  </span>
-                </div>
-                <p className="mt-0.5 text-xs text-slate-400">
-                  Auto-sync every {statusQuery.data.sync_interval_hours}h ·
-                  Consent window {statusQuery.data.consent_valid_days} days
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <span className="hidden truncate rounded border border-slate-800 bg-slate-950/80 px-2.5 py-1 font-mono text-[11px] text-slate-400 md:inline-block md:max-w-xs">
-                {statusQuery.data.callback_url}
-              </span>
-              <button
-                type="button"
-                onClick={() =>
-                  void handleCopyCallbackUrl(statusQuery.data.callback_url)
-                }
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-800/70 px-2.5 py-1.5 text-xs font-medium text-slate-300 transition hover:border-slate-600 hover:bg-slate-800 hover:text-slate-100"
-              >
-                {copiedCallback ? (
-                  <>
-                    <Check className="h-3.5 w-3.5 text-emerald-400" />
-                    <span>Copied URL</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="h-3.5 w-3.5" />
-                    <span>Copy Callback URL</span>
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
+          <EnableBankingAppCard status={statusQuery.data} />
         ) : null}
       </section>
       )}

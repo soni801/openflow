@@ -7,5 +7,5 @@ pub use normalizer::{
     NormalizedTransaction, extract_balances, normalize_account_type, normalize_transactions,
 };
 pub use types::{
-    AspspInfo, AuthAccess, AuthAspsp, AuthRequest, EbAccount, EnableBankingError, PsuHeaders,
+    ApplicationInfo, AspspInfo, AuthAccess, AuthAspsp, AuthRequest, EbAccount, EnableBankingError, PsuHeaders,
 };

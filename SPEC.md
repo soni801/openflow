@@ -6,7 +6,7 @@
 
 ### Core Principles
 - **American English everywhere:** All code, database schemas, API routes, MCP tools, UI copy, and documentation use American English.
-- **Privacy & local-first:** Zero telemetry, no cloud LLM dependencies, AES-256-GCM encryption at rest for sensitive tokens/sessions, and a read-only mounted RSA private key for Enable Banking.
+- **Privacy & local-first:** Zero telemetry, no cloud LLM dependencies, AES-256-GCM encryption at rest for sensitive tokens, bank sessions and each user's Enable Banking private key.
 - **API-first modular monolith:** The Web UI, REST API, MCP server, and any future Apple client share one Rust domain service layer.
 - **Clean repository:** Minimal file footprint and high-signal behavioral tests only (no boilerplate or low-value unit tests).
 
@@ -119,6 +119,7 @@ Conventions: `UUID` primary keys, `TIMESTAMPTZ` timestamps, `BIGINT` minor curre
 | | `sessions` | `id`, `user_id`, `token_hash`, `expires_at`, `created_at` |
 | | `api_tokens` | `id`, `user_id`, `name`, `token_prefix`, `token_hash`, `scopes` (`TEXT[]`), `expires_at`, `last_used_at`, `revoked_at` |
 | | `audit_logs` | `id`, `user_id`, `actor_type` (`user`\|`api_token`\|`mcp`\|`system`), `actor_id`, `action`, `entity_type`, `entity_id`, `diff` (`JSONB`), `created_at` |
+| **Banking** | `enable_banking_apps` | `user_id`, `app_id`, `private_key_encrypted`, `is_sandbox` |
 | **Banking** | `bank_connections` | `id`, `user_id`, `provider` (`enable_banking`), `aspsp_name`, `aspsp_country`, `session_id_encrypted`, `status` (`active`\|`expiring_soon`\|`expired`\|`error`), `consent_valid_until`, `last_synced_at` |
 | | `accounts` | `id`, `user_id`, `connection_id`, `external_uid`, `iban`, `bban`, `name`, `display_name`, `account_type` (`checking`\|`savings`\|`credit_card`), `currency`, `booked_balance_minor`, `available_balance_minor`, `include_in_budget`, `include_in_safe_to_spend`, `is_archived` |
 | | `sync_runs` | `id`, `user_id`, `connection_id`, `trigger` (`scheduled`\|`manual`\|`api`), `started_at`, `finished_at`, `status`, `fetched_count`, `inserted_count`, `updated_count`, `error_code`, `error_message` |
@@ -157,8 +158,8 @@ Mounted as a Streamable HTTP service via `rmcp` using the exact same PAT authent
 
 ## 6. Enable Banking Integration & Edge Cases
 
-1. **Environments:** Support both **Sandbox** (development/testing) and **Restricted Mode** (free personal production access to Norwegian banks) via environment configuration.
-2. **JWT Authentication:** Sign short-lived RS256 JWTs (`iss`, `aud`, `iat`, `exp`, `kid` = application ID) using a read-only mounted RSA `.pem` private key.
+1. **Environments:** Support both **Sandbox** (development/testing) and **Restricted Mode** (free personal production access to Norwegian banks) via the user's own Enable Banking application.
+2. **JWT Authentication:** Sign short-lived RS256 JWTs (`iss`, `aud`, `iat`, `exp`, `kid` = application ID) using the RSA private key of the user's own application (`enable_banking_apps`), stored encrypted. There is no server-wide application, since a restricted one only gives access to the accounts linked to it.
 3. **Consent Lifecycle (90–180 days):** Norwegian banks enforce BankID SCA expiration and may occasionally return `401 EXPIRED_SESSION` early. Track `consent_valid_until`, surface warnings 14 days prior, and match reconnected accounts by stable `iban`/`bban` rather than transient session account `uid`.
 4. **PSD2 Rate Limits:** Background sync defaults to **3×/day** (leaving margin under the 4×/day PSU-absent cap), waits a full interval after a failed scheduled sync, applies exponential backoff on `429`, and passes PSU headers on user-triggered syncs.
 5. **Deduplication & `PDNG` → `BOOK` Reconciliation:**

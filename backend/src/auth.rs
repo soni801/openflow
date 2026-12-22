@@ -12,7 +12,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::{
-    config::Config, crypto::sha256_hex, enable_banking::EnableBankingClient, error::AppError,
+    config::Config, crypto::sha256_hex, error::AppError,
 };
 
 pub const SESSION_COOKIE_NAME: &str = "openflow_session";
@@ -30,7 +30,6 @@ pub const VALID_SCOPES: &[&str] = &[
 pub struct AppState {
     pub db: PgPool,
     pub config: Config,
-    pub enable_banking: Option<Arc<EnableBankingClient>>,
     pub teller: Option<Arc<crate::teller::TellerClient>>,
     pub mailer: Option<Arc<crate::services::email::Mailer>>,
     pub syncing_connections: Arc<Mutex<HashSet<Uuid>>>,

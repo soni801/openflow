@@ -105,7 +105,6 @@ pub struct AuthConfigResponse {
     pub has_custom_terms: bool,
     pub terms_termination_notice_days: u32,
     pub consent_valid_days: i64,
-    pub enable_banking_configured: bool,
     pub password_policy: PasswordPolicy,
 }
 
@@ -361,8 +360,6 @@ pub(crate) fn build_auth_config_response(
         has_custom_terms: config.terms_markdown.is_some() || config.terms_url.is_some(),
         terms_termination_notice_days: config.terms_termination_notice_days,
         consent_valid_days: config.consent_valid_days,
-        enable_banking_configured: config.enable_banking_app_id.is_some()
-            && config.enable_banking_private_key_path.is_some(),
         password_policy,
     }
 }
@@ -1315,10 +1312,7 @@ mod tests {
             allow_registration: false,
             public_base_url: "https://finance.example.no".to_string(),
             static_dir: PathBuf::from("./static"),
-            enable_banking_app_id: None,
-            enable_banking_private_key_path: None,
             enable_banking_api_url: "https://api.enablebanking.com".to_string(),
-            enable_banking_sandbox: false,
             teller_application_id: None,
             teller_environment: "development".to_string(),
             teller_cert_path: None,

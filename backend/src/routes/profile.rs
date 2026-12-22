@@ -988,13 +988,26 @@ pub async fn delete_account(
     .fetch_all(&mut *tx)
     .await?;
 
+    // The application is deleted with the user, but is needed to close the bank sessions
+    let enable_banking = crate::services::enable_banking_app::find_client(&state, auth.user_id)
+        .await
+        .unwrap_or_else(|err| {
+            tracing::warn!(user_id = %auth.user_id, error = %err, "Could not load Enable Banking application");
+            None
+        });
+
     sqlx::query("DELETE FROM users WHERE id = $1")
         .bind(auth.user_id)
         .execute(&mut *tx)
         .await?;
 
     tx.commit().await?;
-    crate::services::sync::close_bank_sessions(&state, auth.user_id, bank_sessions);
+    crate::services::sync::close_bank_sessions(
+        enable_banking,
+        state.config.encryption_key,
+        auth.user_id,
+        bank_sessions,
+    );
 
     if let Some(mailer) = state.mailer.as_ref()
         && let Err(err) = mailer
