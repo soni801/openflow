@@ -114,6 +114,7 @@ export interface RecurringSuggestion {
   currency: string;
   frequency: 'monthly' | 'quarterly' | 'yearly' | string;
   due_day: number | null;
+  next_due_date: string | null;
   category_id: string | null;
   category_name: string | null;
   occurrence_count: number;

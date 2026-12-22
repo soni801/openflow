@@ -453,7 +453,31 @@ fn recurring_expected_sign_matches(kind: &str, amount_minor: i64) -> bool {
     }
 }
 
+/// Returns the unused transaction closest to the expected amount among those `is_candidate` accepts.
+fn closest_transaction(
+    item: &RecurringCandidateItem,
+    expected_abs: i64,
+    tolerance_percent: Option<i64>,
+    txs: &[PeriodTransactionForRecurring],
+    used_tx_ids: &HashSet<Uuid>,
+    is_candidate: impl Fn(&PeriodTransactionForRecurring) -> bool,
+) -> Option<Uuid> {
+    txs.iter()
+        .filter(|tx| {
+            !used_tx_ids.contains(&tx.id)
+                && recurring_expected_sign_matches(&item.kind, tx.amount_minor)
+                && is_candidate(tx)
+        })
+        .map(|tx| (tx.id, (tx.base_amount_minor.abs() - expected_abs).abs()))
+        .filter(|(_, diff)| tolerance_percent.is_none_or(|pct| *diff <= expected_abs * pct / 100))
+        .min_by_key(|(_, diff)| *diff)
+        .map(|(id, _)| id)
+}
+
 /// Evaluates which recurring items are due in the period and matches them against period transactions.
+///
+/// Every item gets a chance at a more specific match before any item falls back to a weaker one,
+/// so one item cannot claim a transaction that clearly belongs to another.
 pub fn match_recurring_transactions(
     items: &[RecurringCandidateItem],
     expected_base_amounts: &HashMap<Uuid, i64>,
@@ -461,118 +485,87 @@ pub fn match_recurring_transactions(
     period_start: NaiveDate,
     period_end: NaiveDate,
 ) -> HashMap<Uuid, RecurringEvaluation> {
-    let mut results = HashMap::with_capacity(items.len());
-    let mut used_tx_ids: HashSet<Uuid> = HashSet::new();
-
-    for item in items {
-        let occurrence_date = if item.is_active {
-            occurrence_in_period(
-                &item.frequency,
-                item.due_day,
-                item.next_due_date,
-                period_start,
-                period_end,
-            )
-        } else {
-            None
-        };
-
-        let Some(occ_date) = occurrence_date else {
-            results.insert(
+    let mut results: HashMap<Uuid, RecurringEvaluation> = items
+        .iter()
+        .map(|item| {
+            let occurrence_date = if item.is_active {
+                occurrence_in_period(
+                    &item.frequency,
+                    item.due_day,
+                    item.next_due_date,
+                    period_start,
+                    period_end,
+                )
+            } else {
+                None
+            };
+            (
                 item.id,
                 RecurringEvaluation {
-                    due_in_period: false,
-                    occurrence_date: None,
+                    due_in_period: occurrence_date.is_some(),
+                    occurrence_date,
                     is_paid_in_period: false,
                     matched_transaction_id: None,
                 },
-            );
-            continue;
-        };
+            )
+        })
+        .collect();
 
-        let expected_abs = expected_base_amounts
-            .get(&item.id)
-            .copied()
-            .unwrap_or(item.expected_amount_minor)
-            .abs();
-        let name_needle = item.name.trim().to_ascii_lowercase();
+    #[derive(Clone, Copy)]
+    enum Pass {
+        LinkedRule,
+        Name,
+        Category,
+    }
 
-        let mut matched_tx_id: Option<Uuid> = None;
+    let mut used_tx_ids: HashSet<Uuid> = HashSet::new();
+    for pass in [Pass::LinkedRule, Pass::Name, Pass::Category] {
+        for item in items {
+            let Some(result) = results.get_mut(&item.id) else {
+                continue;
+            };
+            if !result.due_in_period || result.is_paid_in_period {
+                continue;
+            }
 
-        // Pass 1: Match by linked categorization rule
-        if let Some(rule_id) = item.match_rule_id {
-            for tx in txs {
-                if used_tx_ids.contains(&tx.id)
-                    || !recurring_expected_sign_matches(&item.kind, tx.amount_minor)
-                {
-                    continue;
+            let expected_abs = expected_base_amounts
+                .get(&item.id)
+                .copied()
+                .unwrap_or(item.expected_amount_minor)
+                .abs();
+            let matched = match pass {
+                Pass::LinkedRule => item.match_rule_id.and_then(|rule_id| {
+                    closest_transaction(item, expected_abs, None, txs, &used_tx_ids, |tx| {
+                        tx.matched_rule_id == Some(rule_id)
+                    })
+                }),
+                Pass::Name => {
+                    let needle = item.name.trim().to_lowercase();
+                    let contains_name = |text: Option<&str>| {
+                        text.is_some_and(|t| t.to_lowercase().contains(&needle))
+                    };
+                    if needle.len() < 3 {
+                        None
+                    } else {
+                        closest_transaction(item, expected_abs, Some(35), txs, &used_tx_ids, |tx| {
+                            contains_name(tx.merchant_normalized.as_deref())
+                                || contains_name(tx.remittance_info.as_deref())
+                        })
+                    }
                 }
-                if tx.matched_rule_id == Some(rule_id) {
-                    matched_tx_id = Some(tx.id);
-                    break;
-                }
+                Pass::Category => item.category_id.and_then(|category_id| {
+                    closest_transaction(item, expected_abs, Some(25), txs, &used_tx_ids, |tx| {
+                        tx.category_id == Some(category_id)
+                    })
+                }),
+            };
+
+            if let Some(tx_id) = matched {
+                used_tx_ids.insert(tx_id);
+                result.is_paid_in_period = true;
+                result.matched_transaction_id = Some(tx_id);
             }
         }
-
-        // Pass 2: Match by category + amount proximity (±25% or ±50.00 major units)
-        if matched_tx_id.is_none()
-            && let Some(cat_id) = item.category_id
-        {
-            let tol = (expected_abs * 25 / 100).max(5000);
-            for tx in txs {
-                if used_tx_ids.contains(&tx.id)
-                    || !recurring_expected_sign_matches(&item.kind, tx.amount_minor)
-                {
-                    continue;
-                }
-                if tx.category_id == Some(cat_id)
-                    && (tx.base_amount_minor.abs() - expected_abs).abs() <= tol
-                {
-                    matched_tx_id = Some(tx.id);
-                    break;
-                }
-            }
-        }
-
-        // Pass 3: Match by normalized name in merchant/remittance + ±35% amount proximity
-        if matched_tx_id.is_none() && name_needle.len() >= 3 {
-            let tol = (expected_abs * 35 / 100).max(5000);
-            for tx in txs {
-                if used_tx_ids.contains(&tx.id)
-                    || !recurring_expected_sign_matches(&item.kind, tx.amount_minor)
-                {
-                    continue;
-                }
-                let merchant_match = tx
-                    .merchant_normalized
-                    .as_deref()
-                    .is_some_and(|m| m.to_ascii_lowercase().contains(&name_needle));
-                let rem_match = tx
-                    .remittance_info
-                    .as_deref()
-                    .is_some_and(|r| r.to_ascii_lowercase().contains(&name_needle));
-                if (merchant_match || rem_match)
-                    && (tx.base_amount_minor.abs() - expected_abs).abs() <= tol
-                {
-                    matched_tx_id = Some(tx.id);
-                    break;
-                }
-            }
-        }
-
-        if let Some(tx_id) = matched_tx_id {
-            used_tx_ids.insert(tx_id);
-        }
-
-        results.insert(
-            item.id,
-            RecurringEvaluation {
-                due_in_period: true,
-                occurrence_date: Some(occ_date),
-                is_paid_in_period: matched_tx_id.is_some(),
-                matched_transaction_id: matched_tx_id,
-            },
-        );
     }
 
     results
@@ -619,6 +612,50 @@ pub fn compute_safe_to_spend(input: &SafeToSpendInput) -> SafeToSpendBreakdown {
         pending_outflows_minor: input.pending_outflows_minor,
         remaining_days,
     }
+}
+
+/// Limits an average over the last `max_cycles` completed cycles to those covered by transaction
+/// history, returning its start date and cycle count. A partly covered first cycle only counts
+/// when there is no full one.
+pub fn completed_cycles_with_history(
+    current_cycle_start: NaiveDate,
+    max_cycles: i32,
+    first_transaction_date: Option<NaiveDate>,
+) -> (NaiveDate, i32) {
+    let start_of = |cycles_back: i32| {
+        add_months_clamped(
+            current_cycle_start.year(),
+            current_cycle_start.month(),
+            current_cycle_start.day(),
+            -cycles_back,
+        )
+    };
+    let count = (1..=max_cycles)
+        .take_while(|n| first_transaction_date.is_some_and(|first| start_of(*n) >= first))
+        .count()
+        .max(1) as i32;
+    (start_of(count), count)
+}
+
+/// Date of the user's first transaction on an account that counts towards the budget.
+pub async fn first_transaction_date(
+    db: &PgPool,
+    user_id: Uuid,
+) -> Result<Option<NaiveDate>, AppError> {
+    let date = sqlx::query_scalar(
+        r#"
+        SELECT MIN(t.booking_date)
+        FROM transactions t
+        JOIN accounts a ON a.id = t.account_id
+        WHERE t.user_id = $1
+          AND a.include_in_budget = true
+          AND a.is_archived = false
+        "#,
+    )
+    .bind(user_id)
+    .fetch_one(db)
+    .await?;
+    Ok(date)
 }
 
 pub async fn ensure_active_plan(db: &PgPool, user_id: Uuid) -> Result<BudgetPlanSummary, AppError> {
@@ -878,12 +915,9 @@ pub async fn get_budget_overview(
 
     // Rolling average income across the N completed cycles prior to cycle.period_start
     let rolling_months = plan.rolling_avg_months.clamp(1, 24) as i32;
-    let rolling_start = add_months_clamped(
-        cycle.period_start.year(),
-        cycle.period_start.month(),
-        cycle.period_start.day(),
-        -rolling_months,
-    );
+    let first_date = first_transaction_date(db, user_id).await?;
+    let (rolling_start, rolling_months) =
+        completed_cycles_with_history(cycle.period_start, rolling_months, first_date);
     let rolling_end = cycle.period_start - Duration::days(1);
     let rolling_total_income: i64 = sqlx::query_scalar(
         r#"
@@ -1104,7 +1138,10 @@ pub async fn get_budget_overview(
         due_in_period_count += 1;
         if eval.is_paid_in_period {
             paid_in_period_count += 1;
-        } else if matches!(item.kind.as_str(), "bill" | "subscription") {
+        } else if matches!(
+            item.kind.as_str(),
+            "bill" | "subscription" | "savings_transfer"
+        ) {
             unpaid_bills_count += 1;
             reserved_unpaid_recurring_bills_minor += expected_base_map
                 .get(&item.id)
@@ -1402,5 +1439,51 @@ mod tests {
         assert!(eval[&gym_id].due_in_period);
         assert!(!eval[&gym_id].is_paid_in_period);
         assert_eq!(eval[&gym_id].matched_transaction_id, None);
+    }
+
+    #[test]
+    fn recurring_items_are_not_paid_by_other_purchases_in_the_same_category() {
+        let start = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+        let end = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+        let streaming = Uuid::new_v4();
+        let item = |name: &str| RecurringCandidateItem {
+            id: Uuid::new_v4(),
+            name: name.to_string(),
+            kind: "subscription".to_string(),
+            expected_amount_minor: 9_900,
+            currency: "NOK".to_string(),
+            frequency: "monthly".to_string(),
+            due_day: Some(15),
+            next_due_date: None,
+            category_id: Some(streaming),
+            match_rule_id: None,
+            is_active: true,
+        };
+        let tx = |merchant: &str, amount: i64| PeriodTransactionForRecurring {
+            id: Uuid::new_v4(),
+            amount_minor: -amount,
+            base_amount_minor: -amount,
+            category_id: Some(streaming),
+            matched_rule_id: None,
+            merchant_normalized: Some(merchant.to_string()),
+            remittance_info: None,
+        };
+
+        let items = [item("Netflix"), item("Spotify")];
+        let txs = [tx("spotify", 9_900), tx("hbo max", 14_900)];
+        let eval = match_recurring_transactions(&items, &HashMap::new(), &txs, start, end);
+
+        assert!(!eval[&items[0].id].is_paid_in_period);
+        assert_eq!(eval[&items[1].id].matched_transaction_id, Some(txs[0].id));
+    }
+
+    #[test]
+    fn averages_only_cover_cycles_with_history() {
+        let date = |m, d| NaiveDate::from_ymd_opt(2026, m, d).unwrap();
+        let cycles = |first| completed_cycles_with_history(date(12, 1), 3, first);
+
+        assert_eq!(cycles(Some(date(1, 1))), (date(9, 1), 3));
+        assert_eq!(cycles(Some(date(10, 20))), (date(11, 1), 1));
+        assert_eq!(cycles(None), (date(11, 1), 1));
     }
 }

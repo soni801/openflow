@@ -5,7 +5,7 @@ use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
 };
-use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, Duration, Months, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use utoipa::{IntoParams, ToSchema};
@@ -58,6 +58,8 @@ pub struct RecurringSuggestion {
     pub currency: String,
     pub frequency: String,
     pub due_day: Option<i16>,
+    /// Set for quarterly and yearly items, which cannot be scheduled by `due_day` alone.
+    pub next_due_date: Option<NaiveDate>,
     pub category_id: Option<Uuid>,
     pub category_name: Option<String>,
     pub occurrence_count: usize,
@@ -162,6 +164,18 @@ fn validate_kind(kind: &str) -> Result<String, AppError> {
             "kind must be one of: bill, subscription, income, savings_transfer.".to_string(),
         ))
     }
+}
+
+fn require_anchor_date(
+    frequency: &str,
+    next_due_date: Option<NaiveDate>,
+) -> Result<(), AppError> {
+    if frequency != "monthly" && next_due_date.is_none() {
+        return Err(AppError::BadRequest(
+            "Quarterly and yearly items need a next due date (next_due_date).".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 fn validate_frequency(freq: &str) -> Result<String, AppError> {
@@ -383,6 +397,7 @@ pub async fn create_recurring_item(
         None => auth.base_currency.clone(),
     };
     let frequency = validate_frequency(&req.frequency)?;
+    require_anchor_date(&frequency, req.next_due_date)?;
     if let Some(day) = req.due_day
         && !(1..=31).contains(&day)
     {
@@ -555,6 +570,9 @@ pub async fn update_recurring_item(
     } else {
         req.next_due_date.or(existing.next_due_date)
     };
+    if req.frequency.is_some() || req.clear_next_due_date {
+        require_anchor_date(&next_frequency, next_due_date)?;
+    }
     let next_category_id = if req.clear_category {
         None
     } else {
@@ -845,6 +863,17 @@ pub fn detect_recurring_suggestions(
         days.sort_unstable();
         let due_day = Some(median_i64(&days).clamp(1, 31) as i16);
 
+        // Without an anchor date there is no telling which months a non-monthly item is due in
+        let step_months = match frequency {
+            "quarterly" => Some(3),
+            "yearly" => Some(12),
+            _ => None,
+        };
+        let next_due_date = step_months.and_then(|months| {
+            let (last_tx, _) = items.last()?;
+            last_tx.booking_date.checked_add_months(Months::new(months))
+        });
+
         let count = items.len();
         let confidence = (0.65 + 0.08 * (count.min(5) - 2) as f32).min(0.96);
         let (last_tx, display_name) = items.last().expect("group has at least 2 items");
@@ -857,6 +886,7 @@ pub fn detect_recurring_suggestions(
             currency: last_tx.currency.trim().to_string(),
             frequency: frequency.to_string(),
             due_day,
+            next_due_date,
             category_id,
             category_name,
             occurrence_count: count,
@@ -1011,6 +1041,7 @@ mod tests {
         assert_eq!(suggestions[0].kind, "bill");
         assert_eq!(suggestions[0].expected_amount_minor, 187_000);
         assert_eq!(suggestions[0].due_day, Some(10));
+        assert!(suggestions[0].next_due_date.is_some());
     }
 
     #[test]

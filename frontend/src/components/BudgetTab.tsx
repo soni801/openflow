@@ -1042,12 +1042,24 @@ export function BudgetTab({ canWrite = true }: { canWrite?: boolean }) {
       }),
   });
 
-  const baseCurrency = overviewQuery.data?.base_currency ?? 'NOK';
+  // Keep the last known currency while another cycle loads
+  const loadedCurrency = overviewQuery.data?.base_currency;
+  const [baseCurrency, setBaseCurrency] = useState('NOK');
+  if (loadedCurrency && loadedCurrency !== baseCurrency) {
+    setBaseCurrency(loadedCurrency);
+  }
 
-  // Hydrate settings form when planQuery loads
+  // An override typed for one cycle must not be saved to another
   useEffect(() => {
-    if (!planQuery.data) return;
-    const { plan, buckets } = planQuery.data;
+    setEditingIncomeOverride(false);
+    setIncomeOverrideInput('');
+  }, [selectedPeriodDate]);
+
+  // Hydrate the plan and bucket forms separately, so saving one keeps unsaved edits in the other
+  const plan = planQuery.data?.plan;
+  const planBuckets = planQuery.data?.buckets;
+  useEffect(() => {
+    if (!plan) return;
     setPlanName(plan.name);
     setCycleStartDay(String(plan.cycle_start_day));
     setIncomeBasis(plan.income_basis);
@@ -1055,8 +1067,13 @@ export function BudgetTab({ canWrite = true }: { canWrite?: boolean }) {
       minorToMajorString(plan.expected_monthly_income_minor, baseCurrency),
     );
     setRollingAvgMonths(String(plan.rolling_avg_months));
+    setSettingsError(null);
+  }, [plan, baseCurrency]);
+
+  useEffect(() => {
+    if (!planBuckets) return;
     setEditableBuckets(
-      buckets.map((b) => ({
+      planBuckets.map((b) => ({
         localKey: b.id,
         id: b.id,
         name: b.name,
@@ -1068,7 +1085,7 @@ export function BudgetTab({ canWrite = true }: { canWrite?: boolean }) {
       })),
     );
     setSettingsError(null);
-  }, [planQuery.data, baseCurrency]);
+  }, [planBuckets]);
 
   function invalidateBudgetQueries() {
     void queryClient.invalidateQueries({ queryKey: ['budget'] });
@@ -1390,7 +1407,7 @@ export function BudgetTab({ canWrite = true }: { canWrite?: boolean }) {
       currency: suggestion.currency,
       frequency: suggestion.frequency,
       dueDay: suggestion.due_day !== null ? String(suggestion.due_day) : '',
-      nextDueDate: '',
+      nextDueDate: suggestion.next_due_date ?? '',
       categoryId: suggestion.category_id ?? '',
       matchRuleId: '',
       isActive: true,
@@ -1409,6 +1426,7 @@ export function BudgetTab({ canWrite = true }: { canWrite?: boolean }) {
       currency: suggestion.currency,
       frequency: suggestion.frequency,
       due_day: suggestion.due_day,
+      next_due_date: suggestion.next_due_date,
       category_id: suggestion.category_id,
       is_active: true,
     });
@@ -2158,7 +2176,7 @@ export function BudgetTab({ canWrite = true }: { canWrite?: boolean }) {
             />
             <FormulaRow
               operator="−"
-              label="Reserved unpaid recurring bills"
+              label="Reserved unpaid bills and savings transfers"
               amountMinor={sts.reserved_unpaid_recurring_bills_minor}
               currency={overview.base_currency}
             />
@@ -2507,7 +2525,7 @@ export function BudgetTab({ canWrite = true }: { canWrite?: boolean }) {
                 </strong>
               </span>
               <span className="rounded-md border border-amber-500/25 bg-amber-500/10 px-2 py-0.5 text-amber-300">
-                Unpaid bills:{' '}
+                Unpaid bills and savings:{' '}
                 <strong className="font-mono">
                   {recurringSummary.unpaid_bills_count}
                 </strong>
@@ -2822,11 +2840,14 @@ export function BudgetTab({ canWrite = true }: { canWrite?: boolean }) {
                   htmlFor="rec-next-date"
                   className="block text-xs font-medium text-slate-300"
                 >
-                  Next Due Date (optional)
+                  {recurringForm.frequency === 'monthly'
+                    ? 'Next Due Date (optional)'
+                    : 'Next Due Date'}
                 </label>
                 <input
                   id="rec-next-date"
                   type="date"
+                  required={recurringForm.frequency !== 'monthly'}
                   value={recurringForm.nextDueDate}
                   onChange={(e) =>
                     setRecurringForm((f) => ({

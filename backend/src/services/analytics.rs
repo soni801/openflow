@@ -9,7 +9,7 @@ use uuid::Uuid;
 use crate::{
     error::AppError,
     services::{
-        budget::{compute_budget_cycle, ensure_active_plan, get_budget_overview},
+        budget::{completed_cycles_with_history, compute_budget_cycle, ensure_active_plan, first_transaction_date, get_budget_overview},
         fx::{convert_minor_amount, get_fx_rate},
     },
 };
@@ -1010,7 +1010,21 @@ pub async fn get_financial_health(
 ) -> Result<FinancialHealthResponse, AppError> {
     let today = Utc::now().date_naive();
     let overview = get_budget_overview(db, user_id, base_currency, None).await?;
-    let trends = get_cashflow_trends(db, user_id, base_currency, Some(3), None, true).await?;
+    // The current cycle is left out of the averages, since it is not finished
+    let trends = get_cashflow_trends(db, user_id, base_currency, Some(4), None, true).await?;
+    let first_date = first_transaction_date(db, user_id).await?;
+    let (average_start, _) =
+        completed_cycles_with_history(overview.period.period_start, 3, first_date);
+    let averaged: Vec<&CashflowTrendPoint> = trends
+        .points
+        .iter()
+        .filter(|p| {
+            p.period_start >= average_start && p.period_start < overview.period.period_start
+        })
+        .collect();
+    let cycle_count = averaged.len().max(1) as i64;
+    let avg_income_minor = averaged.iter().map(|p| p.income_minor).sum::<i64>() / cycle_count;
+    let avg_expense_minor = averaged.iter().map(|p| p.expense_minor).sum::<i64>() / cycle_count;
 
     let account_rows = sqlx::query_as::<_, HealthAccountRow>(
         r#"
@@ -1084,9 +1098,9 @@ pub async fn get_financial_health(
         base_currency: base_currency.to_string(),
         period_start: overview.period.period_start,
         period_end: overview.period.period_end,
-        avg_income_minor: trends.average_income_minor,
-        avg_expense_minor: trends.average_expense_minor,
-        avg_net_cashflow_minor: trends.average_net_cashflow_minor,
+        avg_income_minor,
+        avg_expense_minor,
+        avg_net_cashflow_minor: avg_income_minor - avg_expense_minor,
         liquid_cash_minor,
         unpaid_credit_card_minor,
         effective_monthly_income_minor: overview.income.effective_income_minor,
