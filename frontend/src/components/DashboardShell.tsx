@@ -131,14 +131,7 @@ function parseInitialBankingRoute(): {
       message: BANK_ERROR_MESSAGES[bankError] ?? BANK_ERROR_MESSAGES.failed,
     };
   } else if (bankConnected !== null) {
-    const normalized = bankConnected.trim().toLowerCase();
-    banner = {
-      type: 'success',
-      message:
-        normalized === '' || normalized === '1' || normalized === 'true'
-          ? 'Bank connection authorized and synced successfully.'
-          : `Bank connected: ${bankConnected}`,
-    };
+    banner = { type: 'success', message: 'Bank connected successfully.' };
   }
 
   return { tab: 'banking', banner, shouldCleanUrl: true };
