@@ -24,16 +24,44 @@ struct JwtClaims {
     exp: i64,
 }
 
-#[derive(Debug, Deserialize)]
-struct EbErrorBody {
-    #[serde(default)]
-    code: Option<String>,
-    #[serde(default)]
-    error: Option<String>,
-    #[serde(default)]
-    message: Option<String>,
-    #[serde(default)]
-    detail: Option<String>,
+/// Builds the error for an unsuccessful response. A 401 alone does not mean the bank session is
+/// gone: it can also be caused by a wrong app key or clock skew, which reconnecting cannot fix.
+fn parse_error_response(status: StatusCode, raw_body: &str) -> EnableBankingError {
+    let body: serde_json::Value = serde_json::from_str(raw_body).unwrap_or_default();
+    let text = |key: &str| body.get(key).and_then(|v| v.as_str()).map(ToString::to_string);
+
+    // `code` may hold the numeric HTTP status, with the error code in `error`
+    let code = text("error").or_else(|| text("code"));
+    let message = text("message")
+        .or_else(|| text("detail"))
+        .unwrap_or_else(|| {
+            if raw_body.trim().is_empty() {
+                format!("HTTP {}", status.as_u16())
+            } else {
+                raw_body.to_string()
+            }
+        });
+
+    let is_session_gone = [text("error"), text("code")].iter().flatten().any(|c| {
+        matches!(
+            c.to_ascii_uppercase().as_str(),
+            "EXPIRED_SESSION"
+                | "CLOSED_SESSION"
+                | "REVOKED_SESSION"
+                | "SESSION_DOES_NOT_EXIST"
+                | "SESSION_EXPIRED"
+                | "INVALID_SESSION"
+        )
+    });
+    if is_session_gone {
+        return EnableBankingError::ExpiredSession(message);
+    }
+
+    EnableBankingError::ApiError {
+        status: status.as_u16(),
+        code,
+        message,
+    }
 }
 
 pub trait BankProvider: Send + Sync {
@@ -211,43 +239,21 @@ impl EnableBankingClient {
                 });
             }
 
-            let parsed_err = serde_json::from_str::<EbErrorBody>(&raw_body).ok();
-            let code = parsed_err
-                .as_ref()
-                .and_then(|e| e.code.clone().or_else(|| e.error.clone()));
-            let message = parsed_err
-                .as_ref()
-                .and_then(|e| e.message.clone().or_else(|| e.detail.clone()))
-                .unwrap_or_else(|| {
-                    if raw_body.trim().is_empty() {
-                        format!("HTTP {}", status.as_u16())
-                    } else {
-                        raw_body.clone()
-                    }
-                });
-
-            let is_expired_code = code.as_deref().is_some_and(|c| {
-                matches!(
-                    c.to_ascii_uppercase().as_str(),
-                    "EXPIRED_SESSION" | "SESSION_EXPIRED" | "INVALID_SESSION"
-                )
-            });
-
-            if status == StatusCode::UNAUTHORIZED || is_expired_code {
-                return Err(EnableBankingError::ExpiredSession(message));
-            }
-
-            return Err(EnableBankingError::ApiError {
-                status: status.as_u16(),
-                code,
-                message,
-            });
+            return Err(parse_error_response(status, &raw_body));
         }
 
         Err(EnableBankingError::RateLimited {
             retry_after_secs: None,
             message: "Rate limit retries exhausted".to_string(),
         })
+    }
+
+    /// Closes a session, which also closes the consent at the bank where the bank supports it.
+    pub async fn delete_session(&self, session_id: &str) -> Result<(), EnableBankingError> {
+        let url = self.build_url(&format!("/sessions/{session_id}"))?;
+        self.send_json::<serde_json::Value, ()>(Method::DELETE, url, None, None)
+            .await?;
+        Ok(())
     }
 
     fn build_url(&self, path: &str) -> Result<Url, EnableBankingError> {
@@ -573,5 +579,19 @@ lwIDAQAB
         assert_eq!(decoded.claims.iss, "enablebanking.com");
         assert_eq!(decoded.claims.aud, "api.enablebanking.com");
         assert!(decoded.claims.exp > decoded.claims.iat);
+    }
+
+    #[test]
+    fn only_session_errors_are_treated_as_an_expired_session() {
+        let parse = |body: &str| parse_error_response(StatusCode::UNAUTHORIZED, body);
+
+        assert!(matches!(
+            parse(r#"{"code": 401, "error": "EXPIRED_SESSION", "message": "Session is expired"}"#),
+            EnableBankingError::ExpiredSession(_)
+        ));
+        assert!(matches!(
+            parse(r#"{"code": 401, "error": "UNAUTHORIZED_ACCESS", "message": "Bad JWT"}"#),
+            EnableBankingError::ApiError { status: 401, .. }
+        ));
     }
 }

@@ -13,7 +13,7 @@ use crate::{
     auth::AppState,
     crypto::{SecretPurpose, decrypt_secret, encrypt_secret},
     enable_banking::{
-        BankProvider, EbAccount, NormalizedTransaction, PsuHeaders, extract_balances,
+        BankProvider, EbAccount, EnableBankingClient, EnableBankingError, NormalizedTransaction, PsuHeaders, extract_balances,
         fetch_all_transactions, normalize_account_type, normalize_transactions,
     },
     error::AppError,
@@ -64,7 +64,6 @@ struct ConnectionRow {
     session_id_encrypted: Option<String>,
     status: String,
     consent_valid_until: Option<DateTime<Utc>>,
-    last_synced_at: Option<DateTime<Utc>>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -72,6 +71,17 @@ struct AccountSyncRow {
     id: Uuid,
     external_uid: Option<String>,
     currency: String,
+    last_synced_at: Option<DateTime<Utc>>,
+}
+
+/// An optional error code for the sync run, and the error itself.
+type SyncError = (Option<String>, AppError);
+
+#[derive(Default)]
+struct SyncTotals {
+    fetched: i32,
+    inserted: i32,
+    updated: i32,
 }
 
 struct SyncGuard {
@@ -331,6 +341,7 @@ pub async fn complete_bank_session(
         inserted.0
     };
 
+    let mut matched_ids: Vec<Uuid> = Vec::new();
     for eb_acc in &session.accounts {
         let (iban, bban) = extract_account_identifiers(eb_acc);
         let currency = eb_acc
@@ -353,15 +364,18 @@ pub async fn complete_bank_session(
             eb_acc.product.as_deref(),
         );
 
-        // Match existing user account by stable IBAN -> BBAN -> external_uid on same connection
+        // Match existing user account by stable IBAN -> BBAN -> external_uid on same connection.
+        // Accounts in different currencies may share an account number.
         let mut matched_account_id: Option<Uuid> = None;
 
         if let Some(ref iban_val) = iban {
             matched_account_id = sqlx::query_scalar::<_, Uuid>(
-                "SELECT id FROM accounts WHERE user_id = $1 AND iban = $2 LIMIT 1",
+                "SELECT id FROM accounts WHERE user_id = $1 AND iban = $2 AND TRIM(currency) = $3 AND id <> ALL($4) LIMIT 1",
             )
             .bind(user_id)
             .bind(iban_val)
+            .bind(&currency)
+            .bind(&matched_ids)
             .fetch_optional(&mut *tx)
             .await?;
         }
@@ -369,10 +383,12 @@ pub async fn complete_bank_session(
             && let Some(ref bban_val) = bban
         {
             matched_account_id = sqlx::query_scalar::<_, Uuid>(
-                "SELECT id FROM accounts WHERE user_id = $1 AND bban = $2 LIMIT 1",
+                "SELECT id FROM accounts WHERE user_id = $1 AND bban = $2 AND TRIM(currency) = $3 AND id <> ALL($4) LIMIT 1",
             )
             .bind(user_id)
             .bind(bban_val)
+            .bind(&currency)
+            .bind(&matched_ids)
             .fetch_optional(&mut *tx)
             .await?;
         }
@@ -388,6 +404,7 @@ pub async fn complete_bank_session(
         }
 
         if let Some(acc_id) = matched_account_id {
+            matched_ids.push(acc_id);
             // Preserve user-edited display_name, include_in_budget, include_in_safe_to_spend, is_archived
             sqlx::query(
                 r#"
@@ -413,13 +430,14 @@ pub async fn complete_bank_session(
             .execute(&mut *tx)
             .await?;
         } else {
-            sqlx::query(
+            let new_id: Uuid = sqlx::query_scalar(
                 r#"
                 INSERT INTO accounts (
                     user_id, connection_id, external_uid, iban, bban,
                     name, account_type, currency
                 )
                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                RETURNING id
                 "#,
             )
             .bind(user_id)
@@ -430,8 +448,9 @@ pub async fn complete_bank_session(
             .bind(&name)
             .bind(account_type)
             .bind(&currency)
-            .execute(&mut *tx)
+            .fetch_one(&mut *tx)
             .await?;
+            matched_ids.push(new_id);
         }
     }
 
@@ -495,7 +514,7 @@ pub async fn sync_connection(
 
     let conn = sqlx::query_as::<_, ConnectionRow>(
         r#"
-        SELECT id, session_id_encrypted, status, consent_valid_until, last_synced_at
+        SELECT id, session_id_encrypted, status, consent_valid_until
         FROM bank_connections
         WHERE id = $1 AND user_id = $2
         "#,
@@ -526,6 +545,7 @@ pub async fn sync_connection(
     .fetch_one(&state.db)
     .await?;
 
+    let mut totals = SyncTotals::default();
     let result = execute_sync_inner(
         state,
         client,
@@ -533,25 +553,25 @@ pub async fn sync_connection(
         user_id,
         &user_base_currency,
         psu.as_ref(),
+        &mut totals,
     )
     .await;
 
-    match result {
-        Ok((fetched_count, inserted_count, updated_count)) => {
-            if (inserted_count > 0 || updated_count > 0)
-                && let Err(err) = crate::services::categorization::run_categorization_for_user(
-                    &state.db, user_id,
-                )
-                .await
-            {
-                tracing::warn!(
-                    %user_id,
-                    %connection_id,
-                    error = %err,
-                    "Auto-categorization after bank sync failed"
-                );
-            }
+    // Accounts that synced before another one failed still have new transactions
+    if (totals.inserted > 0 || totals.updated > 0)
+        && let Err(err) =
+            crate::services::categorization::run_categorization_for_user(&state.db, user_id).await
+    {
+        tracing::warn!(
+            %user_id,
+            %connection_id,
+            error = %err,
+            "Auto-categorization after bank sync failed"
+        );
+    }
 
+    match result {
+        Ok(()) => {
             let now = Utc::now();
             let new_status = compute_connection_status("active", conn.consent_valid_until, now);
 
@@ -586,9 +606,9 @@ pub async fn sync_connection(
                           fetched_count, inserted_count, updated_count, error_code, error_message
                 "#,
             )
-            .bind(fetched_count)
-            .bind(inserted_count)
-            .bind(updated_count)
+            .bind(totals.fetched)
+            .bind(totals.inserted)
+            .bind(totals.updated)
             .bind(run_id)
             .fetch_one(&state.db)
             .await?;
@@ -715,12 +735,18 @@ pub async fn sync_connection(
                 SET finished_at = now(),
                     status = 'failed',
                     error_code = $1,
-                    error_message = $2
-                WHERE id = $3
+                    error_message = $2,
+                    fetched_count = $3,
+                    inserted_count = $4,
+                    updated_count = $5
+                WHERE id = $6
                 "#,
             )
             .bind(err_code.as_deref().unwrap_or("SYNC_FAILED"))
             .bind(&err_msg)
+            .bind(totals.fetched)
+            .bind(totals.inserted)
+            .bind(totals.updated)
             .bind(run_id)
             .execute(&state.db)
             .await;
@@ -745,12 +771,13 @@ pub async fn sync_connection(
 
 async fn execute_sync_inner(
     state: &AppState,
-    client: &crate::enable_banking::EnableBankingClient,
+    client: &EnableBankingClient,
     conn: &ConnectionRow,
     user_id: Uuid,
     user_base_currency: &str,
     psu: Option<&PsuHeaders>,
-) -> Result<(i32, i32, i32), (Option<String>, AppError)> {
+    totals: &mut SyncTotals,
+) -> Result<(), SyncError> {
     let encrypted_session = conn.session_id_encrypted.as_deref().ok_or_else(|| {
         (
             Some("NO_SESSION".to_string()),
@@ -771,7 +798,7 @@ async fn execute_sync_inner(
 
     let accounts = sqlx::query_as::<_, AccountSyncRow>(
         r#"
-        SELECT id, external_uid, TRIM(currency) AS currency
+        SELECT id, external_uid, TRIM(currency) AS currency, last_synced_at
         FROM accounts
         WHERE connection_id = $1 AND user_id = $2 AND is_archived = false
         "#,
@@ -782,33 +809,65 @@ async fn execute_sync_inner(
     .await
     .map_err(|e| (Some("DB_ERROR".to_string()), AppError::Database(e)))?;
 
-    let today = Utc::now().date_naive();
-    let earliest_date_from = today - Duration::days(90);
-    let date_from = match conn.last_synced_at {
-        Some(ts) => (ts - Duration::days(7)).date_naive(),
-        None => earliest_date_from,
-    };
-
-    let mut total_fetched = 0_i32;
-    let mut total_inserted = 0_i32;
-    let mut total_updated = 0_i32;
-
+    // One failing account must not keep the others from syncing
+    let mut first_error: Option<SyncError> = None;
     for account in &accounts {
         let Some(ref external_uid) = account.external_uid else {
             continue;
         };
+        let result = sync_account(
+            state,
+            client,
+            account,
+            external_uid,
+            user_id,
+            user_base_currency,
+            psu,
+            totals,
+        )
+        .await;
+        if let Err(err) = result {
+            tracing::warn!(account_id = %account.id, error = %err.1, "Account sync failed");
+            let is_session_expired = err.0.as_deref() == Some("EXPIRED_SESSION");
+            if is_session_expired {
+                return Err(err);
+            }
+            first_error.get_or_insert(err);
+        }
+    }
 
-        // 1. Fetch & update balances
-        let balances_resp = client.get_balances(external_uid, psu).await.map_err(|e| {
-            let code = match &e {
-                crate::enable_banking::EnableBankingError::ExpiredSession(_) => Some("EXPIRED_SESSION".to_string()),
-                crate::enable_banking::EnableBankingError::RateLimited { .. } => Some("RATE_LIMITED".to_string()),
-                _ => Some("BALANCES_ERROR".to_string()),
-            };
-            (code, AppError::from(e))
-        })?;
+    first_error.map_or(Ok(()), Err)
+}
 
-        let (booked_minor, available_minor) = extract_balances(&balances_resp.balances);
+#[allow(clippy::too_many_arguments)]
+async fn sync_account(
+    state: &AppState,
+    client: &EnableBankingClient,
+    account: &AccountSyncRow,
+    external_uid: &str,
+    user_id: Uuid,
+    user_base_currency: &str,
+    psu: Option<&PsuHeaders>,
+    totals: &mut SyncTotals,
+) -> Result<(), SyncError> {
+    let sync_started_at = Utc::now();
+    let today = sync_started_at.date_naive();
+    let earliest_date_from = today - Duration::days(90);
+    let date_from = account.last_synced_at.map_or(earliest_date_from, |ts| {
+        (ts - Duration::days(7)).date_naive().max(earliest_date_from)
+    });
+
+    // 1. Fetch & update balances
+    let balances_resp = client.get_balances(external_uid, psu).await.map_err(|e| {
+        let code = match &e {
+            EnableBankingError::ExpiredSession(_) => Some("EXPIRED_SESSION".to_string()),
+            EnableBankingError::RateLimited { .. } => Some("RATE_LIMITED".to_string()),
+            _ => Some("BALANCES_ERROR".to_string()),
+        };
+        (code, AppError::from(e))
+    })?;
+
+    if let Some((booked_minor, available_minor)) = extract_balances(&balances_resp.balances) {
         sqlx::query(
             r#"
             UPDATE accounts
@@ -825,48 +884,56 @@ async fn execute_sync_inner(
         .execute(&state.db)
         .await
         .map_err(|e| (Some("DB_ERROR".to_string()), AppError::Database(e)))?;
-
-        // 2. Fetch & normalize transactions, reaching back to the oldest pending one so that a
-        // pending transaction missing from the response is known to be gone
-        let oldest_pending: Option<NaiveDate> = sqlx::query_scalar(
-            "SELECT MIN(booking_date) FROM transactions WHERE account_id = $1 AND status = 'pending'",
-        )
-        .bind(account.id)
-        .fetch_one(&state.db)
-        .await
-        .map_err(|e| (Some("DB_ERROR".to_string()), AppError::Database(e)))?;
-        let account_date_from = oldest_pending.map_or(date_from, |oldest| {
-            oldest.max(earliest_date_from).min(date_from)
-        });
-
-        let fetched = fetch_all_transactions(client, external_uid, Some(account_date_from), Some(today), psu)
-            .await
-            .map_err(|e| {
-                let code = match &e {
-                    crate::enable_banking::EnableBankingError::ExpiredSession(_) => Some("EXPIRED_SESSION".to_string()),
-                    crate::enable_banking::EnableBankingError::RateLimited { .. } => Some("RATE_LIMITED".to_string()),
-                    _ => Some("TRANSACTIONS_ERROR".to_string()),
-                };
-                (code, AppError::from(e))
-            })?;
-
-        let normalized = normalize_transactions(account.id, &account.currency, fetched.items);
-        total_fetched += normalized.len() as i32;
-
-        let stored =
-            store_transactions(&state.db, user_id, account.id, user_base_currency, normalized)
-                .await?;
-        total_inserted += stored.inserted;
-        total_updated += stored.updated;
-
-        if fetched.is_complete {
-            remove_stale_pending(&state.db, user_id, account.id, today, &stored.ids)
-                .await
-                .map_err(|e| (Some("DB_ERROR".to_string()), e))?;
-        }
     }
 
-    Ok((total_fetched, total_inserted, total_updated))
+    // 2. Fetch & normalize transactions, reaching back to the oldest pending one so that a
+    // pending transaction missing from the response is known to be gone
+    let oldest_pending: Option<NaiveDate> = sqlx::query_scalar(
+        "SELECT MIN(booking_date) FROM transactions WHERE account_id = $1 AND status = 'pending'",
+    )
+    .bind(account.id)
+    .fetch_one(&state.db)
+    .await
+    .map_err(|e| (Some("DB_ERROR".to_string()), AppError::Database(e)))?;
+    let account_date_from = oldest_pending.map_or(date_from, |oldest| {
+        oldest.max(earliest_date_from).min(date_from)
+    });
+
+    let fetched = fetch_all_transactions(client, external_uid, Some(account_date_from), Some(today), psu)
+        .await
+        .map_err(|e| {
+            let code = match &e {
+                EnableBankingError::ExpiredSession(_) => Some("EXPIRED_SESSION".to_string()),
+                EnableBankingError::RateLimited { .. } => Some("RATE_LIMITED".to_string()),
+                _ => Some("TRANSACTIONS_ERROR".to_string()),
+            };
+            (code, AppError::from(e))
+        })?;
+
+    let normalized = normalize_transactions(account.id, &account.currency, fetched.items);
+    totals.fetched += normalized.len() as i32;
+
+    let stored =
+        store_transactions(&state.db, user_id, account.id, user_base_currency, normalized)
+            .await?;
+    totals.inserted += stored.inserted;
+    totals.updated += stored.updated;
+
+    if fetched.is_complete {
+        remove_stale_pending(&state.db, user_id, account.id, today, &stored.ids)
+            .await
+            .map_err(|e| (Some("DB_ERROR".to_string()), e))?;
+    }
+
+    sqlx::query("UPDATE accounts SET last_synced_at = $1 WHERE id = $2 AND user_id = $3")
+        .bind(sync_started_at)
+        .bind(account.id)
+        .bind(user_id)
+        .execute(&state.db)
+        .await
+        .map_err(|e| (Some("DB_ERROR".to_string()), AppError::Database(e)))?;
+
+    Ok(())
 }
 
 struct StoredTransactions {
@@ -882,7 +949,7 @@ async fn store_transactions(
     account_id: Uuid,
     user_base_currency: &str,
     normalized: Vec<NormalizedTransaction>,
-) -> Result<StoredTransactions, (Option<String>, AppError)> {
+) -> Result<StoredTransactions, SyncError> {
     let mut stored_ids: HashSet<Uuid> = HashSet::new();
     let mut inserted = 0_i32;
     let mut updated = 0_i32;
@@ -1198,6 +1265,34 @@ async fn remove_stale_pending(
     tx.commit().await?;
 
     Ok(())
+}
+
+/// Closes bank sessions the user no longer needs. Runs in the background: disconnecting must work
+/// even when the provider is unavailable, and an unclosed consent still expires on its own.
+pub fn close_bank_sessions(state: &AppState, user_id: Uuid, encrypted_sessions: Vec<String>) {
+    let Some(client) = state.enable_banking.clone() else {
+        return;
+    };
+    let encryption_key = state.config.encryption_key;
+    tokio::spawn(async move {
+        for encrypted in encrypted_sessions {
+            let result = match decrypt_secret(
+                &encryption_key,
+                SecretPurpose::BankSession,
+                user_id,
+                &encrypted,
+            ) {
+                Ok(session_id) => client
+                    .delete_session(&session_id)
+                    .await
+                    .map_err(|e| e.to_string()),
+                Err(err) => Err(err.to_string()),
+            };
+            if let Err(err) = result {
+                tracing::warn!(%user_id, error = %err, "Failed to close bank session");
+            }
+        }
+    });
 }
 
 #[cfg(test)]

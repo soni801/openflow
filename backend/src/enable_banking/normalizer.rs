@@ -165,7 +165,8 @@ fn signed_balance_minor(bal: &EbBalance) -> Option<i64> {
 }
 
 /// Extracts `(booked_balance_minor, available_balance_minor)` from Enable Banking balance list.
-pub fn extract_balances(balances: &[EbBalance]) -> (i64, i64) {
+/// Returns the booked and available balance, or `None` if the bank sent no usable balance.
+pub fn extract_balances(balances: &[EbBalance]) -> Option<(i64, i64)> {
     let find_by_priority = |priorities: &[&str]| -> Option<i64> {
         for code in priorities {
             if let Some(bal) = balances.iter().find(|b| {
@@ -181,12 +182,11 @@ pub fn extract_balances(balances: &[EbBalance]) -> (i64, i64) {
     };
 
     let booked = find_by_priority(&["CLBD", "ITBD", "PRCD", "OPBD"])
-        .or_else(|| balances.first().and_then(signed_balance_minor))
-        .unwrap_or(0);
+        .or_else(|| balances.first().and_then(signed_balance_minor))?;
 
     let available = find_by_priority(&["ITAV", "CLAV", "XPCD", "FWAV"]).unwrap_or(booked);
 
-    (booked, available)
+    Some((booked, available))
 }
 
 fn str_at<'a>(val: &'a Value, keys: &[&str]) -> Option<&'a str> {

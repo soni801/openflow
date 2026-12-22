@@ -972,12 +972,20 @@ pub async fn delete_account(
         .execute(&mut *tx)
         .await?;
 
+    let bank_sessions: Vec<String> = sqlx::query_scalar(
+        "SELECT session_id_encrypted FROM bank_connections WHERE user_id = $1 AND session_id_encrypted IS NOT NULL",
+    )
+    .bind(auth.user_id)
+    .fetch_all(&mut *tx)
+    .await?;
+
     sqlx::query("DELETE FROM users WHERE id = $1")
         .bind(auth.user_id)
         .execute(&mut *tx)
         .await?;
 
     tx.commit().await?;
+    crate::services::sync::close_bank_sessions(&state, auth.user_id, bank_sessions);
 
     if let Some(mailer) = state.mailer.as_ref()
         && let Err(err) = mailer
