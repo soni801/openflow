@@ -919,7 +919,8 @@ async fn store_transactions(
             fx_rate,
         );
 
-        // Stage 1: Exact deduplication (entry_reference -> external_transaction_id -> fingerprint_hash)
+        // Stage 1: Exact deduplication (entry_reference -> fingerprint_hash). transaction_id is
+        // not used, since the provider may change it between fetches.
         let mut existing_id: Option<Uuid> = None;
         if let Some(ref er) = tx_item.entry_reference {
             existing_id = sqlx::query_scalar(
@@ -927,18 +928,6 @@ async fn store_transactions(
             )
             .bind(account_id)
             .bind(er)
-            .fetch_optional(db)
-            .await
-            .map_err(|e| (Some("DB_ERROR".to_string()), AppError::Database(e)))?;
-        }
-        if existing_id.is_none()
-            && let Some(ref ext) = tx_item.external_transaction_id
-        {
-            existing_id = sqlx::query_scalar(
-                "SELECT id FROM transactions WHERE account_id = $1 AND external_transaction_id = $2 LIMIT 1",
-            )
-            .bind(account_id)
-            .bind(ext)
             .fetch_optional(db)
             .await
             .map_err(|e| (Some("DB_ERROR".to_string()), AppError::Database(e)))?;

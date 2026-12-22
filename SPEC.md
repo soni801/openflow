@@ -133,7 +133,7 @@ Conventions: `UUID` primary keys, `TIMESTAMPTZ` timestamps, `BIGINT` minor curre
 | | `categorization_feedback` | `id`, `user_id`, `transaction_id`, `previous_category_id`, `new_category_id`, `extracted_features` (`JSONB`), `applied_to_similar_count`, `created_at` |
 
 ### Key Indexes & Constraints
-- Unique partial indexes on `transactions`: `(account_id, entry_reference) WHERE entry_reference IS NOT NULL` and `(account_id, external_transaction_id) WHERE external_transaction_id IS NOT NULL`.
+- Unique partial index on `transactions`: `(account_id, entry_reference) WHERE entry_reference IS NOT NULL`. `external_transaction_id` is not unique, since the provider may change it between fetches.
 - Composite query indexes: `(user_id, booking_date DESC)`, `(user_id, category_id, booking_date DESC)`, `(account_id, status)`.
 
 ---
@@ -160,10 +160,10 @@ Mounted as a Streamable HTTP service via `rmcp` using the exact same PAT authent
 1. **Environments:** Support both **Sandbox** (development/testing) and **Restricted Mode** (free personal production access to Norwegian banks) via environment configuration.
 2. **JWT Authentication:** Sign short-lived RS256 JWTs (`iss`, `aud`, `iat`, `exp`, `kid` = application ID) using a read-only mounted RSA `.pem` private key.
 3. **Consent Lifecycle (90–180 days):** Norwegian banks enforce BankID SCA expiration and may occasionally return `401 EXPIRED_SESSION` early. Track `consent_valid_until`, surface warnings 14 days prior, and match reconnected accounts by stable `iban`/`bban` rather than transient session account `uid`.
-4. **PSD2 Rate Limits:** Background sync defaults to **3×/day** (leaving margin under the 4×/day PSU-absent cap), tracks per-connection calls, applies exponential backoff on `429`, and passes PSU headers on user-triggered syncs.
+4. **PSD2 Rate Limits:** Background sync defaults to **3×/day** (leaving margin under the 4×/day PSU-absent cap), waits a full interval after a failed scheduled sync, applies exponential backoff on `429`, and passes PSU headers on user-triggered syncs.
 5. **Deduplication & `PDNG` → `BOOK` Reconciliation:**
    - Fetch with a **7-day overlap window** before `last_synced_at`.
-   - Deduplicate via `entry_reference` → `external_transaction_id` → deterministic `fingerprint_hash`.
+   - Deduplicate via `entry_reference` → deterministic `fingerprint_hash`; never via `external_transaction_id`, which may change between fetches.
    - Run an in-place reconciliation pass matching incoming `BOOK` transactions against existing `PDNG` rows (`±5` days, matching/similar merchant and amount) and upgrade the row in place so manual categories, locks, and notes are preserved.
 6. **Pagination (`continuation_key`):** Iterate strictly until `continuation_key` is absent/null—even if an intermediate page returns an empty transaction array—bounded by a max-page safety guard.
 7. **Bank Normalization:** Isolate bank quirks (`creditDebitIndicator` `CRDT`/`DBIT`, signed vs. unsigned amounts, credit card conventions, Norwegian remittance text) inside a dedicated normalizer while retaining `raw_payload`.
