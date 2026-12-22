@@ -584,6 +584,29 @@ pub async fn revalue_user_foreign_transactions(
     Ok(updated_count)
 }
 
+/// Revalues transactions that were stored at the 1:1 placeholder rate because no FX rate was
+/// available when they were synced.
+pub async fn revalue_unconverted_transactions(db: &PgPool) -> Result<i64, AppError> {
+    let users = sqlx::query_as::<_, (Uuid, String)>(
+        r#"
+        SELECT DISTINCT u.id, TRIM(u.base_currency)
+        FROM users u
+        JOIN transactions t ON t.user_id = u.id
+        WHERE t.fx_rate_used = 1.0
+          AND t.currency <> u.base_currency
+        "#,
+    )
+    .fetch_all(db)
+    .await?;
+
+    let mut updated_count = 0_i64;
+    for (user_id, base_currency) in users {
+        updated_count += revalue_user_foreign_transactions(db, user_id, &base_currency).await?;
+    }
+
+    Ok(updated_count)
+}
+
 /// Revalues all transactions for a user after their `base_currency` changes.
 pub async fn revalue_all_user_transactions_for_base_currency(
     db: &PgPool,

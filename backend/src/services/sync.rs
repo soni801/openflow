@@ -19,7 +19,7 @@ use crate::{
     error::AppError,
     services::{
         categorization::release_transfer_partners,
-        fx::{convert_minor_amount, get_fx_rate},
+        fx::{convert_minor_amount, get_fx_rate, refresh_fx_rates},
     },
 };
 
@@ -886,11 +886,30 @@ async fn store_transactions(
     let mut stored_ids: HashSet<Uuid> = HashSet::new();
     let mut inserted = 0_i32;
     let mut updated = 0_i32;
+    let mut fx_refresh_attempted = false;
 
     for tx_item in normalized {
-        let fx = get_fx_rate(db, tx_item.booking_date, &tx_item.currency, user_base_currency)
+        let mut fx = get_fx_rate(db, tx_item.booking_date, &tx_item.currency, user_base_currency)
             .await
             .map_err(|e| (Some("FX_ERROR".to_string()), e))?;
+        if fx.is_fallback && !fx_refresh_attempted {
+            // New installs can sync before the scheduler has fetched any rates. If this fails,
+            // the scheduler revalues the transaction once a rate is available.
+            fx_refresh_attempted = true;
+            match refresh_fx_rates(db).await {
+                Ok(_) => {
+                    fx = get_fx_rate(
+                        db,
+                        tx_item.booking_date,
+                        &tx_item.currency,
+                        user_base_currency,
+                    )
+                    .await
+                    .map_err(|e| (Some("FX_ERROR".to_string()), e))?;
+                }
+                Err(err) => tracing::warn!(error = %err, "FX rate refresh during sync failed"),
+            }
+        }
         let fx_rate = fx.rate;
 
         let base_amount_minor = convert_minor_amount(

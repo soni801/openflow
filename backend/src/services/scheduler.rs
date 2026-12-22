@@ -54,6 +54,11 @@ async fn run_scheduler_tick(state: &AppState) {
                     latest_rate_date = ?res.latest_rate_date,
                     "Refreshed daily FX rates"
                 );
+                if let Err(err) =
+                    crate::services::fx::revalue_unconverted_transactions(&state.db).await
+                {
+                    tracing::warn!(error = %err, "Failed to revalue unconverted transactions");
+                }
             }
             Err(err) => {
                 tracing::warn!(error = %err, "Scheduled FX rate refresh failed");
