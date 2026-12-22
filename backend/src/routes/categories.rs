@@ -416,6 +416,21 @@ pub async fn delete_category(
         ));
     }
 
+    // Rules that only assigned this category would keep matching and block the rules below them
+    sqlx::query(
+        r#"
+        UPDATE categorization_rules
+        SET is_active = false
+        WHERE target_category_id = $1
+          AND user_id = $2
+          AND (target_kind IS NULL OR target_kind IN ('expense', 'income'))
+        "#,
+    )
+    .bind(id)
+    .bind(auth.user_id)
+    .execute(&mut *tx)
+    .await?;
+
     sqlx::query("DELETE FROM categories WHERE id = $1 AND user_id = $2")
         .bind(id)
         .bind(auth.user_id)

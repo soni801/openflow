@@ -254,6 +254,62 @@ function buildConditionsFromForm(form: RuleFormState): RuleConditions {
   return conditions;
 }
 
+function DeleteWithConfirm({
+  isConfirming,
+  isDeleting,
+  label,
+  warning,
+  onAsk,
+  onCancel,
+  onConfirm,
+}: {
+  isConfirming: boolean;
+  isDeleting: boolean;
+  label: string;
+  warning?: string;
+  onAsk: () => void;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  if (!isConfirming) {
+    return (
+      <button
+        type="button"
+        disabled={isDeleting}
+        onClick={onAsk}
+        aria-label={label}
+        className="rounded-lg border border-slate-700/80 bg-slate-900 p-1.5 text-slate-400 transition hover:border-rose-500/35 hover:bg-rose-500/10 hover:text-rose-300 disabled:opacity-50"
+      >
+        <Trash2 className="h-3.5 w-3.5" />
+      </button>
+    );
+  }
+
+  return (
+    <div className="flex flex-wrap items-center justify-end gap-1">
+      {warning && <span className="text-[11px] text-slate-400">{warning}</span>}
+      <button
+        type="button"
+        disabled={isDeleting}
+        onClick={onConfirm}
+        aria-label={`Confirm: ${label}`}
+        className="inline-flex items-center gap-1 rounded-md bg-rose-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-rose-500 disabled:opacity-60"
+      >
+        {isDeleting && <Loader2 className="h-3 w-3 animate-spin" />}
+        <span>Delete</span>
+      </button>
+      <button
+        type="button"
+        disabled={isDeleting}
+        onClick={onCancel}
+        className="rounded-md border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
+      >
+        Cancel
+      </button>
+    </div>
+  );
+}
+
 export function RulesTab({ canWrite = true }: { canWrite?: boolean }) {
   const queryClient = useQueryClient();
 
@@ -408,6 +464,8 @@ export function RulesTab({ canWrite = true }: { canWrite?: boolean }) {
       }
     },
   });
+
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const deleteRuleMutation = useMutation({
     mutationFn: api.deleteRule,
@@ -1339,19 +1397,14 @@ export function RulesTab({ canWrite = true }: { canWrite?: boolean }) {
                           <Pencil className="h-3.5 w-3.5" />
                         </button>
 
-                        <button
-                          type="button"
-                          disabled={isDeleting}
-                          onClick={() => deleteRuleMutation.mutate(rule.id)}
-                          aria-label={`Delete rule ${rule.name}`}
-                          className="rounded-lg border border-slate-700/80 bg-slate-900 p-1.5 text-slate-400 transition hover:border-rose-500/35 hover:bg-rose-500/10 hover:text-rose-300 disabled:opacity-50"
-                        >
-                          {isDeleting ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <Trash2 className="h-3.5 w-3.5" />
-                          )}
-                        </button>
+                        <DeleteWithConfirm
+                          isConfirming={confirmDeleteId === rule.id}
+                          isDeleting={isDeleting}
+                          label={`Delete rule ${rule.name}`}
+                          onAsk={() => setConfirmDeleteId(rule.id)}
+                          onCancel={() => setConfirmDeleteId(null)}
+                          onConfirm={() => deleteRuleMutation.mutate(rule.id)}
+                        />
                       </div>
                     )}
                   </div>
@@ -1647,19 +1700,15 @@ export function RulesTab({ canWrite = true }: { canWrite?: boolean }) {
                         </button>
 
                         {!cat.is_system && (
-                          <button
-                            type="button"
-                            disabled={isDeleting}
-                            onClick={() => deleteCategoryMutation.mutate(cat.id)}
-                            aria-label={`Delete category ${cat.name}`}
-                            className="rounded-lg border border-slate-700/80 bg-slate-900 p-1.5 text-slate-400 transition hover:border-rose-500/35 hover:bg-rose-500/10 hover:text-rose-300 disabled:opacity-50"
-                          >
-                            {isDeleting ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            ) : (
-                              <Trash2 className="h-3.5 w-3.5" />
-                            )}
-                          </button>
+                          <DeleteWithConfirm
+                            isConfirming={confirmDeleteId === cat.id}
+                            isDeleting={isDeleting}
+                            label={`Delete category ${cat.name}`}
+                            warning="Its transactions become uncategorized."
+                            onAsk={() => setConfirmDeleteId(cat.id)}
+                            onCancel={() => setConfirmDeleteId(null)}
+                            onConfirm={() => deleteCategoryMutation.mutate(cat.id)}
+                          />
                         )}
                       </div>
                     )}
