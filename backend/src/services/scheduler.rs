@@ -128,15 +128,24 @@ async fn run_scheduler_tick(state: &AppState) {
         return;
     }
 
+    // Failed attempts also wait a full interval, since they count towards the bank's daily limit
     let cutoff = Utc::now() - chrono::Duration::hours(state.config.sync_interval_hours as i64);
     let due_connections = sqlx::query_as::<_, DueConnectionRow>(
         r#"
-        SELECT id, user_id
-        FROM bank_connections
-        WHERE status IN ('active', 'expiring_soon')
-          AND session_id_encrypted IS NOT NULL
-          AND (last_synced_at IS NULL OR last_synced_at < $1)
-        ORDER BY last_synced_at ASC NULLS FIRST
+        SELECT c.id, c.user_id
+        FROM bank_connections c
+        WHERE c.status IN ('active', 'expiring_soon')
+          AND c.session_id_encrypted IS NOT NULL
+          AND (c.last_synced_at IS NULL OR c.last_synced_at < $1)
+          AND NOT EXISTS (
+              SELECT 1
+              FROM sync_runs r
+              WHERE r.user_id = c.user_id
+                AND r.connection_id = c.id
+                AND r.trigger = 'scheduled'
+                AND r.started_at >= $1
+          )
+        ORDER BY c.last_synced_at ASC NULLS FIRST
         "#,
     )
     .bind(cutoff)
