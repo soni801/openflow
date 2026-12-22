@@ -332,16 +332,24 @@ impl BankProvider for EnableBankingClient {
 
 /// Fetches all transaction pages for an account, strictly iterating until `continuation_key`
 /// is absent/empty even when an intermediate page returns an empty `transactions` array.
+/// Transactions returned for a date range.
+pub struct FetchedTransactions {
+    pub items: Vec<serde_json::Value>,
+    /// `false` when pagination stopped early, so a missing transaction may still exist at the bank.
+    pub is_complete: bool,
+}
+
 pub async fn fetch_all_transactions<P: BankProvider + ?Sized>(
     provider: &P,
     account_uid: &str,
     date_from: Option<NaiveDate>,
     date_to: Option<NaiveDate>,
     psu: Option<&PsuHeaders>,
-) -> Result<Vec<serde_json::Value>, EnableBankingError> {
+) -> Result<FetchedTransactions, EnableBankingError> {
     let mut all = Vec::new();
     let mut continuation_key: Option<String> = None;
     let mut seen_keys = HashSet::new();
+    let mut is_complete = false;
 
     for page_idx in 0..MAX_TRANSACTION_PAGES {
         let page = provider
@@ -368,11 +376,17 @@ pub async fn fetch_all_transactions<P: BankProvider + ?Sized>(
                 }
                 continuation_key = Some(next_key);
             }
-            _ => break,
+            _ => {
+                is_complete = true;
+                break;
+            }
         }
     }
 
-    Ok(all)
+    Ok(FetchedTransactions {
+        items: all,
+        is_complete,
+    })
 }
 
 #[cfg(test)]
@@ -466,12 +480,13 @@ mod tests {
             repeat_key: false,
         };
 
-        let items = fetch_all_transactions(&provider, "acc-1", None, None, None)
+        let fetched = fetch_all_transactions(&provider, "acc-1", None, None, None)
             .await
             .expect("pagination succeeds");
 
         assert_eq!(calls.load(Ordering::SeqCst), 3);
-        assert_eq!(items.len(), 3);
+        assert_eq!(fetched.items.len(), 3);
+        assert!(fetched.is_complete);
     }
 
     #[tokio::test]
@@ -482,12 +497,13 @@ mod tests {
             repeat_key: true,
         };
 
-        let items = fetch_all_transactions(&provider, "acc-1", None, None, None)
+        let fetched = fetch_all_transactions(&provider, "acc-1", None, None, None)
             .await
             .expect("stops on repeated key");
 
         assert_eq!(calls.load(Ordering::SeqCst), 2);
-        assert_eq!(items.len(), 2);
+        assert_eq!(fetched.items.len(), 2);
+        assert!(!fetched.is_complete);
     }
 
     #[test]

@@ -352,6 +352,8 @@ pub fn normalize_transactions(
         let is_debit = amount_minor < 0;
 
         let status = match str_at(&raw, &["status"]).map(|s| s.to_ascii_uppercase()).as_deref() {
+            // Cancelled and rejected transactions never moved any money.
+            Some("CNCL" | "RJCT") => continue,
             Some("PDNG") => "pending",
             _ => "booked",
         };
@@ -405,13 +407,19 @@ pub fn normalize_transactions(
             remittance_info.as_deref().unwrap_or("")
         );
 
-        let fingerprint_hash = if entry_reference.is_none() && external_transaction_id.is_none() {
-            let count = base_fingerprint_counts.entry(base_fp.clone()).or_insert(0);
-            let fp_input = format!("{base_fp}#{count}");
-            *count += 1;
-            sha256_hex(&fp_input)
-        } else {
+        // Only `entry_reference` identifies a transaction: `transaction_id` may change on every
+        // fetch. Without a reference, identical transactions are told apart by their position.
+        let fingerprint_hash = if entry_reference.is_some() {
             sha256_hex(&base_fp)
+        } else {
+            let count = base_fingerprint_counts.entry(base_fp.clone()).or_insert(0);
+            let occurrence = *count;
+            *count += 1;
+            if occurrence == 0 && external_transaction_id.is_some() {
+                sha256_hex(&base_fp)
+            } else {
+                sha256_hex(&format!("{base_fp}#{occurrence}"))
+            }
         };
 
         let kind = if amount_minor < 0 { "expense" } else { "income" };
@@ -500,6 +508,13 @@ mod tests {
                 },
                 "creditor": { "name": "Spotify AB" }
             }),
+            // 5. Cancelled authorization (skipped)
+            json!({
+                "status": "CNCL",
+                "booking_date": "2026-12-04",
+                "transaction_amount": { "amount": "500.00", "currency": "NOK" },
+                "credit_debit_indicator": "DBIT"
+            }),
         ];
 
         let txs = normalize_transactions(account_id, "NOK", fixtures);
@@ -547,5 +562,33 @@ mod tests {
         assert_ne!(batch1[0].fingerprint_hash, batch1[1].fingerprint_hash);
         assert_eq!(batch1[0].fingerprint_hash, batch2[0].fingerprint_hash);
         assert_eq!(batch1[1].fingerprint_hash, batch2[1].fingerprint_hash);
+    }
+
+    #[test]
+    fn identical_transactions_keep_their_fingerprints_when_transaction_ids_change() {
+        let account_id = Uuid::new_v4();
+        let fetch = |transaction_ids: [&str; 2]| {
+            let items = transaction_ids
+                .iter()
+                .map(|id| {
+                    json!({
+                        "transaction_id": id,
+                        "status": "BOOK",
+                        "booking_date": "2026-12-05",
+                        "transaction_amount": { "amount": "45.00", "currency": "NOK" },
+                        "credit_debit_indicator": "DBIT",
+                        "creditor": { "name": "Narvesen" }
+                    })
+                })
+                .collect();
+            normalize_transactions(account_id, "NOK", items)
+                .into_iter()
+                .map(|tx| tx.fingerprint_hash)
+                .collect::<Vec<_>>()
+        };
+
+        let first = fetch(["a", "b"]);
+        assert_ne!(first[0], first[1]);
+        assert_eq!(first, fetch(["c", "d"]));
     }
 }
