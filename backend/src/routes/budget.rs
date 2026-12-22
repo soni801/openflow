@@ -676,7 +676,13 @@ pub async fn trigger_fx_refresh(
 
     let refreshed = refresh_fx_rates(&state.db).await?;
     let revalued =
-        revalue_user_foreign_transactions(&state.db, auth.user_id, &auth.base_currency).await?;
+        revalue_user_foreign_transactions(
+            &state.db,
+            &mut *state.db.acquire().await?,
+            auth.user_id,
+            &auth.base_currency,
+        )
+        .await?;
 
     let (actor_type, actor_id) = auth.audit_actor();
     sqlx::query(

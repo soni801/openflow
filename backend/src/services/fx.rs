@@ -4,14 +4,17 @@ use chrono::NaiveDate;
 use regex::Regex;
 use serde::Serialize;
 use serde_json::Value;
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::error::AppError;
 
 const NORGES_BANK_URL: &str =
-    "https://data.norges-bank.no/api/data/EXR/B..NOK.SP?format=sdmx-json&lastNObservations=10";
+    "https://data.norges-bank.no/api/data/EXR/B..NOK.SP?format=sdmx-json&lastNObservations=";
+const DAILY_OBSERVATIONS: u32 = 10;
+/// Business days covering the 90 days of history a first bank sync imports.
+const BACKFILL_OBSERVATIONS: u32 = 70;
 const ECB_DAILY_URL: &str = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml";
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -480,7 +483,22 @@ pub async fn refresh_fx_rates(db: &PgPool) -> Result<FxRefreshResult, AppError> 
     let mut entries: Vec<FxRateEntry> = Vec::new();
     let mut source = String::new();
 
-    match client.get(NORGES_BANK_URL).send().await {
+    // Checked for one active currency, since discontinued ones only have years-old rates
+    let has_history: bool = sqlx::query_scalar(
+        r#"
+        SELECT EXISTS (
+            SELECT 1 FROM exchange_rates
+            WHERE source = 'norges_bank'
+              AND base_currency = 'EUR'
+              AND rate_date BETWEEN CURRENT_DATE - 100 AND CURRENT_DATE - 85
+        )
+        "#,
+    )
+    .fetch_one(db)
+    .await?;
+    let observations = if has_history { DAILY_OBSERVATIONS } else { BACKFILL_OBSERVATIONS };
+
+    match client.get(format!("{NORGES_BANK_URL}{observations}")).send().await {
         Ok(resp) if resp.status().is_success() => match resp.text().await {
             Ok(body) => match parse_norges_bank_sdmx_json(&body) {
                 Ok(parsed) if !parsed.is_empty() => {
@@ -530,6 +548,7 @@ pub async fn refresh_fx_rates(db: &PgPool) -> Result<FxRefreshResult, AppError> 
 /// whenever a valid cached FX rate is available.
 pub async fn revalue_user_foreign_transactions(
     db: &PgPool,
+    conn: &mut PgConnection,
     user_id: Uuid,
     user_base_currency: &str,
 ) -> Result<i64, AppError> {
@@ -548,7 +567,7 @@ pub async fn revalue_user_foreign_transactions(
     )
     .bind(user_id)
     .bind(user_base_currency.trim().to_ascii_uppercase())
-    .fetch_all(db)
+    .fetch_all(&mut *conn)
     .await?;
 
     let mut updated_count = 0_i64;
@@ -576,7 +595,7 @@ pub async fn revalue_user_foreign_transactions(
         .bind(fx.rate)
         .bind(row.id)
         .bind(user_id)
-        .execute(db)
+        .execute(&mut *conn)
         .await?;
         updated_count += 1;
     }
@@ -599,17 +618,21 @@ pub async fn revalue_unconverted_transactions(db: &PgPool) -> Result<i64, AppErr
     .fetch_all(db)
     .await?;
 
+    let mut conn = db.acquire().await?;
     let mut updated_count = 0_i64;
     for (user_id, base_currency) in users {
-        updated_count += revalue_user_foreign_transactions(db, user_id, &base_currency).await?;
+        updated_count +=
+            revalue_user_foreign_transactions(db, &mut conn, user_id, &base_currency).await?;
     }
 
     Ok(updated_count)
 }
 
-/// Revalues all transactions for a user after their `base_currency` changes.
+/// Revalues all transactions for a user after their `base_currency` changes. Currencies without a
+/// rate get the 1:1 placeholder instead of keeping amounts in the old base currency.
 pub async fn revalue_all_user_transactions_for_base_currency(
     db: &PgPool,
+    conn: &mut PgConnection,
     user_id: Uuid,
     new_base_currency: &str,
 ) -> Result<i64, AppError> {
@@ -621,19 +644,18 @@ pub async fn revalue_all_user_transactions_for_base_currency(
             fx_rate_used = 1.0,
             updated_at = now()
         WHERE user_id = $1
-          AND TRIM(currency) = $2
           AND (base_amount_minor <> amount_minor OR fx_rate_used <> 1.0)
         "#,
     )
     .bind(user_id)
-    .bind(&normalized)
-    .execute(db)
+    .execute(&mut *conn)
     .await?;
 
-    let same_currency_updated = res.rows_affected() as i64;
-    let foreign_updated = revalue_user_foreign_transactions(db, user_id, &normalized).await?;
+    let reset_count = res.rows_affected() as i64;
+    let foreign_count =
+        revalue_user_foreign_transactions(db, conn, user_id, &normalized).await?;
 
-    Ok(same_currency_updated + foreign_updated)
+    Ok(reset_count.max(foreign_count))
 }
 
 #[cfg(test)]

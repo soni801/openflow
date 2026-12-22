@@ -204,6 +204,44 @@ pub async fn update_profile(
 
     let currency_changed = next_base_currency != existing.base_currency;
 
+    // Rates are fetched before anything changes, so amounts never end up in mixed currencies
+    let fx = if currency_changed {
+        let today = Utc::now().date_naive();
+        let mut fx =
+            get_fx_rate(&state.db, today, &existing.base_currency, &next_base_currency).await?;
+        if fx.is_fallback {
+            if let Err(err) = refresh_fx_rates(&state.db).await {
+                tracing::warn!(
+                    user_id = %auth.user_id,
+                    from = %existing.base_currency,
+                    to = %next_base_currency,
+                    error = %err,
+                    "Failed to refresh FX rates during base currency change"
+                );
+            } else {
+                fx = get_fx_rate(&state.db, today, &existing.base_currency, &next_base_currency)
+                    .await?;
+            }
+        }
+        if fx.is_fallback {
+            let has_transactions: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM transactions WHERE user_id = $1)",
+            )
+            .bind(auth.user_id)
+            .fetch_one(&state.db)
+            .await?;
+            if has_transactions {
+                return Err(AppError::ServiceUnavailable(
+                    "No exchange rate is available for this currency right now. Your base currency was not changed."
+                        .to_string(),
+                ));
+            }
+        }
+        Some(fx)
+    } else {
+        None
+    };
+
     let mut tx = state.db.begin().await?;
     sqlx::query(
         r#"
@@ -237,45 +275,14 @@ pub async fn update_profile(
     .execute(&mut *tx)
     .await?;
 
-    tx.commit().await?;
-
-    let currency_migration = if currency_changed {
-        let today = Utc::now().date_naive();
-        let mut fx =
-            get_fx_rate(&state.db, today, &existing.base_currency, &next_base_currency).await?;
-        if fx.is_fallback {
-            if let Err(err) = refresh_fx_rates(&state.db).await {
-                tracing::warn!(
-                    user_id = %auth.user_id,
-                    from = %existing.base_currency,
-                    to = %next_base_currency,
-                    error = %err,
-                    "Failed to refresh FX rates during base currency change"
-                );
-            } else {
-                fx = get_fx_rate(&state.db, today, &existing.base_currency, &next_base_currency)
-                    .await?;
-            }
-        }
-
-        let transactions_revalued = match revalue_all_user_transactions_for_base_currency(
+    let currency_migration = if let Some(fx) = fx {
+        let transactions_revalued = revalue_all_user_transactions_for_base_currency(
             &state.db,
+            &mut tx,
             auth.user_id,
             &next_base_currency,
         )
-        .await
-        {
-            Ok(count) => count,
-            Err(err) => {
-                tracing::warn!(
-                    user_id = %auth.user_id,
-                    base_currency = %next_base_currency,
-                    error = %err,
-                    "Failed to revalue historical transactions after base currency change"
-                );
-                0
-            }
-        };
+        .await?;
 
         let mut budget_income_converted = false;
         let mut previous_expected_income_minor: Option<i64> = None;
@@ -292,7 +299,7 @@ pub async fn update_profile(
                 "#,
             )
             .bind(auth.user_id)
-            .fetch_optional(&state.db)
+            .fetch_optional(&mut *tx)
             .await?;
 
             if let Some(prev_income) = current_expected {
@@ -311,7 +318,7 @@ pub async fn update_profile(
                 )
                 .bind(converted_income)
                 .bind(auth.user_id)
-                .execute(&state.db)
+                .execute(&mut *tx)
                 .await?;
 
                 let override_rows: Vec<(Uuid, i64)> = sqlx::query_as(
@@ -322,7 +329,7 @@ pub async fn update_profile(
                     "#,
                 )
                 .bind(auth.user_id)
-                .fetch_all(&state.db)
+                .fetch_all(&mut *tx)
                 .await?;
 
                 for (period_id, override_minor) in override_rows {
@@ -338,7 +345,7 @@ pub async fn update_profile(
                     .bind(converted_override)
                     .bind(period_id)
                     .bind(auth.user_id)
-                    .execute(&state.db)
+                    .execute(&mut *tx)
                     .await?;
                 }
 
@@ -361,6 +368,8 @@ pub async fn update_profile(
     } else {
         None
     };
+
+    tx.commit().await?;
 
     let updated = fetch_profile_user(&state.db, auth.user_id).await?;
     let pending_email = fetch_pending_email(&state.db, auth.user_id).await;
