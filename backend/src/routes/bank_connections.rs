@@ -17,7 +17,7 @@ use crate::{
     enable_banking::{AspspInfo, AuthAccess, AuthAspsp, AuthRequest, BankProvider, PsuHeaders},
     error::AppError,
     security::ClientIp,
-    services::sync::{SyncRunSummary, close_bank_sessions, complete_bank_session, compute_connection_status, sync_connection},
+    services::sync::{StoredBankSession, SyncRunSummary, close_bank_sessions, complete_bank_session, compute_connection_status, sync_connection},
 };
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -1083,15 +1083,15 @@ pub async fn delete_connection(
     let delete_transactions = query.delete_transactions.unwrap_or(false);
     let mut tx = state.db.begin().await?;
 
-    let conn_info: Option<(String, String, Option<String>)> = sqlx::query_as(
-        "SELECT aspsp_name, TRIM(aspsp_country), session_id_encrypted FROM bank_connections WHERE id = $1 AND user_id = $2",
+    let conn_info: Option<(String, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT provider, aspsp_name, TRIM(aspsp_country), session_id_encrypted FROM bank_connections WHERE id = $1 AND user_id = $2",
     )
     .bind(id)
     .bind(auth.user_id)
     .fetch_optional(&mut *tx)
     .await?;
 
-    let Some((aspsp_name, aspsp_country, encrypted_session)) = conn_info else {
+    let Some((provider, aspsp_name, aspsp_country, encrypted_session)) = conn_info else {
         return Err(AppError::NotFound("Bank connection not found.".to_string()));
     };
 
@@ -1192,6 +1192,10 @@ pub async fn delete_connection(
     .await?;
 
     tx.commit().await?;
-    close_bank_sessions(&state, auth.user_id, encrypted_session.into_iter().collect());
+    let session = encrypted_session.map(|session_id_encrypted| StoredBankSession {
+        provider,
+        session_id_encrypted,
+    });
+    close_bank_sessions(&state, auth.user_id, session.into_iter().collect());
     Ok(StatusCode::NO_CONTENT)
 }

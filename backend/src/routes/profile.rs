@@ -981,8 +981,8 @@ pub async fn delete_account(
         .execute(&mut *tx)
         .await?;
 
-    let bank_sessions: Vec<String> = sqlx::query_scalar(
-        "SELECT session_id_encrypted FROM bank_connections WHERE user_id = $1 AND session_id_encrypted IS NOT NULL",
+    let bank_sessions: Vec<crate::services::sync::StoredBankSession> = sqlx::query_as(
+        "SELECT provider, session_id_encrypted FROM bank_connections WHERE user_id = $1 AND session_id_encrypted IS NOT NULL",
     )
     .bind(auth.user_id)
     .fetch_all(&mut *tx)

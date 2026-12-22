@@ -169,6 +169,12 @@ Mounted as a Streamable HTTP service via `rmcp` using the exact same PAT authent
 7. **Bank Normalization:** Isolate bank quirks (`creditDebitIndicator` `CRDT`/`DBIT`, signed vs. unsigned amounts, credit card conventions, Norwegian remittance text) inside a dedicated normalizer while retaining `raw_payload`.
 8. **Self-Hosted OAuth Callback:** Use configurable `PUBLIC_BASE_URL` (works with `localhost`, Tailscale HTTPS, or Caddy) plus a manual callback URL / authorization code paste fallback in the UI.
 
+### SimpleFIN and Teller (US/Canada)
+
+1. **Shared Sync Engine:** Both providers use the same storage, reconciliation and per-account sync times as Enable Banking. Their transaction IDs are unique within an account and are stored as `entry_reference`.
+2. **Incomplete Responses:** Pending transactions are only removed when the provider returned the full period. SimpleFIN accounts keep their old sync time when the response contains errors.
+3. **Credentials:** SimpleFIN access URLs and Teller tokens are encrypted at rest and are only sent to their own provider.
+
 ---
 
 ## 7. Phased Implementation Plan & Testing Strategy

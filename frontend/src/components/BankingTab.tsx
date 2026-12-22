@@ -110,14 +110,14 @@ function loadTellerConnect(): Promise<void> {
   return tellerScriptPromise;
 }
 
-function readStoredProvider(): BankProviderChoice {
+function readStoredProvider(): BankProviderChoice | null {
   try {
     const v = window.localStorage.getItem(PROVIDER_STORAGE_KEY);
     if (v === 'simplefin' || v === 'teller' || v === 'enable_banking') return v;
   } catch {
     // storage unavailable
   }
-  return 'simplefin';
+  return null;
 }
 
 const ACCOUNT_TYPES = [
@@ -574,10 +574,10 @@ export function BankingTab({
     },
   });
 
-  const [bankProvider, setBankProviderState] =
-    useState<BankProviderChoice>(readStoredProvider);
+  const [chosenProvider, setChosenProvider] =
+    useState<BankProviderChoice | null>(readStoredProvider);
   function setBankProvider(next: BankProviderChoice) {
-    setBankProviderState(next);
+    setChosenProvider(next);
     try {
       window.localStorage.setItem(PROVIDER_STORAGE_KEY, next);
     } catch {
@@ -671,6 +671,9 @@ export function BankingTab({
   });
 
   const isConfigured = statusQuery.data?.configured === true;
+  const bankProvider: BankProviderChoice =
+    chosenProvider ??
+    (statusQuery.data?.configured === false ? 'simplefin' : 'enable_banking');
 
   const aspspsQuery = useQuery({
     queryKey: ['aspsps', country],

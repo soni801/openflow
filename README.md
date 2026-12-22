@@ -2,7 +2,7 @@
   <img src="frontend/public/icon.svg" alt="OpenFlow logo" width="72" height="72" />
   <h1>OpenFlow</h1>
   <p>
-    Self-hosted, containerized, multi-user personal budgeting platform built around Open Banking (<strong>Enable Banking</strong>), local-first automatic categorization, 50/30/20 + Safe-to-Spend budgeting, multi-currency FX conversion, and first-class REST API + MCP access.
+    Self-hosted, containerized, multi-user personal budgeting platform built around bank sync (<strong>Enable Banking</strong>, <strong>SimpleFIN</strong> and <strong>Teller</strong>), local-first automatic categorization, 50/30/20 + Safe-to-Spend budgeting, multi-currency FX conversion, and first-class REST API + MCP access.
   </p>
 
   <p>
@@ -30,7 +30,7 @@ See [SPEC.md](SPEC.md) for the full architecture and domain specification.
 
 ## Key Features
 
-- **Open Banking Sync:** Automatic and manual bank account & transaction sync via Enable Banking (Sandbox and Restricted/Personal Production).
+- **Open Banking Sync:** Automatic and manual bank account & transaction sync via Enable Banking (Europe; Sandbox and Restricted/Personal Production), SimpleFIN (US/Canada) and Teller (US).
 - **Local-First Categorization:** Deterministic rule engine, internal/credit-card transfer detection, and local statistical matching.
 - **50/30/20 & Safe-to-Spend:** Percentage bucket budgeting, recurring bill tracking, and multi-currency FX conversion (Norges Bank / ECB).
 - **REST API & MCP Server:** OpenAPI 3.1 REST API (`/api/v1/*`) and Streamable HTTP MCP server (`/mcp`) with scoped Personal Access Tokens (PATs) and idempotency support.
@@ -144,7 +144,7 @@ REQUIRE_EMAIL_VERIFICATION=true
 ```
 
 > [!CAUTION]
-> **Back up `APP_ENCRYPTION_KEY` securely.** OpenFlow uses it (AES-256-GCM, bound to the owning user and purpose) to encrypt Enable Banking session tokens, user TOTP secrets, and webhook signing secrets at rest. If you lose this key, encrypted bank connections, 2FA secrets, and webhooks cannot be recovered.
+> **Back up `APP_ENCRYPTION_KEY` securely.** OpenFlow uses it (AES-256-GCM, bound to the owning user and purpose) to encrypt bank connection credentials, user TOTP secrets, and webhook signing secrets at rest. If you lose this key, encrypted bank connections, 2FA secrets, and webhooks cannot be recovered.
 
 > [!NOTE]
 > **Built-in startup safety checks:** When `COOKIE_SECURE=true` or `PUBLIC_BASE_URL` starts with `https://`, the server refuses to boot if `APP_ENCRYPTION_KEY` is still the example dev key (or a repeated byte), or if the database still uses the dev password. An `https://` `PUBLIC_BASE_URL` always enables `Secure` cookies and HSTS, even if `COOKIE_SECURE` is unset.
@@ -239,6 +239,10 @@ You can override the built-in templates without rebuilding the Docker image in t
 | `ENABLE_BANKING_PRIVATE_KEY_PATH` | *(empty)* | Path inside container to Enable Banking RSA private key (e.g., `/run/secrets/enable_banking.pem`). |
 | `ENABLE_BANKING_API_URL` | `https://api.enablebanking.com` | Enable Banking API base URL. |
 | `ENABLE_BANKING_SANDBOX` | `false` | Set `true` when using Enable Banking Sandbox ASPSPs. |
+| `TELLER_APPLICATION_ID` | *(empty)* | Teller application ID (optional; enables Teller for US banks). |
+| `TELLER_ENVIRONMENT` | `development` | `sandbox`, `development`, or `production`. |
+| `TELLER_CERT_PATH` | *(empty)* | Path inside container to the Teller client certificate (required outside `sandbox`). |
+| `TELLER_KEY_PATH` | *(empty)* | Path inside container to the Teller private key (required outside `sandbox`). |
 | `SYNC_INTERVAL_HOURS` | `8` | Background bank sync interval in hours (minimum `1`; `< 6` may exceed PSD2 4x/day limits). |
 | `ENABLE_BANKING_CONSENT_DAYS` | `90` | Bank consent validity window in days (`1`–`180`). |
 | `SMTP_HOST` | *(empty)* | Optional SMTP server hostname to enable verification & password reset emails. |
@@ -321,6 +325,21 @@ OpenFlow supports both Enable Banking **Sandbox** and **Restricted Mode** (free 
    ```
 
 3. Register `${PUBLIC_BASE_URL}/api/v1/bank-connections/callback` as a redirect URL in the Enable Banking dashboard. If you run without HTTPS/callback reachability, you can also paste the callback URL or authorization code manually in the **Banking** tab.
+
+## US and Canadian Banks
+
+**SimpleFIN** needs no server configuration. Create a setup token at [SimpleFIN Bridge](https://beta-bridge.simplefin.org/) and paste it in the **Banking** tab. Each setup token works once.
+
+**Teller** needs an application from [teller.io](https://teller.io). Mount its certificate and private key read-only, as shown in `docker-compose.yml`, and configure `.env`:
+
+```env
+TELLER_APPLICATION_ID=your-application-id
+TELLER_ENVIRONMENT=development
+TELLER_CERT_PATH=/run/secrets/teller_certificate.pem
+TELLER_KEY_PATH=/run/secrets/teller_private_key.pem
+```
+
+Disconnecting a SimpleFIN or Teller connection deletes the stored credentials in OpenFlow, but does not revoke access at the provider.
 
 ---
 
