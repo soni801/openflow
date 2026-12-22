@@ -15,7 +15,7 @@ use crate::{
     auth::{ActorType, AppState, AuthContext, VALID_SCOPES, format_avatar_url},
     crypto::{
         SecretPurpose, decrypt_secret, generate_numeric_code_6, generate_random_token, sha256_hex,
-        verify_password,
+        verify_password_async,
     },
     error::AppError,
     routes::auth::{
@@ -534,7 +534,7 @@ pub async fn request_email_change(
     .ok_or(AppError::Unauthorized)?;
 
     state.auth_rate_limiter.check_reauth(&auth.user_id.to_string())?;
-    if !verify_password(&req.current_password, &user.password_hash)? {
+    if !verify_password_async(&req.current_password, &user.password_hash).await? {
         return Err(AppError::Unauthorized);
     }
     if new_email == user.email.trim().to_lowercase() {
@@ -840,7 +840,7 @@ pub async fn delete_account(
     .ok_or(AppError::Unauthorized)?;
 
     state.auth_rate_limiter.check_reauth(&auth.user_id.to_string())?;
-    if !verify_password(&req.password, &user_row.password_hash)? {
+    if !verify_password_async(&req.password, &user_row.password_hash).await? {
         return Err(AppError::Unauthorized);
     }
 

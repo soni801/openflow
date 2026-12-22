@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::{
     auth::{AppState, AuthContext},
-    crypto::{SecretPurpose, decrypt_secret, encrypt_secret, hash_password, sha256_hex, verify_password},
+    crypto::{SecretPurpose, decrypt_secret, encrypt_secret, hash_password_async, sha256_hex, verify_password_async},
     error::AppError,
     routes::auth::{MAX_PASSWORD_LEN, build_clear_cookie},
     security::load_password_policy,
@@ -132,14 +132,14 @@ async fn load_user_security(state: &AppState, user_id: Uuid) -> Result<UserSecur
     .ok_or(AppError::Unauthorized)
 }
 
-fn verify_current_password(
+async fn verify_current_password(
     state: &AppState,
     user_id: Uuid,
     password: &str,
     hash: &str,
 ) -> Result<(), AppError> {
     state.auth_rate_limiter.check_reauth(&user_id.to_string())?;
-    if password.len() > MAX_PASSWORD_LEN || !verify_password(password, hash)? {
+    if password.len() > MAX_PASSWORD_LEN || !verify_password_async(password, hash).await? {
         return Err(AppError::BadRequest(
             "Current password is incorrect.".to_string(),
         ));
@@ -236,12 +236,12 @@ pub async fn change_password(
 ) -> Result<StatusCode, AppError> {
     auth.require_owner_session()?;
     let user = load_user_security(&state, auth.user_id).await?;
-    verify_current_password(&state, auth.user_id, &req.current_password, &user.password_hash)?;
+    verify_current_password(&state, auth.user_id, &req.current_password, &user.password_hash).await?;
 
     let policy = load_password_policy(&state.db).await;
     policy.validate(&req.new_password)?;
 
-    let new_hash = hash_password(&req.new_password)?;
+    let new_hash = hash_password_async(&req.new_password).await?;
     let mut tx = state.db.begin().await?;
 
     sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1")
@@ -478,7 +478,7 @@ pub async fn setup_totp(
 ) -> Result<Json<TotpSetupResponse>, AppError> {
     auth.require_owner_session()?;
     let user = load_user_security(&state, auth.user_id).await?;
-    verify_current_password(&state, auth.user_id, &req.current_password, &user.password_hash)?;
+    verify_current_password(&state, auth.user_id, &req.current_password, &user.password_hash).await?;
 
     if user.totp_enabled {
         return Err(AppError::Conflict(
@@ -618,7 +618,7 @@ pub async fn disable_totp(
 ) -> Result<StatusCode, AppError> {
     auth.require_owner_session()?;
     let user = load_user_security(&state, auth.user_id).await?;
-    verify_current_password(&state, auth.user_id, &req.current_password, &user.password_hash)?;
+    verify_current_password(&state, auth.user_id, &req.current_password, &user.password_hash).await?;
 
     if !user.totp_enabled {
         return Err(AppError::BadRequest(
@@ -727,7 +727,7 @@ pub async fn regenerate_recovery_codes(
 ) -> Result<Json<RecoveryCodesResponse>, AppError> {
     auth.require_owner_session()?;
     let user = load_user_security(&state, auth.user_id).await?;
-    verify_current_password(&state, auth.user_id, &req.current_password, &user.password_hash)?;
+    verify_current_password(&state, auth.user_id, &req.current_password, &user.password_hash).await?;
 
     if !user.totp_enabled {
         return Err(AppError::BadRequest(

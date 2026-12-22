@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use crate::{
     auth::{ActorType, AppState, AuthContext, SESSION_COOKIE_NAME, VALID_SCOPES, format_avatar_url},
-    crypto::{SecretPurpose, decrypt_secret, generate_random_token, hash_password, sha256_hex, verify_password},
+    crypto::{SecretPurpose, decrypt_secret, generate_random_token, hash_password, hash_password_async, sha256_hex, verify_password_async},
     error::AppError,
     security::{ClientIp, PasswordPolicy, load_password_policy},
     totp,
@@ -475,7 +475,7 @@ pub async fn register(
         return Err(AppError::BadRequest("Display name is required.".to_string()));
     }
     let base_currency = validate_currency(&req.base_currency)?;
-    let password_hash = hash_password(&req.password)?;
+    let password_hash = hash_password_async(&req.password).await?;
 
     let mut tx = state.db.begin().await?;
 
@@ -660,11 +660,11 @@ pub async fn login(
     .await?;
 
     let Some(user) = user else {
-        let _ = verify_password(&req.password, &DUMMY_PASSWORD_HASH);
+        let _ = verify_password_async(&req.password, &DUMMY_PASSWORD_HASH).await;
         return Err(AppError::Unauthorized);
     };
 
-    if !verify_password(&req.password, &user.password_hash)? {
+    if !verify_password_async(&req.password, &user.password_hash).await? {
         return Err(AppError::Unauthorized);
     }
 
@@ -1218,7 +1218,7 @@ pub async fn reset_password(
     let policy = load_password_policy(&state.db).await;
     policy.validate(&req.new_password)?;
 
-    let new_hash = hash_password(&req.new_password)?;
+    let new_hash = hash_password_async(&req.new_password).await?;
     let token_hash = sha256_hex(trimmed_token);
     let mut tx = state.db.begin().await?;
 

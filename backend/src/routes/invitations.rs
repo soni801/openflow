@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::{
     auth::{AppState, AuthContext, VALID_SCOPES, format_avatar_url},
-    crypto::{generate_random_token, hash_password, sha256_hex},
+    crypto::{generate_random_token, hash_password_async, sha256_hex},
     error::AppError,
     routes::auth::{
         AuthUserResponse, build_session_cookie, default_currency, extract_user_agent,
@@ -458,7 +458,7 @@ pub async fn accept_invitation(
     let policy = load_password_policy(&state.db).await;
     policy.validate(&req.password)?;
     let base_currency = validate_currency(&req.base_currency)?;
-    let password_hash = hash_password(&req.password)?;
+    let password_hash = hash_password_async(&req.password).await?;
     let token_hash = sha256_hex(trimmed_token);
 
     let mut tx = state.db.begin().await?;

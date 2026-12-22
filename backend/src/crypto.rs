@@ -28,6 +28,26 @@ pub fn verify_password(password: &str, hash: &str) -> Result<bool, AppError> {
         .is_ok())
 }
 
+/// Hashes a password on the blocking pool, since Argon2 would stall other requests otherwise.
+pub async fn hash_password_async(password: &str) -> Result<String, AppError> {
+    let password = password.to_string();
+    run_blocking(move || hash_password(&password)).await
+}
+
+/// Verifies a password on the blocking pool, since Argon2 would stall other requests otherwise.
+pub async fn verify_password_async(password: &str, hash: &str) -> Result<bool, AppError> {
+    let (password, hash) = (password.to_string(), hash.to_string());
+    run_blocking(move || verify_password(&password, &hash)).await
+}
+
+async fn run_blocking<T: Send + 'static>(
+    task: impl FnOnce() -> Result<T, AppError> + Send + 'static,
+) -> Result<T, AppError> {
+    tokio::task::spawn_blocking(task)
+        .await
+        .map_err(|e| AppError::Internal(format!("Password task failed: {e}")))?
+}
+
 pub fn sha256_hex(input: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(input.as_bytes());
