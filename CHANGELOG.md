@@ -4,6 +4,34 @@ All notable changes to OpenFlow are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.4.3] - 2026-12-22
+
+### Changed
+- **More Reliable Bank Sync**: Accounts now sync independently, so one failing account no longer stops the others, and reopened accounts get up to 90 days of missing history.
+- **Savings Transfers Are Reserved**: Planned savings transfers now count as reserved money in Safe-to-Spend, so the amount may be lower than before.
+- **Password Changes Revoke API Tokens**: Changing your password now revokes all your API tokens, so connected tools need a new one.
+- **Bank Access Ends When You Disconnect**: Disconnecting a bank or deleting your account now also asks the bank provider to close the consent.
+- **Due Dates for Quarterly and Yearly Items**: These recurring items now need a next due date, so add one to existing items without it to have them reserved.
+- **Confirmation Before Deleting**: Deleting a rule or category now asks you to confirm first.
+
+### Fixed
+- **Identical Purchases Are Kept**: Two equal purchases on the same day are no longer merged into one, and outdated pending transactions are removed.
+- **Fewer False Transfers**: Payments are only paired as transfers when there is real evidence, so ordinary income and expenses stay in your budget.
+- **Correct Currency Conversion**: Foreign transactions are no longer left at a 1:1 rate, and changing base currency converts everything together or not at all.
+- **Accounts in Several Currencies**: Accounts that share an account number but use different currencies are now kept apart.
+- **Clearer Bank Status**: A temporary bank error no longer asks you to sign in to the bank again, and a missing balance no longer shows as 0.
+- **Better Bill Matching**: Another purchase in the same category no longer marks a bill as paid.
+- **Fairer Averages**: Average income and financial health now only use completed budget cycles with transaction history.
+- **Budget Edits Stay Put**: Unsaved bucket changes are no longer lost, and an income override can no longer be saved to the wrong cycle.
+- **Rules Without a Category**: Rules left behind by a deleted category are now switched off instead of blocking other rules.
+- **Thousands Separators**: Amounts typed with thousands separators are now read correctly.
+- **Expired Sessions and Shared Workspaces**: An expired session now returns you to sign-in, and a shared workspace is no longer shown as your own while it loads.
+- **Keyboard Use**: Dialogs keep keyboard focus, and transactions can be opened with Enter.
+- **Exports Are Never Cut Off**: Exports above 50,000 rows now show an error instead of leaving rows out.
+- **Safer Repeated API Requests**: Simultaneous API requests with the same idempotency key now run only once.
+- **MCP on Public Addresses**: The MCP server now accepts requests to the public address of your instance.
+- **Smaller Fixes**: Bank connection messages no longer repeat text from the link, the admin log shows more details, and sign-ins no longer slow down other requests.
+
 ## [0.4.2] - 2026-12-11
 
 ### Changed

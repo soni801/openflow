@@ -62,7 +62,7 @@ impl Modify for SecurityAddon {
 #[openapi(
     info(
         title = "OpenFlow API",
-        version = "0.4.2",
+        version = "0.4.3",
         description = "Self-hosted, multi-user personal budgeting API."
     ),
     modifiers(&SecurityAddon)
