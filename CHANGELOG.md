@@ -4,6 +4,20 @@ All notable changes to OpenFlow are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.5.0] - 2026-12-23
+
+### Added
+- **US and Canadian Banks**: Connect banks through SimpleFIN with a setup token, or US banks through Teller if the server has it configured.
+- **Choose Your Bank Provider**: The Banking tab now lets you pick between Enable Banking, SimpleFIN and Teller.
+
+### Changed
+- **Your Own Enable Banking Application**: Each user now adds their own application ID and private key in the Banking tab, so users no longer share the server's application.
+- **Existing Banks Need the Application**: Enable Banking connections stop syncing until you add the application they were made with. Your accounts and transactions are kept.
+- **Updated Privacy Policy and Terms**: They now cover all bank providers, transfers to the United States and the credentials you add.
+
+### Removed
+- **Server-Wide Enable Banking Settings**: `ENABLE_BANKING_APP_ID`, `ENABLE_BANKING_PRIVATE_KEY_PATH`, `ENABLE_BANKING_SANDBOX` and `ENABLE_BANKING_GDPR_ROLE` are no longer used and can be deleted.
+
 ## [0.4.3] - 2026-12-22
 
 ### Changed

@@ -6,7 +6,7 @@
   </p>
 
   <p>
-    <img src="https://img.shields.io/badge/version-v0.4.3-10b981?style=flat-square" alt="Version v0.4.3" />
+    <img src="https://img.shields.io/badge/version-v0.5.0-10b981?style=flat-square" alt="Version v0.5.0" />
     <img src="https://img.shields.io/badge/backend-Rust%20%2F%20Axum-f97316?style=flat-square" alt="Backend Rust / Axum" />
     <img src="https://img.shields.io/badge/frontend-React%20%2F%20TypeScript-38bdf8?style=flat-square" alt="Frontend React / TypeScript" />
     <img src="https://img.shields.io/badge/database-PostgreSQL%2017-6366f1?style=flat-square" alt="PostgreSQL 17" />
