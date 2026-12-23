@@ -61,7 +61,6 @@ const COUNTRIES = [
 ] as const;
 
 type BankProviderChoice = 'simplefin' | 'teller' | 'enable_banking';
-const PROVIDER_STORAGE_KEY = 'openflow.bankProvider';
 
 interface TellerEnrollment {
   accessToken: string;
@@ -107,16 +106,6 @@ function loadTellerConnect(): Promise<void> {
     });
   }
   return tellerScriptPromise;
-}
-
-function readStoredProvider(): BankProviderChoice {
-  try {
-    const v = window.localStorage.getItem(PROVIDER_STORAGE_KEY);
-    if (v === 'simplefin' || v === 'teller' || v === 'enable_banking') return v;
-  } catch {
-    // storage unavailable
-  }
-  return 'enable_banking';
 }
 
 const ACCOUNT_TYPES = [
@@ -572,16 +561,8 @@ export function BankingTab({
     },
   });
 
-  const [bankProvider, setBankProviderState] =
-    useState<BankProviderChoice>(readStoredProvider);
-  function setBankProvider(next: BankProviderChoice) {
-    setBankProviderState(next);
-    try {
-      window.localStorage.setItem(PROVIDER_STORAGE_KEY, next);
-    } catch {
-      // storage unavailable
-    }
-  }
+  const [bankProvider, setBankProvider] =
+    useState<BankProviderChoice>('enable_banking');
 
   const [tellerConsentChecked, setTellerConsentChecked] = useState(false);
   const [tellerOpening, setTellerOpening] = useState(false);
