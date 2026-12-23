@@ -235,7 +235,7 @@ export interface AuthConfigResponse {
   privacy_shutdown_notice_days?: number;
   privacy_processors?: PrivacyProcessorConfig[];
   privacy_third_country_transfers?: string | null;
-  enable_banking_gdpr_role?: string;
+  teller_configured?: boolean;
   privacy_policy_version?: string;
   privacy_policy_updated_at?: string | null;
   privacy_policy_url?: string | null;

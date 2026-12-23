@@ -243,7 +243,8 @@ export function EnableBankingAppCard({
         <div className="space-y-3 rounded-lg border border-rose-500/30 bg-rose-500/5 p-3.5 text-xs text-slate-300">
           <p>
             Your Enable Banking connections stop syncing and must be
-            reconnected. Accounts and transactions are kept.
+            reconnected. Accounts and transactions are kept. To withdraw your
+            consent and delete transactions, disconnect the bank itself.
           </p>
           {removeMutation.isError && (
             <p className="text-rose-300">

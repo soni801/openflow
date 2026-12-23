@@ -62,6 +62,33 @@ const TOC_TITLES = [
   'Changes to this privacy policy',
 ] as const;
 
+const BANK_PROVIDERS = [
+  {
+    name: 'Enable Banking Oy',
+    role: 'Independent data controller (chosen by you)',
+    country: 'Finland (EEA)',
+    purpose:
+      'Retrieves accounts, balances and transactions from European banks through your own Enable Banking application. When you connect or sync manually, your IP address and browser details are sent along.',
+    privacyUrl: 'https://auth.enablebanking.com/privacy',
+  },
+  {
+    name: 'SimpleFIN (One Part Rain, LLC)',
+    role: 'Independent data controller (chosen by you)',
+    country: 'United States',
+    purpose:
+      'Retrieves accounts, balances and transactions from US and Canadian banks through your own SimpleFIN account.',
+    privacyUrl: 'https://beta-bridge.simplefin.org/info/privacy',
+  },
+  {
+    name: 'Teller, Inc.',
+    role: 'Independent data controller (optional; enabled by operator)',
+    country: 'United States',
+    purpose:
+      'Retrieves accounts, balances and transactions from US banks through the operator’s Teller application. The bank login opens in a window that your browser loads from Teller.',
+    privacyUrl: 'https://teller.io/legal/user/privacy/',
+  },
+];
+
 export function PrivacyPolicyPage({ onBack }: PrivacyPolicyPageProps) {
   useNoIndexMeta();
 
@@ -86,7 +113,10 @@ export function PrivacyPolicyPage({ onBack }: PrivacyPolicyPageProps) {
   const processors = config?.privacy_processors ?? [];
   const thirdCountryTransfers =
     config?.privacy_third_country_transfers?.trim() || null;
-  const enableBankingRole = config?.enable_banking_gdpr_role ?? 'controller';
+  const tellerConfigured = Boolean(config?.teller_configured);
+  const bankProviders = BANK_PROVIDERS.filter(
+    (provider) => provider.name !== 'Teller, Inc.' || tellerConfigured,
+  );
   const emailEnabled = Boolean(config?.email_enabled);
   const policyVersion = config?.privacy_policy_version?.trim() || null;
   const policyUpdatedAt = config?.privacy_policy_updated_at?.trim() || null;
@@ -328,12 +358,17 @@ export function PrivacyPolicyPage({ onBack }: PrivacyPolicyPageProps) {
                   recurring items.
                 </li>
                 <li>
-                  <strong>Bank data retrieved via Open Banking:</strong> when
+                  <strong>Bank data from the provider you choose:</strong> when
                   you link a bank, the app retrieves account numbers / IBAN,
                   account names, balances, booked and pending transactions,
                   amounts, currencies, dates, merchant or counterparty names,
-                  payment descriptions, and MCC codes, along with encrypted bank
-                  access tokens.
+                  payment descriptions, and MCC codes.
+                </li>
+                <li>
+                  <strong>Bank provider credentials:</strong> encrypted bank
+                  access tokens and SimpleFIN access URLs. If you use Enable
+                  Banking, also the application ID and the private key (RSA) you
+                  add yourself. The private key is stored encrypted.
                 </li>
                 <li>
                   <strong>Technical and access logs:</strong> session data (IP
@@ -424,11 +459,14 @@ export function PrivacyPolicyPage({ onBack }: PrivacyPolicyPageProps) {
                   </tr>
                   <tr>
                     <td className="px-3.5 py-3 font-medium text-slate-100">
-                      Retrieving bank accounts and transactions (Open Banking)
+                      Retrieving bank accounts and transactions
                     </td>
                     <td className="px-3.5 py-3">
-                      Encrypted bank tokens, accounts, balances, transaction
-                      history
+                      Encrypted bank tokens, provider credentials you add
+                      (Enable Banking application ID and private key), accounts,
+                      balances, transaction history, and the IP address and
+                      browser details sent to Enable Banking when you connect or
+                      sync manually
                     </td>
                     <td className="px-3.5 py-3">
                       Contract (GDPR Art. 6(1)(b)) and explicit consent (Art.
@@ -571,34 +609,36 @@ export function PrivacyPolicyPage({ onBack }: PrivacyPolicyPageProps) {
                         </td>
                       </tr>
                     )}
-                    <tr>
-                      <td className="px-3.5 py-3 font-medium text-slate-100">
-                        Enable Banking Oy
-                      </td>
-                      <td className="px-3.5 py-3">
-                        {enableBankingRole === 'processor'
-                          ? 'Data processor (operator’s own authorized account information service provider license)'
-                          : 'Independent data controller (authorized account information service provider regulated by the Finnish Financial Supervisory Authority (FIN-FSA))'}
-                      </td>
-                      <td className="px-3.5 py-3">Finland (EEA)</td>
-                      <td className="px-3.5 py-3">
-                        PSD2 retrieval of bank accounts and transactions. You
-                        accept Enable Banking&apos;s terms and{' '}
-                        <a
-                          href="https://auth.enablebanking.com/privacy"
-                          target="_blank"
-                          rel="noreferrer"
-                          className="text-emerald-300 underline decoration-emerald-500/40 underline-offset-2 hover:text-emerald-200"
-                        >
-                          privacy notice
-                        </a>{' '}
-                        before bank login.
-                      </td>
-                    </tr>
+                    {bankProviders.map((provider) => (
+                      <tr key={provider.name}>
+                        <td className="px-3.5 py-3 font-medium text-slate-100">
+                          {provider.name}
+                        </td>
+                        <td className="px-3.5 py-3">{provider.role}</td>
+                        <td className="px-3.5 py-3">{provider.country}</td>
+                        <td className="px-3.5 py-3">
+                          {provider.purpose} See its{' '}
+                          <a
+                            href={provider.privacyUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-emerald-300 underline decoration-emerald-500/40 underline-offset-2 hover:text-emerald-200"
+                          >
+                            privacy notice
+                          </a>
+                          .
+                        </td>
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
               </div>
 
+              <p className="text-sm text-slate-400">
+                Bank data comes from the provider you connect with. You accept
+                that provider&apos;s own terms, and it is responsible for its
+                own processing.
+              </p>
               <p className="text-sm text-slate-400">
                 Exchange rate requests to Norges Bank and the European Central
                 Bank (ECB) send only currency codes and dates, with no personal
@@ -620,6 +660,15 @@ export function PrivacyPolicyPage({ onBack }: PrivacyPolicyPageProps) {
                 {thirdCountryTransfers
                   ? thirdCountryTransfers
                   : 'No third-country transfer statement is configured. Data is stored in the operator’s PostgreSQL database.'}
+              </p>
+              <p>
+                {tellerConfigured
+                  ? 'SimpleFIN and Teller operate in the United States and are only contacted if you choose to connect a bank through them. Unless stated otherwise above, the operator has not entered into Standard Contractual Clauses with these providers,'
+                  : 'SimpleFIN operates in the United States and is only contacted if you choose to connect a bank through it. Unless stated otherwise above, the operator has not entered into Standard Contractual Clauses with this provider,'}{' '}
+                and transfers to the United States may not be covered by an
+                EU/EEA adequacy decision. Any transfer occurs only at your
+                explicit request when you link a bank, as necessary to provide
+                the connection you asked for (GDPR Article 49(1)(b)).
               </p>
               {processors.some((p) => p.transfer_safeguard) && (
                 <ul className="list-disc space-y-1 pl-6 text-sm text-slate-300">
@@ -683,6 +732,16 @@ export function PrivacyPolicyPage({ onBack }: PrivacyPolicyPageProps) {
                       <strong>{auditRetentionDays} days</strong> while the
                       account is active, and removed from the live database on
                       account deletion.
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="px-3.5 py-3 font-medium text-slate-100">
+                      Bank provider credentials (Enable Banking app ID &amp;
+                      private key)
+                    </td>
+                    <td className="px-3.5 py-3">
+                      Stored until you remove the application in the Banking tab
+                      or delete your account.
                     </td>
                   </tr>
                   <tr>
@@ -751,16 +810,25 @@ export function PrivacyPolicyPage({ onBack }: PrivacyPolicyPageProps) {
               </table>
             </div>
 
+            <p className="mt-4 text-sm leading-relaxed text-slate-300">
+              Removing your Enable Banking application deletes the application ID
+              and private key and stops further syncing through it. It does not
+              withdraw your consent under Article 9 or delete imported
+              transactions. To do that, disconnect the bank and choose to delete
+              its transactions, or delete your account.
+            </p>
+
             <h3 className="mt-6 text-base font-semibold text-slate-100">
               How we protect your data
             </h3>
             <p className="mt-2 text-sm leading-relaxed text-slate-300">
               Passwords are stored as salted cryptographic hashes, and sensitive
-              credentials such as bank tokens and 2FA secrets are encrypted at
-              rest in the database. You can enable two-factor authentication
-              (2FA), and access is limited to your own account and workspace
-              shares you grant. When deployed with TLS/HTTPS, traffic between
-              your browser and the server is encrypted.
+              credentials such as bank access tokens, Enable Banking private
+              keys you add, and 2FA secrets are encrypted at rest in the
+              database. You can enable two-factor authentication (2FA), and
+              access is limited to your own account and workspace shares you
+              grant. When deployed with TLS/HTTPS, traffic between your browser
+              and the server is encrypted.
             </p>
           </section>
 
@@ -777,6 +845,22 @@ export function PrivacyPolicyPage({ onBack }: PrivacyPolicyPageProps) {
               (b). Financial API responses are not cached in Cache Storage, and
               no localStorage keys are used.
             </p>
+            {tellerConfigured && (
+              <p className="mt-3">
+                If you open the Teller Connect window, your browser loads
+                content directly from Teller, which may set its own cookies or
+                use browser storage under{' '}
+                <a
+                  href="https://teller.io/legal/user/privacy/"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-emerald-300 underline decoration-emerald-500/40 underline-offset-2 hover:text-emerald-200"
+                >
+                  Teller&apos;s privacy policy
+                </a>
+                .
+              </p>
+            )}
 
             <div className="mt-5 overflow-x-auto border-y border-slate-800">
               <table className="w-full border-collapse text-left text-xs">

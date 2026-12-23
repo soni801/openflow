@@ -268,7 +268,6 @@ You can override the built-in templates without rebuilding the Docker image in t
 | `TERMS_URL` | *(empty)* | External `http://` or `https://` Terms of Service URL (redirects `/terms` and updates UI links; mutually exclusive with `TERMS_FILE`). |
 | `PRIVACY_PROCESSORS_JSON` | *(empty)* | Optional JSON array of data processors/recipients (`name`, `role`, `purpose`, `country`, `transfer_safeguard`). |
 | `PRIVACY_THIRD_COUNTRY_TRANSFERS` | *(empty)* | Concrete statement on whether personal data is transferred outside the EU/EEA and under what safeguard. |
-| `ENABLE_BANKING_GDPR_ROLE` | `controller` | `controller` (Enable Banking FIN-FSA AISP license) or `processor` (only valid if you hold your own PSD2 AISP authorization from Finanstilsynet). |
 
 ---
 

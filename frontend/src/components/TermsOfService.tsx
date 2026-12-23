@@ -225,25 +225,16 @@ export function TermsOfServicePage({ onBack }: TermsOfServicePageProps) {
           <section className="py-7">
             <h2 className="text-lg font-semibold text-slate-50">
               <span className="mr-2 font-mono text-emerald-400/90">4.</span>
-              Open Banking
+              Bank Connections
             </h2>
             <p className="mt-3">
-              Bank data is retrieved by Enable Banking Oy (an authorized account
-              information service provider regulated by the Finnish Financial
-              Supervisory Authority (FIN-FSA)) under{' '}
-              <a
-                href="https://auth.enablebanking.com/privacy"
-                target="_blank"
-                rel="noreferrer"
-                className="text-emerald-300 underline decoration-emerald-500/40 underline-offset-2 hover:text-emerald-200"
-              >
-                Enable Banking&apos;s terms and privacy notice
-              </a>
-              . You may disconnect a bank at any time and choose whether
-              imported transactions are deleted or kept as manual records.
-              Choosing to keep them as manual records means your consent to
-              store any sensitive personal data they contain continues until you
-              delete those records or your account.
+              Bank data is retrieved by the provider you choose to connect with,
+              under that provider&apos;s own terms. The available providers are
+              listed in the Privacy Policy. You may disconnect a bank at any
+              time and choose whether imported transactions are deleted or kept
+              as manual records. Choosing to keep them as manual records means
+              your consent to store any sensitive personal data they contain
+              continues until you delete those records or your account.
             </p>
           </section>
 

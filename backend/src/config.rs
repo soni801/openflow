@@ -81,7 +81,6 @@ pub struct Config {
     pub privacy_shutdown_notice_days: u32,
     pub privacy_processors: Vec<PrivacyProcessorConfig>,
     pub privacy_third_country_transfers: Option<String>,
-    pub enable_banking_gdpr_role: String,
     pub privacy_policy_version: String,
     pub privacy_policy_updated_at: Option<String>,
     pub privacy_policy_markdown: Option<String>,
@@ -320,19 +319,6 @@ impl Config {
         };
         let privacy_third_country_transfers =
             optional_non_empty_env("PRIVACY_THIRD_COUNTRY_TRANSFERS");
-        let enable_banking_gdpr_role = match optional_non_empty_env("ENABLE_BANKING_GDPR_ROLE")
-            .unwrap_or_else(|| "controller".to_string())
-            .to_ascii_lowercase()
-            .as_str()
-        {
-            "controller" => "controller".to_string(),
-            "processor" => "processor".to_string(),
-            other => {
-                return Err(format!(
-                    "Invalid ENABLE_BANKING_GDPR_ROLE '{other}': expected controller or processor"
-                ));
-            }
-        };
         let privacy_policy_version = optional_non_empty_env("PRIVACY_POLICY_VERSION")
             .unwrap_or_else(|| "1.0".to_string());
         let privacy_policy_updated_at = optional_non_empty_env("PRIVACY_POLICY_UPDATED_AT");
@@ -408,7 +394,6 @@ impl Config {
             privacy_shutdown_notice_days,
             privacy_processors,
             privacy_third_country_transfers,
-            enable_banking_gdpr_role,
             privacy_policy_version,
             privacy_policy_updated_at,
             privacy_policy_markdown,
@@ -667,7 +652,6 @@ impl fmt::Debug for Config {
             .field("privacy_shutdown_notice_days", &self.privacy_shutdown_notice_days)
             .field("privacy_processors", &self.privacy_processors)
             .field("privacy_third_country_transfers", &self.privacy_third_country_transfers)
-            .field("enable_banking_gdpr_role", &self.enable_banking_gdpr_role)
             .field("privacy_policy_version", &self.privacy_policy_version)
             .field("privacy_policy_updated_at", &self.privacy_policy_updated_at)
             .field(
@@ -733,7 +717,6 @@ mod tests {
             privacy_shutdown_notice_days: 30,
             privacy_processors: Vec::new(),
             privacy_third_country_transfers: None,
-            enable_banking_gdpr_role: "controller".to_string(),
             privacy_policy_version: "1.0".to_string(),
             privacy_policy_updated_at: None,
             privacy_policy_markdown: None,
